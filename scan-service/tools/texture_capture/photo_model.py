@@ -1,0 +1,236 @@
+import argparse
+import json
+import os
+import posixpath
+import shutil
+import struct
+import sys
+import zipfile
+import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import texture_capture
+
+MAX_GLB_BYTES = 120 * 1024 * 1024
+MAX_JSON_BYTES = 8 * 1024 * 1024
+WANTED_FILES = ("capture.json", "roomplan_boxes.json")
+WANTED_FOLDERS = ("mesh/", "frames/")
+MANIFEST = "unpacked.json"
+UNPACK_REPORT_EVERY = 200
+
+
+class CaptureZipError(ValueError):
+    pass
+
+
+def safe_name(name):
+    if name.startswith("/") or "\\" in name or ":" in name:
+        return False
+    parts = name.split("/")
+    return ".." not in parts and "" not in parts[:-1]
+
+
+def capture_prefix(names):
+    found = []
+    for name in names:
+        if posixpath.basename(name) != "anchors.json" or not name.endswith("mesh/anchors.json"):
+            continue
+        prefix = name[: -len("mesh/anchors.json")]
+        if prefix and (not prefix.endswith("/") or prefix.count("/") > 1):
+            continue
+        if prefix + "capture.json" in names:
+            found.append(prefix)
+    if not found:
+        raise CaptureZipError("the zip has no capture: it needs capture.json and mesh/anchors.json in its top folder (export the capture from the app with Export capture files)")
+    if len(found) > 1:
+        raise CaptureZipError("the zip holds more than one capture: " + ", ".join(p.rstrip("/") or "(top)" for p in found))
+    return found[0]
+
+
+def wanted(relative):
+    return relative in WANTED_FILES or any(relative.startswith(f) and len(relative) > len(f) for f in WANTED_FOLDERS)
+
+
+def read_manifest(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return manifest if isinstance(manifest, dict) else {}
+
+
+def remove_leftovers(folder, unpacked):
+    removed = 0
+    for top in WANTED_FILES + tuple(f.rstrip("/") for f in WANTED_FOLDERS):
+        path = os.path.join(folder, top)
+        if os.path.isfile(path):
+            candidates = [top]
+        elif os.path.isdir(path):
+            candidates = [os.path.relpath(os.path.join(root, name), folder).replace(os.sep, "/") for root, _, files in os.walk(path) for name in files]
+        else:
+            continue
+        for relative in candidates:
+            if relative not in unpacked:
+                os.remove(os.path.join(folder, *relative.split("/")))
+                removed += 1
+    return removed
+
+
+def extract_capture(zip_path, work, log=None):
+    try:
+        archive = zipfile.ZipFile(zip_path)
+    except zipfile.BadZipFile:
+        raise CaptureZipError(f"{os.path.basename(zip_path)} is not a zip file or is cut short; export the capture again from the app with Export capture files")
+    with archive:
+        infos = [i for i in archive.infolist() if not i.is_dir()]
+        unsafe = [i.filename for i in infos if not safe_name(i.filename)]
+        if unsafe:
+            raise CaptureZipError("the zip has a file outside its folder: " + unsafe[0])
+        names = {i.filename for i in infos}
+        prefix = capture_prefix(names)
+        capture_id = prefix.rstrip("/") or os.path.splitext(os.path.basename(zip_path))[0]
+        folder = os.path.join(work, capture_id)
+        manifest_path = os.path.join(folder, MANIFEST)
+        manifest = read_manifest(manifest_path)
+        unpacked = {}
+        written = skipped = 0
+        chosen = [(info, info.filename[len(prefix):]) for info in infos if info.filename.startswith(prefix) and wanted(info.filename[len(prefix):])]
+        if log:
+            log(f"unpacking {len(chosen)} files of {capture_id}")
+        for done, (info, relative) in enumerate(chosen, 1):
+            if log and done % UNPACK_REPORT_EVERY == 0:
+                log(f"  unpacked {done} of {len(chosen)} files")
+            stamp = [info.file_size, info.CRC]
+            unpacked[relative] = stamp
+            target = os.path.join(folder, *relative.split("/"))
+            if manifest.get(relative) == stamp and os.path.isfile(target) and os.path.getsize(target) == info.file_size:
+                skipped += 1
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            part = target + ".part"
+            try:
+                with archive.open(info) as source, open(part, "wb") as sink:
+                    shutil.copyfileobj(source, sink, 1024 * 1024)
+            except (zipfile.BadZipFile, zlib.error, EOFError) as error:
+                if os.path.exists(part):
+                    os.remove(part)
+                raise CaptureZipError(f"{os.path.basename(zip_path)} is damaged at {relative} ({error}); copy the zip to this PC again or export it again from the app")
+            os.replace(part, target)
+            written += 1
+    removed = remove_leftovers(folder, unpacked)
+    if written or removed:
+        for name in os.listdir(folder):
+            if name.startswith("scores") and name.endswith(".npz"):
+                os.remove(os.path.join(folder, name))
+    with open(manifest_path, "w", encoding="utf-8") as handle:
+        json.dump(unpacked, handle)
+    if not os.path.isdir(os.path.join(folder, "frames")):
+        raise CaptureZipError("the capture in the zip has no frames/ folder with photos")
+    return folder, capture_id, written, skipped
+
+
+def glb_problem(path):
+    size = os.path.getsize(path)
+    if size > MAX_GLB_BYTES:
+        return f"it is {size // (1024 * 1024)} MB, over the {MAX_GLB_BYTES // (1024 * 1024)} MB the Scan Service takes"
+    with open(path, "rb") as handle:
+        header = handle.read(20)
+        if len(header) < 20:
+            return "it is too short"
+        magic, version, length, json_length, json_type = struct.unpack("<5I", header)
+        if magic != 0x46546C67:
+            return "it is not a GLB file"
+        if version != 2:
+            return "it is not glTF 2.0"
+        if length != size:
+            return "its length field does not match the file size"
+        if json_type != 0x4E4F534A or json_length <= 0 or json_length > MAX_JSON_BYTES or 20 + json_length > length:
+            return "its JSON chunk is missing"
+        try:
+            gltf = json.loads(handle.read(json_length))
+        except ValueError:
+            return "its JSON chunk does not parse"
+    if not isinstance(gltf, dict) or not gltf.get("meshes"):
+        return "it has no meshes"
+    if not isinstance(gltf.get("accessors"), list) or not isinstance(gltf.get("bufferViews"), list):
+        return "it has no accessors"
+    return None
+
+
+def peak_memory_mb():
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD), ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t), ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+
+        counters = Counters()
+        counters.cb = ctypes.sizeof(Counters)
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+        if not kernel32.K32GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+            return None
+        return round(counters.PeakWorkingSetSize / 1048576)
+    import resource
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+
+
+def default_paths(zip_path):
+    base = os.path.splitext(os.path.abspath(zip_path))[0]
+    return base + "-photo-model.glb", base + "-pc"
+
+
+def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_planes=True, free_space=False, log=print, clean=True):
+    default_out, default_work = default_paths(zip_path)
+    out = os.path.abspath(out or default_out)
+    work = os.path.abspath(work or default_work)
+    os.makedirs(work, exist_ok=True)
+    folder, capture_id, written, skipped = extract_capture(zip_path, work, log)
+    log(f"capture {capture_id}: {written} files unpacked, {skipped} already there")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    part = out + ".part"
+    cache = os.path.join(folder, f"scores{'-fill' if fill_planes else ''}{'-clean' if clean else ''}{'-' + str(max_frames) if max_frames else ''}.npz")
+    try:
+        report = texture_capture.texture_capture(folder, part, max_frames, log=log, cache=cache, colour=colour, free_space=free_space, fill_planes=fill_planes, clean=clean)
+        problem = glb_problem(part)
+        if problem is not None:
+            raise CaptureZipError("the Photo model came out unusable: " + problem)
+        os.replace(part, out)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+    report.update({"capture": capture_id, "glb": out, "glb_bytes": os.path.getsize(out), "peak_memory_mb": peak_memory_mb()})
+    with open(os.path.splitext(out)[0] + ".json", "w", encoding="utf-8") as handle:
+        json.dump(report, handle, indent=2)
+    return report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Build the PC Photo model from a capture zip exported by the app, in one step.")
+    parser.add_argument("zip", help="capture zip from the app (Export capture files)")
+    parser.add_argument("--out", help="output .glb, default <zip name>-photo-model.glb next to the zip")
+    parser.add_argument("--work", help="folder for the unpacked capture and the photo scores, default <zip name>-pc next to the zip")
+    parser.add_argument("--max-frames", type=int, default=0, help="use at most this many photos, spread over the capture")
+    parser.add_argument("--colour", choices=["views", "seams"], default="views")
+    parser.add_argument("--no-fill-planes", action="store_true", help="leave the floor and wall holes open")
+    parser.add_argument("--raw", action="store_true", help="keep the mesh as scanned: no clean-up under the floor, at the ceiling or in small holes")
+    parser.add_argument("--free-space", action="store_true", help="leave out triangles that the depth sees through in many photos")
+    args = parser.parse_args(argv)
+    if not os.path.isfile(args.zip):
+        print(f"error: {args.zip} does not exist", file=sys.stderr)
+        return 1
+    try:
+        report = build(args.zip, args.out, args.work, args.max_frames, args.colour, not args.no_fill_planes, args.free_space, clean=not args.raw)
+    except (OSError, ValueError, zipfile.BadZipFile) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2))
+    print(f"Photo model written to {report['glb']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

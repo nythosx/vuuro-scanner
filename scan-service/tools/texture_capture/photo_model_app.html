@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Model Builder</title>
+<style>
+  :root { --bg: #f4f4f2; --card: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #deded9; --accent: #1d1d1b; --accent-text: #ffffff; --bad: #b3261e; --bad-bg: #fbeae9; --bar: #2f6f4f; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #151514; --card: #1f1f1d; --text: #ececea; --muted: #a2a29c; --line: #34342f; --accent: #ececea; --accent-text: #151514; --bad: #f2b8b5; --bad-bg: #3a1f1d; --bar: #6fbf8f; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  ol.steps { margin: 0; padding-left: 20px; }
+  ol.steps li { margin: 4px 0; }
+  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 40px 16px; text-align: center; cursor: pointer; }
+  .drop.over { border-color: var(--text); }
+  .drop strong { display: block; font-size: 17px; margin-bottom: 4px; }
+  .muted { color: var(--muted); }
+  button { font: inherit; border-radius: 8px; padding: 8px 14px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 12px 0 8px; }
+  .bar > div { height: 100%; width: 0; background: var(--bar); transition: width .3s; }
+  .bar.busy > div { width: 30%; animation: slide 1.4s linear infinite; }
+  @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; max-height: 220px; overflow: auto; font-size: 12px; white-space: pre-wrap; margin: 12px 0 0; }
+  .error { background: var(--bad-bg); color: var(--bad); border-radius: 8px; padding: 12px; margin: 0 0 12px; }
+  #viewer { width: 100%; height: 460px; border-radius: 8px; background: #e9e9e6; touch-action: none; }
+  .stats { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 12px 0; }
+  .stats span b { font-weight: 600; }
+  .back { margin-bottom: 12px; }
+  .stages { list-style: none; margin: 12px 0 0; padding: 0; }
+  .stages li { padding: 3px 0 3px 26px; position: relative; color: var(--muted); }
+  .stages li::before { content: ""; position: absolute; left: 4px; top: 9px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line); }
+  .stages li.now { color: var(--text); font-weight: 600; }
+  .stages li.now::before { border-color: var(--bar); background: var(--bar); animation: pulse 1.2s ease-in-out infinite; }
+  .stages li.done { color: var(--text); }
+  .stages li.done::before { border-color: var(--bar); background: var(--bar); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  details { margin-top: 12px; }
+  summary { cursor: pointer; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Photo model on this PC</h1>
+  <p class="sub">Builds the fuller Photo model, with the floor and wall holes filled and even colour, from the zip the app exports.</p>
+
+  <section id="start" class="card">
+    <ol class="steps">
+      <li>In Vuuro Scan, open the scan and use <b>Export capture files</b>. Copy the zip to this PC.</li>
+      <li>Drop the zip below, or click to pick it.</li>
+      <li>Wait. A capture of one floor takes about 10 minutes the first time, and less when the same zip is built again.</li>
+      <li>Look at the result here, or open the folder to take the <b>.glb</b> file.</li>
+    </ol>
+    <div id="drop" class="drop" tabindex="0" role="button" style="margin-top:16px">
+      <strong>Drop the capture zip here</strong>
+      <span class="muted">or click to pick it</span>
+    </div>
+    <input id="file" type="file" accept=".zip" hidden>
+  </section>
+
+  <section id="work" class="card" hidden>
+    <div id="workTitle"><b>Uploading</b></div>
+    <ol id="stages" class="stages"></ol>
+    <div id="bar" class="bar"><div></div></div>
+    <div id="workNote" class="muted"></div>
+    <div id="connection" class="error" hidden></div>
+    <details><summary class="muted">Details</summary><pre id="lines"></pre></details>
+  </section>
+
+  <section id="failed" class="card" hidden>
+    <button class="back" data-back>&larr; Back</button>
+    <div id="errorText" class="error"></div>
+    <div class="row"><button class="primary" data-back>Try another zip</button></div>
+    <pre id="failLines"></pre>
+  </section>
+
+  <section id="done" class="card" hidden>
+    <button class="back" data-back>&larr; Back</button>
+    <div><b id="doneTitle">Photo model ready</b></div>
+    <div id="stats" class="stats muted"></div>
+    <div id="viewer"></div>
+    <p class="muted" style="margin:8px 0 12px">Drag to turn, scroll to zoom, right-drag to move.</p>
+    <div class="row">
+      <button class="primary" data-back>Build another</button>
+      <button id="openFolder">Open the folder</button>
+      <span id="glbPath" class="muted"></span>
+    </div>
+  </section>
+</main>
+
+<script type="module">
+import * as THREE from '/vendor/three.module.min.js';
+import { GLTFLoader } from '/vendor/GLTFLoader.js';
+import { OrbitControls } from '/vendor/OrbitControls.js';
+
+const $ = (id) => document.getElementById(id);
+const sections = ['start', 'work', 'failed', 'done'];
+let polling = null;
+let misses = 0;
+let lastLineCount = 0;
+let lastLineAt = Date.now();
+const STAGES = ['Upload the zip', 'Unpack the capture', 'Check every photo against the mesh', 'Choose the photos and even out the colour', 'Pack the textures and write the model'];
+const WEIGHTS = [0, 0.1, 0.55, 0.25, 0.1];
+let shownModel = null;
+let viewer = null;
+
+function show(name) {
+  sections.forEach((s) => { $(s).hidden = s !== name; });
+}
+
+function mb(bytes) {
+  return bytes < 10485760 ? (bytes / 1048576).toFixed(1) + ' MB' : (bytes / 1048576).toFixed(0) + ' MB';
+}
+
+function clock(seconds) {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return m + ':' + String(s).padStart(2, '0');
+}
+
+function stageOf(status) {
+  if (status.state === 'uploading') return { stage: 0, part: status.total_bytes ? status.uploaded_bytes / status.total_bytes : 0 };
+  let stage = 1;
+  let part = 0;
+  for (const line of status.lines) {
+    let m;
+    if ((m = line.match(/unpacked (\d+) of (\d+) files/))) { stage = 1; part = m[1] / m[2]; }
+    else if (/already there/.test(line)) { stage = 2; part = 0; }
+    else if ((m = line.match(/scored (\d+) of (\d+) photos/))) { stage = 2; part = m[1] / m[2]; }
+    else if (/photos loaded for colour/.test(line)) { stage = 3; part = 0; }
+    else if (/photo parts on \d+ pages/.test(line)) { stage = 4; part = 0; }
+  }
+  return { stage, part };
+}
+
+function renderStages(stage, part) {
+  $('stages').innerHTML = STAGES.map((name, i) => {
+    const cls = i < stage ? 'done' : i === stage ? 'now' : '';
+    const pct = i === stage && part > 0 ? ' (' + Math.round(100 * part) + '%)' : '';
+    return '<li class="' + cls + '">' + escapeHtml(name + pct) + '</li>';
+  }).join('');
+  if (stage === 0) return part;
+  let total = 0;
+  for (let i = 1; i < stage; i++) total += WEIGHTS[i];
+  return total + WEIGHTS[stage] * part;
+}
+
+function upload(file) {
+  if (!file) return;
+  if (!file.name.toLowerCase().endsWith('.zip')) {
+    showError('This is not a zip. Drop the .zip that Vuuro Scan exported with Export capture files.', []);
+    return;
+  }
+  show('work');
+  $('workTitle').innerHTML = '<b>Uploading ' + escapeHtml(file.name) + '</b>';
+  $('bar').classList.remove('busy');
+  $('bar').firstElementChild.style.width = '0';
+  $('workNote').textContent = '0 of ' + mb(file.size);
+  $('lines').textContent = '';
+  $('connection').hidden = true;
+  renderStages(0, 0);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/upload?name=' + encodeURIComponent(file.name));
+  xhr.setRequestHeader('X-Photo-Model', '1');
+  xhr.upload.onprogress = (e) => {
+    if (!e.lengthComputable) return;
+    $('bar').firstElementChild.style.width = (100 * e.loaded / e.total).toFixed(1) + '%';
+    $('workNote').textContent = mb(e.loaded) + ' of ' + mb(e.total);
+    renderStages(0, e.loaded / e.total);
+  };
+  xhr.onload = () => {
+    let body = {};
+    try { body = JSON.parse(xhr.responseText); } catch (err) { body = { error: 'the page got an answer it could not read (HTTP ' + xhr.status + ')' }; }
+    if (xhr.status === 202) {
+      poll();
+    } else {
+      showError(body.error || ('the upload was turned down (HTTP ' + xhr.status + ')'), []);
+    }
+  };
+  xhr.onerror = () => showError('The upload did not reach the builder. Check that the builder window is still open, then try again.', []);
+  xhr.send(file);
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+function showError(message, lines) {
+  stopPolling();
+  show('failed');
+  $('errorText').textContent = message;
+  $('failLines').textContent = (lines || []).join('\n');
+  $('failLines').hidden = !lines || lines.length === 0;
+}
+
+function stopPolling() {
+  if (polling) clearTimeout(polling);
+  polling = null;
+}
+
+async function poll() {
+  stopPolling();
+  let status;
+  try {
+    const response = await fetch('/status', { cache: 'no-store' });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    status = await response.json();
+  } catch (err) {
+    misses += 1;
+    if (misses >= 8) {
+      showError('The page lost the builder. Check that the builder window is still open, then reload this page. If the window closed, start photo-model.bat again; a zip that was half built starts over, but the unpacked files are kept.', []);
+      return;
+    }
+    $('connection').hidden = false;
+    $('connection').textContent = 'The builder is not answering, trying again (' + misses + ' of 8)...';
+    polling = setTimeout(poll, 2000);
+    return;
+  }
+  misses = 0;
+  $('connection').hidden = true;
+  render(status);
+  if (status.state === 'uploading' || status.state === 'running') {
+    polling = setTimeout(poll, 1500);
+  }
+}
+
+function render(status) {
+  if (status.state === 'idle') {
+    show('start');
+  } else if (status.state === 'uploading' || status.state === 'running') {
+    show('work');
+    const running = status.state === 'running';
+    $('workTitle').innerHTML = '<b>' + (running ? 'Building the Photo model for ' : 'Uploading ') + escapeHtml(status.name || '') + '</b>';
+    const { stage, part } = stageOf(status);
+    const overall = renderStages(stage, part);
+    const waiting = running && part === 0 && stage !== 2;
+    $('bar').classList.toggle('busy', waiting && overall === 0);
+    $('bar').firstElementChild.style.width = waiting && overall === 0 ? '' : (100 * overall).toFixed(1) + '%';
+    if (status.lines.length !== lastLineCount) {
+      lastLineCount = status.lines.length;
+      lastLineAt = Date.now();
+    }
+    if (running) {
+      const quiet = Date.now() - lastLineAt > 180000;
+      $('workNote').textContent = clock(status.seconds) + ' so far, about ' + Math.round(100 * overall) + '% done. You can leave this page; it keeps going if you reload.' + (quiet ? ' This step can run for a few minutes without new lines; it is still working.' : '');
+    } else if (status.total_bytes) {
+      $('workNote').textContent = mb(status.uploaded_bytes) + ' of ' + mb(status.total_bytes);
+    }
+    const pre = $('lines');
+    pre.textContent = status.lines.join('\n');
+    pre.scrollTop = pre.scrollHeight;
+  } else if (status.state === 'failed') {
+    showError(status.error || 'The build stopped.', status.lines);
+  } else if (status.state === 'done') {
+    showDone(status);
+  }
+}
+
+function showDone(status) {
+  show('done');
+  const r = status.report || {};
+  const pct = r.triangles ? Math.round(100 * ((r.faces_in_photo || 0) + (r.faces_filled || 0)) / r.triangles) : 0;
+  $('doneTitle').textContent = 'Photo model ready for ' + (status.name || '') + ' (' + clock(status.seconds) + ')';
+  $('stats').innerHTML = [
+    ['triangles', (r.triangles || 0).toLocaleString()],
+    ['with a photo', pct + '%'],
+    ['photos used', (r.photos_in_texture || 0) + ' of ' + (r.photos_checked || 0)],
+    ['floor and wall cells filled', ((r.floor_cells_filled || 0) + (r.wall_cells_filled || 0)).toLocaleString()],
+    ['file', mb(r.glb_bytes || 0)],
+  ].map(([k, v]) => '<span><b>' + escapeHtml(v) + '</b> ' + escapeHtml(k) + '</span>').join('');
+  $('glbPath').textContent = r.glb || '';
+  if (shownModel !== r.glb) {
+    shownModel = r.glb;
+    loadModel();
+  }
+}
+
+function makeViewer() {
+  const box = $('viewer');
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+  } catch (err) {
+    return null;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  box.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xe9e9e6);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 500);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  const resize = () => {
+    const w = box.clientWidth;
+    const h = box.clientHeight;
+    renderer.setSize(w, h, false);
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    camera.aspect = w / Math.max(h, 1);
+    camera.updateProjectionMatrix();
+  };
+  new ResizeObserver(resize).observe(box);
+  resize();
+  renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+  return { scene, camera, controls, model: null };
+}
+
+function loadModel() {
+  if (!viewer) viewer = makeViewer();
+  if (!viewer) {
+    $('viewer').innerHTML = '<div class="error" style="margin:16px">This browser cannot show 3D here (WebGL is off or not supported). The model is built: use Open the folder to take the .glb, or open this page in Chrome or Edge.</div>';
+    $('viewer').style.height = 'auto';
+    return;
+  }
+  if (viewer.model) {
+    viewer.scene.remove(viewer.model);
+    viewer.model = null;
+  }
+  $('stats').insertAdjacentHTML('beforeend', '<span id="loadingNote">loading the 3D view...</span>');
+  new GLTFLoader().load('/model.glb?v=' + Date.now(), (gltf) => {
+    const note = $('loadingNote');
+    if (note) note.remove();
+    viewer.model = gltf.scene;
+    viewer.scene.add(gltf.scene);
+    const bounds = new THREE.Box3().setFromObject(gltf.scene);
+    const centre = bounds.getCenter(new THREE.Vector3());
+    const size = bounds.getSize(new THREE.Vector3()).length();
+    viewer.controls.target.copy(centre);
+    viewer.camera.position.copy(centre).add(new THREE.Vector3(0.35, 0.75, 0.55).multiplyScalar(size));
+    viewer.camera.near = size / 500;
+    viewer.camera.far = size * 10;
+    viewer.camera.updateProjectionMatrix();
+    viewer.controls.update();
+  }, (progress) => {
+    const note = $('loadingNote');
+    if (note && progress.total) note.textContent = 'loading the 3D view: ' + mb(progress.loaded) + ' of ' + mb(progress.total);
+  }, (err) => {
+    const note = $('loadingNote');
+    if (note) note.textContent = 'the 3D view could not open the model (' + (err && err.message ? err.message : 'unknown error') + '); the .glb file is still in the folder';
+  });
+}
+
+const drop = $('drop');
+drop.addEventListener('click', () => $('file').click());
+drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('file').click(); } });
+$('file').addEventListener('change', (e) => { upload(e.target.files[0]); e.target.value = ''; });
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', (e) => {
+  e.preventDefault();
+  drop.classList.remove('over');
+  const files = e.dataTransfer.files;
+  if (files.length !== 1) {
+    showError('Drop one zip at a time.', []);
+    return;
+  }
+  upload(files[0]);
+});
+document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', () => { stopPolling(); show('start'); }));
+$('openFolder').addEventListener('click', () => fetch('/open-folder', { method: 'POST', headers: { 'X-Photo-Model': '1' } }));
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => e.preventDefault());
+poll();
+</script>
+</body>
+</html>
