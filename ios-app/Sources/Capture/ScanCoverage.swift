@@ -943,7 +943,7 @@ final class ScanCoverageTracker: ObservableObject {
     func ingest(frame: ARFrame, meshAnchors: [ARMeshAnchor]) {
         recordPath(frame)
         if let intensity = frame.lightEstimate?.ambientIntensity {
-            if ambient.count < Self.maxAmbientSamples { ambient.append(intensity) }
+            if ambient.count < Self.maxAmbientSamples { ambient.append(Float(intensity)) }
             let dark = Self.isDark(ambientIntensity: Double(intensity), wasDark: roomIsDark)
             if dark != roomIsDark { roomIsDark = dark }
         }
