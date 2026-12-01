@@ -1371,6 +1371,26 @@ body {
   cursor: pointer;
 }
 
+.tour-model-btn:disabled { opacity: 0.6; cursor: progress; }
+.tour-model-path {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(420px, calc(100% - 32px));
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.15);
+  box-sizing: border-box;
+}
+.tour-model-path[hidden] { display: none; }
+.tour-model-path input { flex: 1; min-width: 0; accent-color: #222; }
+.tour-model-path-label { font-size: 12px; color: #222; white-space: nowrap; }
+.tour-model-note { font-size: 12px; color: #b3261e; padding: 0 6px; align-self: center; }
 .tour-model-btn.is-active {
   background: #222;
   color: #fff;

@@ -9,6 +9,11 @@ var OCCLUSION_IDLE_MS = 250;
 var OCCLUSION_SLOW_MS = 60;
 var OCCLUSION_GAP_M = 0.15;
 var MODES = ['photo', 'clay', 'mesh'];
+var SCAN_HEMI = 1.6;
+var SCAN_SUN = 1.4;
+var PLAN_HEMI = 3.0;
+var PLAN_SUN = 1.4;
+var PLAN_BACKGROUND = 0xf4f2ee;
 var active = null;
 
 function t(key, params) {
@@ -263,10 +268,20 @@ function framingBox(parts, root) {
   return kept.isEmpty() ? full : kept;
 }
 
-function Viewer(viewport, gltf, info, rooms) {
+function Viewer(viewport, gltf, info, rooms, loadPlan) {
   var self = this;
   this.viewport = viewport;
   this.mode = 'photo';
+  this.layer = 'scan';
+  this.loadPlan = loadPlan;
+  this.planRoot = null;
+  this.planWalls = [];
+  this.planPath = null;
+  this.pathBar = null;
+  this.pathMarker = null;
+  this.planLoading = false;
+  this.planError = null;
+  this.disposed = false;
   this.showCeiling = false;
   this.showLabels = true;
   this.frameId = 0;
@@ -295,10 +310,11 @@ function Viewer(viewport, gltf, info, rooms) {
   this.renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
   this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   this.scene = new THREE.Scene();
-  this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a8a, 1.6));
-  var sun = new THREE.DirectionalLight(0xffffff, 1.4);
-  sun.position.set(3, 8, 5);
-  this.scene.add(sun);
+  this.hemi = new THREE.HemisphereLight(0xffffff, 0x8a8a8a, SCAN_HEMI);
+  this.scene.add(this.hemi);
+  this.sun = new THREE.DirectionalLight(0xffffff, SCAN_SUN);
+  this.sun.position.set(3, 8, 5);
+  this.scene.add(this.sun);
   this.root = gltf.scene;
   this.scene.add(this.root);
   this.parts = prepare(this.root);
@@ -375,6 +391,7 @@ function Viewer(viewport, gltf, info, rooms) {
   var loop = function () {
     self.frameId = requestAnimationFrame(loop);
     self.controls.update();
+    self.updatePlanWalls();
     self.renderer.render(self.scene, self.camera);
     self.placeLabels();
   };
@@ -384,7 +401,27 @@ function Viewer(viewport, gltf, info, rooms) {
 Viewer.prototype.buildBar = function () {
   var self = this;
   clearNode(this.bar);
-  MODES.forEach(function (mode) {
+  if (this.loadPlan) {
+    ['scan', 'plan'].forEach(function (layer) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      var shown = self.layer === layer;
+      btn.className = 'tour-model-btn' + (shown ? ' is-active' : '');
+      btn.textContent = layer === 'plan' && self.planLoading ? t('model_plan_loading') : t('model_layer_' + layer);
+      btn.disabled = layer === 'plan' && self.planLoading;
+      btn.setAttribute('aria-pressed', shown ? 'true' : 'false');
+      btn.setAttribute('data-model-layer', layer);
+      btn.addEventListener('click', function () { self.setLayer(layer); });
+      self.bar.appendChild(btn);
+    });
+    if (this.planError) {
+      var failed = document.createElement('span');
+      failed.className = 'tour-model-note';
+      failed.textContent = t('model_plan_failed', { reason: this.planError });
+      this.bar.appendChild(failed);
+    }
+  }
+  (this.layer === 'scan' ? MODES : []).forEach(function (mode) {
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'tour-model-btn' + (self.mode === mode ? ' is-active' : '');
@@ -398,7 +435,7 @@ Viewer.prototype.buildBar = function () {
     });
     self.bar.appendChild(btn);
   });
-  if (this.parts.some(function (part) { return part.classId === CEILING_CLASS; })) {
+  if (this.layer === 'scan' && this.parts.some(function (part) { return part.classId === CEILING_CLASS; })) {
     var ceiling = document.createElement('button');
     ceiling.type = 'button';
     ceiling.className = 'tour-model-btn' + (this.showCeiling ? ' is-active' : '');
@@ -435,9 +472,135 @@ Viewer.prototype.buildBar = function () {
   this.bar.appendChild(reset);
 };
 
+Viewer.prototype.setLayer = function (layer) {
+  var self = this;
+  if (layer === this.layer || this.planLoading) {
+    return;
+  }
+  if (layer === 'plan' && !this.planRoot) {
+    this.planLoading = true;
+    this.planError = null;
+    this.buildBar();
+    this.loadPlan().then(function (gltf) {
+      self.planLoading = false;
+      if (self.disposed) {
+        return;
+      }
+      self.planRoot = gltf.scene;
+      self.scene.add(self.planRoot);
+      self.setupPlan();
+      self.layer = 'plan';
+      self.applyLayer();
+      self.buildBar();
+    }, function (err) {
+      self.planLoading = false;
+      if (self.disposed) {
+        return;
+      }
+      self.planError = err && err.message ? err.message : 'unknown error';
+      self.buildBar();
+    });
+    return;
+  }
+  this.layer = layer;
+  this.applyLayer();
+  this.buildBar();
+};
+
+Viewer.prototype.applyLayer = function () {
+  var plan = this.layer === 'plan';
+  this.root.visible = !plan;
+  if (this.planRoot) {
+    this.planRoot.visible = plan;
+  }
+  this.hemi.intensity = plan ? PLAN_HEMI : SCAN_HEMI;
+  this.sun.intensity = plan ? PLAN_SUN : SCAN_SUN;
+  if (this.pathBar) {
+    this.pathBar.hidden = !plan;
+  }
+  this.apply();
+};
+
+Viewer.prototype.setupPlan = function () {
+  var self = this;
+  this.planWalls = [];
+  this.planRoot.traverse(function (object) {
+    var data = object.userData || {};
+    if (object.isMesh && data.wall && data.inward && data.mid) {
+      object.material = object.material.clone();
+      self.planWalls.push({ mesh: object, mid: data.mid, inward: data.inward, fade: 1 });
+    }
+  });
+  var extras = this.planRoot.userData || {};
+  var points = Array.isArray(extras.path) ? extras.path.filter(function (p) { return Array.isArray(p) && p.length >= 6; }) : [];
+  if (points.length < 2) {
+    return;
+  }
+  this.planPath = { points: points, total: Math.max(Number(extras.path_total) || points.length, points.length) };
+  var marker = new THREE.Group();
+  var material = new THREE.MeshBasicMaterial({ color: 0x6b5bff, depthTest: false, transparent: true });
+  var body = new THREE.Mesh(new THREE.SphereGeometry(0.1, 16, 12), material);
+  var cone = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.28, 12), material);
+  cone.rotation.x = Math.PI / 2;
+  cone.position.z = 0.22;
+  body.renderOrder = 10;
+  cone.renderOrder = 10;
+  marker.add(body);
+  marker.add(cone);
+  this.pathMarker = marker;
+  this.planRoot.add(marker);
+  var bar = document.createElement('div');
+  bar.className = 'tour-model-path';
+  var slider = document.createElement('input');
+  slider.type = 'range';
+  slider.min = '0';
+  slider.max = String(points.length - 1);
+  slider.value = '0';
+  slider.step = '1';
+  slider.setAttribute('data-model-path', 'slider');
+  var label = document.createElement('span');
+  label.className = 'tour-model-path-label';
+  bar.appendChild(slider);
+  bar.appendChild(label);
+  var update = function () { self.showPathPoint(Number(slider.value), label); };
+  slider.addEventListener('input', update);
+  this.stage.appendChild(bar);
+  this.pathBar = bar;
+  update();
+};
+
+Viewer.prototype.showPathPoint = function (index, label) {
+  var path = this.planPath;
+  var point = path.points[Math.max(0, Math.min(index, path.points.length - 1))];
+  this.pathMarker.position.set(point[1], point[2], point[3]);
+  this.pathMarker.rotation.y = Math.atan2(point[4], point[5]);
+  var count = Math.round(index * (path.total - 1) / Math.max(path.points.length - 1, 1)) + 1;
+  label.textContent = t('model_path_label', { n: count, total: path.total });
+};
+
+Viewer.prototype.updatePlanWalls = function () {
+  if (this.layer !== 'plan' || this.planWalls.length === 0) {
+    return;
+  }
+  var camera = this.camera.position;
+  this.planWalls.forEach(function (wall) {
+    var outside = (camera.x - wall.mid[0]) * wall.inward[0] + (camera.z - wall.mid[1]) * wall.inward[1] < -0.05;
+    var target = outside ? 0 : 1;
+    wall.fade += (target - wall.fade) * 0.25;
+    if (Math.abs(target - wall.fade) < 0.02) {
+      wall.fade = target;
+    }
+    var material = wall.mesh.material;
+    wall.mesh.visible = wall.fade > 0.02;
+    material.transparent = wall.fade < 0.99;
+    material.opacity = wall.fade;
+    material.depthWrite = wall.fade >= 0.99;
+  });
+};
+
 Viewer.prototype.apply = function () {
   var self = this;
-  this.scene.background = new THREE.Color(this.mode === 'mesh' ? 0x000000 : 0xededed);
+  this.scene.background = new THREE.Color(this.layer === 'plan' ? PLAN_BACKGROUND : this.mode === 'mesh' ? 0x000000 : 0xededed);
   this.parts.forEach(function (part) {
     part.mesh.material = self.mode === 'photo' ? part.photo : self.mode === 'clay' ? self.clay : self.wire;
     part.mesh.visible = part.classId !== CEILING_CLASS || self.showCeiling || self.mode === 'mesh';
@@ -448,7 +611,7 @@ Viewer.prototype.focusAt = function (clientX, clientY) {
   var rect = this.renderer.domElement.getBoundingClientRect();
   var pointer = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
   this.raycaster.setFromCamera(pointer, this.camera);
-  var hits = this.raycaster.intersectObject(this.root, true).filter(function (hit) { return hit.object.visible; });
+  var hits = this.raycaster.intersectObject(this.layer === 'plan' && this.planRoot ? this.planRoot : this.root, true).filter(function (hit) { return hit.object.visible; });
   if (hits.length === 0) {
     return;
   }
@@ -460,7 +623,7 @@ Viewer.prototype.focusAt = function (clientX, clientY) {
 };
 
 Viewer.prototype.checkOcclusion = function () {
-  var key = this.camera.position.toArray().concat(this.controls.target.toArray()).map(function (v) { return v.toFixed(3); }).join(',') + this.mode + this.showCeiling;
+  var key = this.camera.position.toArray().concat(this.controls.target.toArray()).map(function (v) { return v.toFixed(3); }).join(',') + this.mode + this.showCeiling + this.layer;
   var now = performance.now();
   if (key !== this.cameraKey) {
     this.cameraKey = key;
@@ -474,7 +637,7 @@ Viewer.prototype.checkOcclusion = function () {
   var label = this.labels[this.nextLabel % this.labels.length];
   this.nextLabel = (this.nextLabel + 1) % this.labels.length;
   this.labelsToCheck -= 1;
-  if (this.mode === 'mesh') {
+  if (this.mode === 'mesh' || this.layer === 'plan') {
     label.behind = false;
     return;
   }
@@ -543,6 +706,7 @@ Viewer.prototype.resize = function () {
 };
 
 Viewer.prototype.dispose = function () {
+  this.disposed = true;
   cancelAnimationFrame(this.frameId);
   window.removeEventListener('resize', this.onResize);
   this.renderer.domElement.removeEventListener('dblclick', this.onDoubleClick);
@@ -560,6 +724,18 @@ Viewer.prototype.dispose = function () {
     }
     part.photo.dispose();
   });
+  if (this.planRoot) {
+    this.planRoot.traverse(function (object) {
+      if (!object.isMesh) {
+        return;
+      }
+      object.geometry.dispose();
+      if (object.material.map) {
+        object.material.map.dispose();
+      }
+      object.material.dispose();
+    });
+  }
   this.clay.dispose();
   this.wire.dispose();
   this.renderer.dispose();
@@ -623,7 +799,8 @@ function render(viewport, model, buildUrl, rooms) {
         return;
       }
       fitTextures(gltf.scene, textureBudget());
-      active = new Viewer(viewport, gltf, caption(model), rooms);
+      var planLoader = typeof model.plan_url === 'string' ? function () { return load(buildUrl(model.plan_url), null); } : null;
+      active = new Viewer(viewport, gltf, caption(model), rooms, planLoader);
     })
     .catch(function (err) {
       if (token.cancelled) {

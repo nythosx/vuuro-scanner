@@ -100,6 +100,22 @@ unlink($path);
 check('a too large total is refused', $store->appendChunk($session, 0, LidarModelStore::MAX_BYTES + 1, 'x')['status'] ?? null, 413);
 check('an empty chunk is refused', $store->appendChunk($session, 0, 10, '')['code'] ?? null, 'bad_chunk');
 
+$planSession = '99999999-2222-3333-4444-555555555555';
+check('a plan before any model is refused', $store->savePlan($planSession, $model)['code'] ?? null, 'no_lidar_model');
+$store->appendChunk($planSession, 0, $total, $model);
+$store->complete($planSession, $total, hash('sha256', $model), []);
+check('no plan at first', $store->planPath($planSession), null);
+check('a non GLB plan is refused', $store->savePlan($planSession, 'not a glb')['code'] ?? null, 'invalid_glb');
+check('an empty plan is refused', $store->savePlan($planSession, '')['code'] ?? null, 'lidar_plan_too_large');
+check('a plan over the limit is refused', $store->savePlan($planSession, str_repeat('x', LidarModelStore::MAX_PLAN_BYTES + 1))['status'] ?? null, 413);
+check('a refused plan leaves no partial file', is_file($root . '/' . $planSession . '/plan.part'), false);
+$saved = $store->savePlan($planSession, $model);
+check('a valid plan is stored', $saved['ok'] ?? null, true);
+check('the plan checksum is returned', $saved['sha256'] ?? null, hash('sha256', $model));
+check('the stored plan has the uploaded bytes', file_get_contents((string) $store->planPath($planSession)), $model);
+$store->deleteSession($planSession);
+check('delete removes the plan', $store->planPath($planSession), null);
+
 $store->deleteSession($session);
 check('delete removes the model', $store->modelPath($session), null);
 check('delete removes the meta', $store->meta($session), null);

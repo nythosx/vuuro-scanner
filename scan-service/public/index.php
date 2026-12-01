@@ -194,6 +194,11 @@ function lidarModelInfo(string $sessionId): ?array
         'triangles' => $meta['triangles'] ?? null,
         'photos' => $meta['photos'] ?? null,
     ];
+    $plan = lidarModelStore()->planPath($sessionId);
+    if ($plan !== null) {
+        $info['plan_url'] = publicBaseUrl() . "/scan-sessions/{$sessionId}/export/lidar-plan.glb";
+        $info['plan_bytes'] = (int) filesize($plan);
+    }
     $ktx2 = lidarModelStore()->ktx2Path($sessionId);
     if ($ktx2 !== null) {
         $info['ktx2_url'] = publicBaseUrl() . "/scan-sessions/{$sessionId}/export/lidar-model.ktx2.glb";
@@ -2689,6 +2694,54 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-model/compl
     $repo->logAccess($session['id'], 'upload_lidar_model', 'stored');
     $repo->logAccess($session['id'], 'compress_lidar_model', startLidarModelKtx2($session['id']));
     respond(201, ['lidar_model' => lidarModelInfo($session['id'])]);
+    return;
+}
+
+if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-plan$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'upload_lidar_model');
+    if ($session === null) {
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':upload_lidar_plan', 30, 300)) {
+        return;
+    }
+    $result = lidarModelStore()->savePlan($session['id'], $rawRequestBody);
+    if (!$result['ok']) {
+        $repo->logAccess($session['id'], 'upload_lidar_plan', 'rejected_' . $result['code']);
+        respondError($result['status'], $result['code'], $result['message']);
+        return;
+    }
+    $repo->logAccess($session['id'], 'upload_lidar_plan', 'stored');
+    respond(201, ['lidar_model' => lidarModelInfo($session['id'])]);
+    return;
+}
+
+if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-plan\.glb$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'export_lidar_model', true);
+    if ($session === null) {
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':' . clientIp() . ':export_lidar_plan', 30, 300)) {
+        return;
+    }
+    $planPath = lidarModelStore()->planPath($session['id']);
+    if ($planPath === null) {
+        respondError(404, 'no_lidar_plan', 'No 3D plan has been uploaded for this session yet.');
+        return;
+    }
+    $planEtag = '"' . (string) hash_file('sha256', $planPath) . '"';
+    $clientEtag = $_SERVER['HTTP_IF_NONE_MATCH'] ?? '';
+    if (is_string($clientEtag) && trim($clientEtag) === $planEtag) {
+        http_response_code(304);
+        header('ETag: ' . $planEtag);
+        header('Cache-Control: private, no-cache');
+        return;
+    }
+    header('Content-Type: model/gltf-binary');
+    header('Content-Length: ' . (string) filesize($planPath));
+    header('ETag: ' . $planEtag);
+    header('Cache-Control: private, no-cache');
+    readfile($planPath);
     return;
 }
 

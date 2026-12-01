@@ -8,6 +8,9 @@ final class LidarModelStore
 {
     public const MAX_BYTES = 120 * 1024 * 1024;
     public const MAX_CHUNK_BYTES = 6 * 1024 * 1024;
+    public const MAX_PLAN_BYTES = 8 * 1024 * 1024;
+    private const PLAN = 'plan.glb';
+    private const PLAN_PART = 'plan.part';
     private const MODEL = 'model.glb';
     private const PART = 'model.part';
     private const META = 'model.json';
@@ -87,6 +90,39 @@ final class LidarModelStore
             return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not store the 3D model details.'];
         }
         return ['ok' => true, 'meta' => $meta];
+    }
+
+    public function savePlan(string $sessionId, string $bytes): array
+    {
+        if ($this->modelPath($sessionId) === null) {
+            return ['ok' => false, 'status' => 409, 'code' => 'no_lidar_model', 'message' => 'Upload the 3D scan model of this session before its 3D plan.'];
+        }
+        if ($bytes === '' || strlen($bytes) > self::MAX_PLAN_BYTES) {
+            return ['ok' => false, 'status' => 413, 'code' => 'lidar_plan_too_large', 'message' => 'The 3D plan must be between 1 byte and ' . intdiv(self::MAX_PLAN_BYTES, 1024 * 1024) . ' MB.'];
+        }
+        $dir = $this->dir($sessionId);
+        $part = $dir . '/' . self::PLAN_PART;
+        if (file_put_contents($part, $bytes, LOCK_EX) !== strlen($bytes)) {
+            @unlink($part);
+            return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not save the 3D plan.'];
+        }
+        $problem = self::glbProblem($part);
+        if ($problem !== null) {
+            @unlink($part);
+            return ['ok' => false, 'status' => 422, 'code' => 'invalid_glb', 'message' => 'The uploaded file is not a usable 3D plan: ' . $problem . '.'];
+        }
+        if (!rename($part, $dir . '/' . self::PLAN)) {
+            @unlink($part);
+            return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not store the 3D plan.'];
+        }
+        return ['ok' => true, 'bytes' => strlen($bytes), 'sha256' => hash('sha256', $bytes)];
+    }
+
+    public function planPath(string $sessionId): ?string
+    {
+        $path = $this->dir($sessionId) . '/' . self::PLAN;
+        clearstatcache(true, $path);
+        return is_file($path) && $this->modelPath($sessionId) !== null ? $path : null;
     }
 
     public function modelPath(string $sessionId): ?string

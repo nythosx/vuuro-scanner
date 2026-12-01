@@ -125,6 +125,29 @@ check('tour.json gives the triangle count', ($tourAfter['lidar_model']['triangle
 [, $planAfter] = net_http_json('GET', "$baseUrl/scan-sessions/$sessionId", null, $accessToken);
 check('the floor plan tour block lists the model', str_contains((string) ($planAfter['tour']['lidar_model']['url'] ?? ''), '/export/lidar-model.glb'));
 
+echo "\n== 3D plan ==\n";
+$planGlb = model_glb(100);
+[$planNoTokenStatus] = net_http_raw_literal('POST', "$baseUrl/scan-sessions/$sessionId/lidar-plan", $planGlb, null);
+check('a plan without the token is refused', $planNoTokenStatus === 401, "got HTTP $planNoTokenStatus");
+[$planViewStatus] = net_http_raw_literal('POST', "$baseUrl/scan-sessions/$sessionId/lidar-plan", $planGlb, $viewToken);
+check('the read-only view token cannot upload a plan', $planViewStatus === 401, "got HTTP $planViewStatus");
+[$planJunkStatus] = net_http_raw_literal('POST', "$baseUrl/scan-sessions/$sessionId/lidar-plan", 'not a glb', $accessToken);
+check('a plan that is not GLB is refused with 422', $planJunkStatus === 422, "got HTTP $planJunkStatus");
+[$planMissingStatus] = net_http_raw('GET', "$baseUrl/scan-sessions/$sessionId/export/lidar-plan.glb", null, $accessToken);
+check('the plan download answers 404 before an upload', $planMissingStatus === 404, "got HTTP $planMissingStatus");
+[$planStoredStatus, , $planStoredRaw] = net_http_raw_literal('POST', "$baseUrl/scan-sessions/$sessionId/lidar-plan", $planGlb, $accessToken);
+$planStored = json_decode($planStoredRaw, true);
+check('a valid plan is stored with 201', $planStoredStatus === 201, "got HTTP $planStoredStatus");
+check('the answer carries the plan url', str_contains((string) ($planStored['lidar_model']['plan_url'] ?? ''), "/scan-sessions/$sessionId/export/lidar-plan.glb"));
+check('the answer carries the plan size', ($planStored['lidar_model']['plan_bytes'] ?? null) === strlen($planGlb));
+[$planGetStatus, $planGetType, $planGetBody] = net_http_raw('GET', "$baseUrl/scan-sessions/$sessionId/export/lidar-plan.glb?token=" . rawurlencode($viewToken));
+check('the plan downloads with the view token from the tour link', $planGetStatus === 200 && $planGetBody === $planGlb, "got HTTP $planGetStatus");
+check('the plan is served as GLB', str_starts_with($planGetType, 'model/gltf-binary'), "got $planGetType");
+[$planWrongStatus] = net_http_raw('GET', "$baseUrl/scan-sessions/$sessionId/export/lidar-plan.glb?token=view-0000");
+check('a wrong token cannot download the plan', $planWrongStatus === 401, "got HTTP $planWrongStatus");
+[, $tourWithPlan] = net_http_json('GET', "$baseUrl/scan-sessions/$sessionId/tour.json?token=" . rawurlencode($viewToken));
+check('tour.json lists the plan url', str_contains((string) ($tourWithPlan['lidar_model']['plan_url'] ?? ''), '/export/lidar-plan.glb'));
+
 echo "\n== Not a model ==\n";
 $junk = str_repeat('x', 1000);
 send_chunk($baseUrl, $sessionId, $accessToken, 0, strlen($junk), $junk);
