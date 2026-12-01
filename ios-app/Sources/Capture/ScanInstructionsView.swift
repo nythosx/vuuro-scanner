@@ -48,14 +48,18 @@ struct ScanInstructionsView: View {
         case .single:
             return [
                 ScanInstructionItem(icon: "", title: "Fill in the property details", detail: "Then tap Start room scan. Scanning starts right away."),
-                ScanInstructionItem(icon: "", title: "Pan slowly around the walls", detail: "Hold the phone upright at chest height. Keep each wall in view for a few seconds. The ring counts the walls found."),
+                ScanInstructionItem(icon: "", title: "Walk along the walls, not the middle", detail: "Hold the phone upright at chest height. Keep each wall in view for a few seconds. The ring counts the walls found."),
                 ScanInstructionItem(icon: "", title: "Cover every corner and doorway", detail: "The plan follows the floor outline. Make sure it closes all the way around."),
+                ScanInstructionItem(icon: "", title: "Point up and down in every corner", detail: "Sweep from the floor to the ceiling along each wall, and look at the line where the wall meets the ceiling. Tops of walls and ceilings are the parts most often missed."),
+                ScanInstructionItem(icon: "", title: "Fill the gaps on the map", detail: "Before you finish, check the coverage map. Go back to anything still marked Missing and look at it from another side."),
                 ScanInstructionItem(icon: "", title: "Tap Finish room", detail: "The room uploads and the notes and photos screen opens. Scan another room is there too."),
             ]
         case .multi:
             return [
                 ScanInstructionItem(icon: "", title: "Start in the first room", detail: "Fill in the property details. Then tap Start unit scan. Scanning starts right away."),
-                ScanInstructionItem(icon: "", title: "Scan the room slowly", detail: "Pan around all the walls and corners before you leave the room."),
+                ScanInstructionItem(icon: "", title: "Scan the room slowly", detail: "Walk along the walls and pan around all the corners before you leave the room."),
+                ScanInstructionItem(icon: "", title: "Point up and down in every corner", detail: "Sweep from the floor to the ceiling along each wall, and look at the line where the wall meets the ceiling. Tops of walls and ceilings are the parts most often missed."),
+                ScanInstructionItem(icon: "", title: "Fill the gaps on the map", detail: "Before Save & next, check the coverage map. Go back to anything still marked Missing and look at it from another side."),
                 ScanInstructionItem(icon: "", title: "Tap Save & next", detail: "The room is saved on this phone. The next room starts scanning. Keep the camera up as you walk."),
                 ScanInstructionItem(icon: "", title: "Repeat for every room", detail: "Tap the room counter next to Save & next. There you can see, rescan or delete saved rooms."),
                 ScanInstructionItem(icon: "", title: "Tap Finish in the last room", detail: "Finish shows once the first room is saved. The room you are scanning is included. Then all rooms are merged and uploaded."),
@@ -65,8 +69,11 @@ struct ScanInstructionsView: View {
 
     private var tips: [ScanInstructionItem] {
         let shared = [
-            ScanInstructionItem(icon: "lightbulb", title: "Turn on the lights", detail: "Dim rooms, mirrors and glass walls reduce accuracy."),
-            ScanInstructionItem(icon: "tortoise", title: "Move slower than feels natural", detail: "Fast pans lose corners and door frames."),
+            ScanInstructionItem(icon: "figure.walk", title: "Prepare the room first", detail: "Open doors, move loose chairs and bags out of the way, and turn on every light. Dark corners and dark surfaces often come out with holes."),
+            ScanInstructionItem(icon: "tortoise", title: "Move slower than feels natural", detail: "About a slow walking pace. Fast pans lose tracking, corners and door frames."),
+            ScanInstructionItem(icon: "arrow.up.to.line", title: "Tall ceilings: stand closer", detail: "The scanner reaches about 5 metres. In a room with a high ceiling, stand 1 to 2 metres from the wall and tilt the phone up, so the top of the wall and the ceiling are in range."),
+            ScanInstructionItem(icon: "viewfinder", title: "See each surface from two sides", detail: "A wall or shelf seen from one angle only has gaps behind and beside it. Look at it again from a different spot."),
+            ScanInstructionItem(icon: "exclamationmark.triangle", title: "Cover mirrors and glass", detail: "Mirrors show a second room that does not exist, and glass lets the scan pass through. Close the curtain, or tape paper over the mirror before you scan."),
             ScanInstructionItem(icon: "ruler", title: "Large rooms: walk the walls slowly", detail: "Follow the walls and keep the phone pointed at them. If the app says the space is too large, save what you have. Then scan the rest as a separate room."),
             ScanInstructionItem(icon: "iphone", title: "Keep the app open while scanning", detail: "Switching apps, a call or locking the screen stops the scan. Rooms already captured are kept and can be uploaded."),
         ]

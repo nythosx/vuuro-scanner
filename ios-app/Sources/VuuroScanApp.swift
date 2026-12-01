@@ -384,6 +384,9 @@ private struct RoomCaptureFlowStep: View {
     @State private var uploadTask: Task<Void, Never>?
     @State private var didRequestStop = false
     @State private var showMissingOpeningsPrompt = false
+    @State private var showGapPrompt = false
+    @State private var gapMessage = ""
+    @State private var gapPromptShown = false
     @State private var missingOpenings: CaptureLiveStats.MissingOpenings = .doorsAndWindows
     @State private var partialCaptureFailureMessage: String?
     @State private var isUploadingPartialCapture = false
@@ -584,6 +587,17 @@ private struct RoomCaptureFlowStep: View {
         }
     }
 
+    private func requestFinishSingleRoom() {
+        let report = coordinator.lidarRecorder.coverage.gapReport()
+        if !report.isEmpty, !gapPromptShown {
+            gapPromptShown = true
+            gapMessage = report.message(vuuroLocalized)
+            showGapPrompt = true
+            return
+        }
+        finishSingleRoom()
+    }
+
     private func finishSingleRoom() {
         if !FloorValidation.isValid(captureFloor) {
             captureFloorBeforePrompt = captureFloor
@@ -606,7 +620,7 @@ private struct RoomCaptureFlowStep: View {
                     missingOpenings = missing
                     showMissingOpeningsPrompt = true
                 } else {
-                    finishSingleRoom()
+                    requestFinishSingleRoom()
                 }
             }
             .accessibilityIdentifier("capture.finishRoom")
@@ -724,6 +738,16 @@ private struct RoomCaptureFlowStep: View {
             .accessibilityIdentifier("capture.missingOpenings.finishAnyway")
         } message: {
             Text(verbatim: missingOpenings.alertMessage)
+        }
+        .alert("Some parts are missing", isPresented: $showGapPrompt) {
+            Button("Scan more", role: .cancel) {}
+                .accessibilityIdentifier("capture.gaps.scanMore")
+            Button("Finish anyway") {
+                finishSingleRoom()
+            }
+            .accessibilityIdentifier("capture.gaps.finishAnyway")
+        } message: {
+            Text(verbatim: gapMessage)
         }
         .sheet(item: $pendingRescan) { choice in
             RescanChoiceSheet(

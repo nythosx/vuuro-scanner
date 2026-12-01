@@ -18,21 +18,27 @@ struct ScanCoverageFace {
 struct ScanCoverageWall: Equatable, Sendable {
     let start: SIMD2<Float>
     let end: SIMD2<Float>
+    let topY: Float?
 
     var lengthM: Float { simd_distance(start, end) }
 
-    init(start: SIMD2<Float>, end: SIMD2<Float>) {
+    init(start: SIMD2<Float>, end: SIMD2<Float>, topY: Float? = nil) {
         self.start = start
         self.end = end
+        self.topY = topY
     }
 
-    init?(transform: simd_float4x4, widthM: Float) {
+    init?(transform: simd_float4x4, widthM: Float, heightM: Float? = nil) {
         let center = SIMD2<Float>(transform.columns.3.x, transform.columns.3.z)
         let axis = SIMD2<Float>(transform.columns.0.x, transform.columns.0.z)
         guard widthM.isFinite, widthM > 0, simd_length(axis) > 0.01,
               abs(center.x) < ScanCoverageGrid.maxCoordinateM, abs(center.y) < ScanCoverageGrid.maxCoordinateM else { return nil }
         let half = simd_normalize(axis) * (widthM / 2)
-        self.init(start: center - half, end: center + half)
+        var top: Float?
+        if let heightM, heightM.isFinite, heightM > 0.5, heightM < ScanCoverageGrid.maxWallLengthM, transform.columns.3.y.isFinite {
+            top = transform.columns.3.y + heightM / 2
+        }
+        self.init(start: center - half, end: center + half, topY: top)
     }
 }
 
@@ -128,7 +134,7 @@ struct ScanCoverageHint: Equatable, Sendable {
     }
 
     enum Target: Equatable, Sendable {
-        case floor, corner, wall
+        case floor, corner, wall, wallTop, ceilingEdge
     }
 
     var target: Target = .floor
@@ -143,8 +149,12 @@ struct ScanCoverageSnapshot: Equatable, Sendable {
     var wall: Set<CoverageCell> = []
     var furniture: Set<CoverageCell> = []
     var missing: Set<CoverageCell> = []
+    var oneSided: Set<CoverageCell> = []
     var stairs: Set<CoverageCell> = []
     var wallStrips: [ScanCoverageWallStrip] = []
+    var ceilingEdges: [ScanCoverageWallStrip] = []
+    var wallTops: [ScanCoverageWallStrip] = []
+    var tallWalls = false
     var corners: [ScanCoverageCorner] = []
     var ceilingSeen = false
     var floorPercent: Double?
@@ -176,6 +186,24 @@ struct ScanCoverageSnapshot: Equatable, Sendable {
 
     var cornersSeen: Int { corners.filter(\.seen).count }
 
+    var ceilingEdgeMissingM: Double {
+        Double(ceilingEdges.filter { !$0.seen }.reduce(Float(0)) { $0 + simd_distance($1.start, $1.end) })
+    }
+
+    var ceilingEdgeTotalM: Double {
+        Double(ceilingEdges.reduce(Float(0)) { $0 + simd_distance($1.start, $1.end) })
+    }
+
+    var wallTopMissingM: Double {
+        Double(wallTops.filter { !$0.seen }.reduce(Float(0)) { $0 + simd_distance($1.start, $1.end) })
+    }
+
+    var ceilingEdgePercent: Double? {
+        let total = ceilingEdgeTotalM
+        guard total > 0 else { return nil }
+        return (total - ceilingEdgeMissingM) / total * 100
+    }
+
     var floorSeenM2: Double { Double(floor.union(furniture).count) * ScanCoverageGrid.cellAreaM2 }
     var floorMissingM2: Double { Double(missing.count) * ScanCoverageGrid.cellAreaM2 }
 }
@@ -191,6 +219,12 @@ struct ScanCoverageGrid: Sendable {
     static let fallbackCeilingAboveFloorM: Float = 1.8
     static let wallStripM: Float = 0.5
     static let wallMatchRadiusCells: Int32 = 1
+    static let ceilingEdgeRadiusCells: Int32 = 2
+    static let wallTopRadiusCells: Int32 = 1
+    static let wallTopCeilingRadiusCells: Int32 = 2
+    static let wallTopToleranceM: Float = 0.3
+    static let wallTopToleranceFraction: Float = 0.06
+    static let tallRoomM: Float = 4.0
     static let maxWallLengthM: Float = 100
     static let cornerJoinM: Float = 0.35
     static let cornerMatchRadiusCells: Int32 = 1
@@ -214,6 +248,8 @@ struct ScanCoverageGrid: Sendable {
         var wall: Set<CoverageCell> = []
         var furniture: Set<CoverageCell> = []
         var ceiling: Set<CoverageCell> = []
+        var wallTop: [CoverageCell: CoverageExtreme] = [:]
+        var ceilingLow: [CoverageCell: CoverageExtreme] = [:]
         var flatUnclassified: [CoverageCell: Float] = [:]
         var floorHeightSum: Double = 0
         var floorHeightCount = 0
@@ -304,10 +340,22 @@ struct ScanCoverageGrid: Sendable {
                 result.floorCellHeights[key] = max(result.floorCellHeights[key] ?? -.infinity, face.center.y)
             case wallClass, windowClass, doorClass:
                 result.wall.insert(key)
+                if face.classification == wallClass {
+                    if result.wallTop[key] != nil {
+                        result.wallTop[key]?.add(face.center.y)
+                    } else {
+                        result.wallTop[key] = CoverageExtreme(face.center.y, higher: true)
+                    }
+                }
             case tableClass, seatClass:
                 result.furniture.insert(key)
             case ceilingClass:
                 result.ceiling.insert(key)
+                if result.ceilingLow[key] != nil {
+                    result.ceilingLow[key]?.add(face.center.y)
+                } else {
+                    result.ceilingLow[key] = CoverageExtreme(face.center.y, higher: false)
+                }
             default:
                 if abs(face.normalY) >= upNormalMin {
                     result.flatUnclassified[key] = min(result.flatUnclassified[key] ?? .infinity, face.center.y)
@@ -326,7 +374,46 @@ struct ScanCoverageGrid: Sendable {
     }
 
     static func strips(for walls: [ScanCoverageWall], meshWall: Set<CoverageCell>) -> [ScanCoverageWallStrip] {
+        pieces(of: walls).map { ScanCoverageWallStrip(start: $0.start, end: $0.end, seen: touches(meshWall, from: $0.start, to: $0.end)) }
+    }
+
+    static func ceilingEdges(for walls: [ScanCoverageWall], ceiling: Set<CoverageCell>) -> [ScanCoverageWallStrip] {
+        guard !ceiling.isEmpty else { return [] }
+        return pieces(of: walls).map { ScanCoverageWallStrip(start: $0.start, end: $0.end, seen: touches(ceiling, from: $0.start, to: $0.end, radius: ceilingEdgeRadiusCells)) }
+    }
+
+    static func wallTops(for walls: [ScanCoverageWall], wallTop: [CoverageCell: Float], ceilingLow: [CoverageCell: Float], floorY: Float? = nil) -> [ScanCoverageWallStrip] {
         var result: [ScanCoverageWallStrip] = []
+        for piece in pieces(of: walls) {
+            let samples = max(2, Int((simd_distance(piece.start, piece.end) / cellM).rounded(.up)) + 1)
+            var good = 0
+            var bad = 0
+            for index in 0..<samples {
+                let point = piece.start + (piece.end - piece.start) * (Float(index) / Float(samples - 1))
+                guard let top = CoverageExtreme.median(heights(wallTop, around: point, radius: wallTopRadiusCells)) else { continue }
+                guard let expected = CoverageExtreme.median(heights(ceilingLow, around: point, radius: wallTopCeilingRadiusCells)) ?? piece.topY else { continue }
+                let tolerance = floorY.map { max(wallTopToleranceM, (expected - $0) * wallTopToleranceFraction) } ?? wallTopToleranceM
+                if expected - top <= tolerance { good += 1 } else { bad += 1 }
+            }
+            guard good + bad > 0 else { continue }
+            result.append(ScanCoverageWallStrip(start: piece.start, end: piece.end, seen: Double(good) >= Double(good + bad) * stripSeenFraction))
+        }
+        return result
+    }
+
+    static func heights(_ field: [CoverageCell: Float], around point: SIMD2<Float>, radius: Int32) -> [Float] {
+        let base = cell(point)
+        var values: [Float] = []
+        for dx in -radius...radius {
+            for dz in -radius...radius {
+                if let value = field[CoverageCell(x: base.x + dx, z: base.z + dz)] { values.append(value) }
+            }
+        }
+        return values
+    }
+
+    static func pieces(of walls: [ScanCoverageWall]) -> [(start: SIMD2<Float>, end: SIMD2<Float>, topY: Float?)] {
+        var result: [(start: SIMD2<Float>, end: SIMD2<Float>, topY: Float?)] = []
         for wall in walls {
             let length = wall.lengthM
             guard length.isFinite, length > 0.01, length < maxWallLengthM else { continue }
@@ -334,7 +421,7 @@ struct ScanCoverageGrid: Sendable {
             for index in 0..<count {
                 let a = wall.start + (wall.end - wall.start) * (Float(index) / Float(count))
                 let b = wall.start + (wall.end - wall.start) * (Float(index + 1) / Float(count))
-                result.append(ScanCoverageWallStrip(start: a, end: b, seen: touches(meshWall, from: a, to: b)))
+                result.append((start: a, end: b, topY: wall.topY))
             }
         }
         return result
@@ -388,11 +475,11 @@ struct ScanCoverageGrid: Sendable {
         return false
     }
 
-    static func touches(_ cells: Set<CoverageCell>, from a: SIMD2<Float>, to b: SIMD2<Float>) -> Bool {
+    static func touches(_ cells: Set<CoverageCell>, from a: SIMD2<Float>, to b: SIMD2<Float>, radius: Int32 = wallMatchRadiusCells) -> Bool {
         guard !cells.isEmpty else { return false }
         let samples = max(2, Int((simd_distance(a, b) / cellM).rounded(.up)) + 1)
         var hits = 0
-        for index in 0..<samples where near(cells, a + (b - a) * (Float(index) / Float(samples - 1)), radius: wallMatchRadiusCells) {
+        for index in 0..<samples where near(cells, a + (b - a) * (Float(index) / Float(samples - 1)), radius: radius) {
             hits += 1
         }
         return Double(hits) >= Double(samples) * stripSeenFraction
@@ -401,7 +488,13 @@ struct ScanCoverageGrid: Sendable {
     func snapshot(cameraTransform: simd_float4x4?, path: [SIMD2<Float>], walls: [ScanCoverageWall] = [], roomAreaM2: Double? = nil, stairs: [ScanCoverageStair] = [], skipFloorNear: [SIMD2<Float>] = []) -> ScanCoverageSnapshot {
         var snapshot = ScanCoverageSnapshot()
         var ceiling: Set<CoverageCell> = []
+        var wallTop: [CoverageCell: CoverageExtreme] = [:]
+        var ceilingLow: [CoverageCell: CoverageExtreme] = [:]
         for cells in anchors.values {
+            if !walls.isEmpty {
+                for (cell, extreme) in cells.wallTop { wallTop[cell] = CoverageExtreme.merged(wallTop[cell], extreme) }
+                for (cell, extreme) in cells.ceilingLow { ceilingLow[cell] = CoverageExtreme.merged(ceilingLow[cell], extreme) }
+            }
             snapshot.floor.formUnion(cells.floor)
             snapshot.wall.formUnion(cells.wall)
             snapshot.furniture.formUnion(cells.furniture)
@@ -443,6 +536,11 @@ struct ScanCoverageGrid: Sendable {
         let matchWall = snapshot.wall.union(earlierWall)
         snapshot.wallStrips = Self.strips(for: walls, meshWall: matchWall)
         snapshot.corners = Self.corners(for: walls, meshWall: matchWall)
+        snapshot.ceilingEdges = Self.ceilingEdges(for: walls, ceiling: ceiling)
+        snapshot.wallTops = Self.wallTops(for: walls, wallTop: wallTop.compactMapValues { $0.robust }, ceilingLow: ceilingLow.compactMapValues { $0.robust }, floorY: floorY)
+        if let floorY {
+            snapshot.tallWalls = walls.contains { ($0.topY ?? -.infinity) - floorY > Self.tallRoomM }
+        }
         snapshot.path = path
         if let cameraTransform {
             let cameraPose = Self.pose(cameraTransform)
@@ -458,6 +556,8 @@ struct ScanCoverageGrid: Sendable {
         return hint(missing: snapshot.missing, camera: camera, forward: snapshot.cameraForward, skipNear: skipFloorNear)
             ?? cornerHint(snapshot.corners, camera: camera, forward: snapshot.cameraForward)
             ?? wallHint(snapshot.wallStrips, camera: camera, forward: snapshot.cameraForward)
+            ?? wallHint(snapshot.wallTops, camera: camera, forward: snapshot.cameraForward, target: .wallTop)
+            ?? wallHint(snapshot.ceilingEdges, camera: camera, forward: snapshot.cameraForward, target: .ceilingEdge)
     }
 
     static func pose(_ transform: simd_float4x4) -> (position: SIMD2<Float>, forward: SIMD2<Float>?) {
@@ -550,11 +650,11 @@ struct ScanCoverageGrid: Sendable {
         return ScanCoverageHint(target: .corner, direction: direction(to: target.point, camera: camera, forward: forward), distanceM: simd_distance(target.point, camera), center: target.point)
     }
 
-    static func wallHint(_ strips: [ScanCoverageWallStrip], camera: SIMD2<Float>, forward: SIMD2<Float>?) -> ScanCoverageHint? {
+    static func wallHint(_ strips: [ScanCoverageWallStrip], camera: SIMD2<Float>, forward: SIMD2<Float>?, target kind: ScanCoverageHint.Target = .wall) -> ScanCoverageHint? {
         guard let forward else { return nil }
         let targets = strips.filter { !$0.seen }.map { ($0.start + $0.end) / 2 }
         guard let target = targets.min(by: { simd_distance($0, camera) < simd_distance($1, camera) }) else { return nil }
-        return ScanCoverageHint(target: .wall, direction: direction(to: target, camera: camera, forward: forward), distanceM: simd_distance(target, camera), center: target)
+        return ScanCoverageHint(target: kind, direction: direction(to: target, camera: camera, forward: forward), distanceM: simd_distance(target, camera), center: target)
     }
 
     static func hint(missing: Set<CoverageCell>, camera: SIMD2<Float>, forward: SIMD2<Float>?, skipNear: [SIMD2<Float>] = []) -> ScanCoverageHint? {
@@ -581,6 +681,11 @@ struct LidarLiveCoverage: Codable, Equatable {
     var cornersSeen: Int?
     var cornersTotal: Int?
     var ceilingSeen: Bool?
+    var oneSidedCells: Int?
+    var ceilingEdgeSeenPercent: Double?
+    var wallTopMissingM: Double?
+    var ambientMedian: Double?
+    var ambientMin: Double?
 
     enum CodingKeys: String, CodingKey {
         case cellM = "cell_m"
@@ -594,10 +699,17 @@ struct LidarLiveCoverage: Codable, Equatable {
         case cornersSeen = "corners_seen"
         case cornersTotal = "corners_total"
         case ceilingSeen = "ceiling_seen"
+        case oneSidedCells = "one_sided_cells"
+        case ceilingEdgeSeenPercent = "ceiling_edge_seen_percent"
+        case wallTopMissingM = "wall_top_missing_m"
+        case ambientMedian = "ambient_median"
+        case ambientMin = "ambient_min"
     }
 
-    init(_ snapshot: ScanCoverageSnapshot) {
+    init(_ snapshot: ScanCoverageSnapshot, ambient: [Float] = []) {
         cellM = Double(ScanCoverageGrid.cellM)
+        ambientMedian = CoverageExtreme.median(ambient).map { Double($0) }
+        ambientMin = ambient.min().map { Double($0) }
         floorSeenM2 = snapshot.floorSeenM2
         floorMissingM2 = snapshot.floorMissingM2
         floorPercent = snapshot.floorPercent
@@ -608,6 +720,9 @@ struct LidarLiveCoverage: Codable, Equatable {
         cornersSeen = snapshot.corners.isEmpty ? nil : snapshot.cornersSeen
         cornersTotal = snapshot.corners.isEmpty ? nil : snapshot.corners.count
         ceilingSeen = snapshot.ceilingSeen
+        oneSidedCells = snapshot.oneSided.count
+        ceilingEdgeSeenPercent = snapshot.ceilingEdgePercent
+        wallTopMissingM = snapshot.wallTops.isEmpty ? nil : snapshot.wallTopMissingM
     }
 }
 
@@ -715,9 +830,12 @@ final class ScanCoverageTracker: ObservableObject {
 
     @Published private(set) var snapshot = ScanCoverageSnapshot()
     @Published private(set) var hasMesh = false
+    @Published private(set) var roomIsDark = false
     private(set) var summary: LidarLiveCoverage?
 
     private var grid = ScanCoverageGrid()
+    private var views = CoverageViewMask()
+    private var ambient: [Float] = []
     private var anchorKeys: [UUID: AnchorKey] = [:]
     private var earlierRoomKeys: [UUID: AnchorKey] = [:]
     private var path: [SIMD2<Float>] = []
@@ -780,6 +898,8 @@ final class ScanCoverageTracker: ObservableObject {
         let earlierWalls = grid.roomContext()
         grid = ScanCoverageGrid()
         grid.contextWalls = earlierWalls
+        views.reset()
+        ambient = []
         anchorKeys = [:]
         path = []
         walls = []
@@ -793,6 +913,7 @@ final class ScanCoverageTracker: ObservableObject {
         isWorking = false
         snapshot = ScanCoverageSnapshot()
         hasMesh = false
+        roomIsDark = false
         summary = nil
     }
 
@@ -802,20 +923,30 @@ final class ScanCoverageTracker: ObservableObject {
         self.roomAreaM2 = roomAreaM2
     }
 
+    func gapReport() -> ScanGapReport {
+        ScanGapReport(snapshot, roomIsDark: roomIsDark)
+    }
+
     func finishRoom() -> LidarLiveCoverage? {
         work?.cancel()
         work = nil
         generation += 1
         isWorking = false
         guard hasMesh else { return summary }
-        let finished = grid.snapshot(cameraTransform: latestCamera, path: path, walls: walls, roomAreaM2: roomAreaM2, stairs: stairs, skipFloorNear: floorWatch.skipped)
+        var finished = grid.snapshot(cameraTransform: latestCamera, path: path, walls: walls, roomAreaM2: roomAreaM2, stairs: stairs, skipFloorNear: floorWatch.skipped)
+        finished.oneSided = views.oneSided(in: finished.wall.union(finished.furniture))
         snapshot = finished
-        summary = LidarLiveCoverage(finished)
+        summary = LidarLiveCoverage(finished, ambient: ambient)
         return summary
     }
 
     func ingest(frame: ARFrame, meshAnchors: [ARMeshAnchor]) {
         recordPath(frame)
+        if let intensity = frame.lightEstimate?.ambientIntensity {
+            if ambient.count < Self.maxAmbientSamples { ambient.append(intensity) }
+            let dark = Self.isDark(ambientIntensity: Double(intensity), wasDark: roomIsDark)
+            if dark != roomIsDark { roomIsDark = dark }
+        }
         latestCamera = frame.camera.transform
         guard !isWorking, frame.timestamp - lastUpdateAt >= Self.updateIntervalS else { return }
         lastUpdateAt = frame.timestamp
@@ -905,9 +1036,13 @@ final class ScanCoverageTracker: ObservableObject {
         current.floorPercent = shownFloorPercent
         shownWallPercent = ScanCoverageGrid.nonDecreasing(current.wallPercent, shown: shownWallPercent)
         current.wallPercentAtLeast = shownWallPercent
+        if let camera = current.camera {
+            views.observe(current.wall.union(current.furniture), camera: camera, forward: current.cameraForward)
+        }
+        current.oneSided = views.oneSided(in: current.wall.union(current.furniture))
         self.snapshot = current
         hasMesh = !current.isEmpty
-        summary = hasMesh ? LidarLiveCoverage(current) : summary
+        summary = hasMesh ? LidarLiveCoverage(current, ambient: ambient) : summary
     }
 
     private func recordPath(_ frame: ARFrame) {
@@ -918,6 +1053,14 @@ final class ScanCoverageTracker: ObservableObject {
         if path.count > Self.maxPathPoints {
             path = Self.thinned(path)
         }
+    }
+
+    static let maxAmbientSamples = 4000
+    static let darkIntensityBelow = 200.0
+    static let brightIntensityAbove = 350.0
+
+    nonisolated static func isDark(ambientIntensity: Double, wasDark: Bool) -> Bool {
+        wasDark ? ambientIntensity < brightIntensityAbove : ambientIntensity < darkIntensityBelow
     }
 
     nonisolated static func thinned(_ path: [SIMD2<Float>]) -> [SIMD2<Float>] {

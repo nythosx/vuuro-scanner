@@ -9472,6 +9472,614 @@
                     }
                 }
             }
+        },
+        "Walk along the walls, not the middle": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Walk along the walls, not the middle"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Loop langs de muren, niet door het midden"
+                    }
+                }
+            }
+        },
+        "Point up and down in every corner": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Point up and down in every corner"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Richt omhoog en omlaag in elke hoek"
+                    }
+                }
+            }
+        },
+        "Sweep from the floor to the ceiling along each wall, and look at the line where the wall meets the ceiling. Tops of walls and ceilings are the parts most often missed.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Sweep from the floor to the ceiling along each wall, and look at the line where the wall meets the ceiling. Tops of walls and ceilings are the parts most often missed."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Beweeg langs elke muur van de vloer naar het plafond en kijk naar de lijn waar de muur het plafond raakt. Bovenkanten van muren en plafonds worden het vaakst gemist."
+                    }
+                }
+            }
+        },
+        "Fill the gaps on the map": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Fill the gaps on the map"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Vul de gaten op de kaart"
+                    }
+                }
+            }
+        },
+        "Before you finish, check the coverage map. Go back to anything still marked Missing and look at it from another side.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Before you finish, check the coverage map. Go back to anything still marked Missing and look at it from another side."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Controleer voor je afrondt de dekkingskaart. Ga terug naar alles wat nog als Ontbreekt is gemarkeerd en bekijk het van een andere kant."
+                    }
+                }
+            }
+        },
+        "Before Save & next, check the coverage map. Go back to anything still marked Missing and look at it from another side.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Before Save & next, check the coverage map. Go back to anything still marked Missing and look at it from another side."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Controleer voor Opslaan & volgende de dekkingskaart. Ga terug naar alles wat nog als Ontbreekt is gemarkeerd en bekijk het van een andere kant."
+                    }
+                }
+            }
+        },
+        "Walk along the walls and pan around all the corners before you leave the room.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Walk along the walls and pan around all the corners before you leave the room."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Loop langs de muren en beweeg rond alle hoeken voordat je de kamer verlaat."
+                    }
+                }
+            }
+        },
+        "Prepare the room first": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Prepare the room first"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Bereid de kamer eerst voor"
+                    }
+                }
+            }
+        },
+        "Open doors, move loose chairs and bags out of the way, and turn on every light. Dark corners and dark surfaces often come out with holes.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Open doors, move loose chairs and bags out of the way, and turn on every light. Dark corners and dark surfaces often come out with holes."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Open deuren, haal losse stoelen en tassen weg en doe alle lampen aan. Donkere hoeken en donkere oppervlakken krijgen vaak gaten."
+                    }
+                }
+            }
+        },
+        "About a slow walking pace. Fast pans lose tracking, corners and door frames.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "About a slow walking pace. Fast pans lose tracking, corners and door frames."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ongeveer een rustig wandeltempo. Bij snel bewegen raakt de tracking, hoeken en deurkozijnen kwijt."
+                    }
+                }
+            }
+        },
+        "See each surface from two sides": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "See each surface from two sides"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Bekijk elk oppervlak van twee kanten"
+                    }
+                }
+            }
+        },
+        "A wall or shelf seen from one angle only has gaps behind and beside it. Look at it again from a different spot.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "A wall or shelf seen from one angle only has gaps behind and beside it. Look at it again from a different spot."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Een muur of kast die maar vanuit één hoek is gezien, heeft gaten erachter en ernaast. Bekijk hem opnieuw vanaf een andere plek."
+                    }
+                }
+            }
+        },
+        "Cover mirrors and glass": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Cover mirrors and glass"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Dek spiegels en glas af"
+                    }
+                }
+            }
+        },
+        "Mirrors show a second room that does not exist, and glass lets the scan pass through. Close the curtain, or tape paper over the mirror before you scan.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Mirrors show a second room that does not exist, and glass lets the scan pass through. Close the curtain, or tape paper over the mirror before you scan."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Spiegels tonen een tweede kamer die niet bestaat en glas laat de scan doorgaan. Sluit het gordijn of plak papier over de spiegel voordat je scant."
+                    }
+                }
+            }
+        },
+        "One angle only": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "One angle only"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Eén hoek"
+                    }
+                }
+            }
+        },
+        "Too dark. Dark corners will have holes. Turn on the lights.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Too dark. Dark corners will have holes. Turn on the lights."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Te donker. Donkere hoeken krijgen gaten. Doe de lampen aan."
+                    }
+                }
+            }
+        },
+        "Ceiling edge %lld%% seen": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ceiling edge %lld%% seen"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Plafondrand %lld%% gezien"
+                    }
+                }
+            }
+        },
+        "Ceiling edge not seen ahead, %@": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ceiling edge not seen ahead, %@"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Plafondrand niet gezien voor je, %@"
+                    }
+                }
+            }
+        },
+        "Ceiling edge not seen to your left, %@": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ceiling edge not seen to your left, %@"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Plafondrand niet gezien links van je, %@"
+                    }
+                }
+            }
+        },
+        "Ceiling edge not seen to your right, %@": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ceiling edge not seen to your right, %@"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Plafondrand niet gezien rechts van je, %@"
+                    }
+                }
+            }
+        },
+        "Ceiling edge not seen behind you, %@": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ceiling edge not seen behind you, %@"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Plafondrand niet gezien achter je, %@"
+                    }
+                }
+            }
+        },
+        "Some parts are missing": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Some parts are missing"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Er ontbreken delen"
+                    }
+                }
+            }
+        },
+        "Going back now is easier than fixing it later:": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Going back now is easier than fixing it later:"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Nu teruggaan is makkelijker dan het later herstellen:"
+                    }
+                }
+            }
+        },
+        "The room is dark. Turn on the lights.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "The room is dark. Turn on the lights."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "De kamer is donker. Doe de lampen aan."
+                    }
+                }
+            }
+        },
+        "Floor: %.1f m² still missing": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Floor: %.1f m² still missing"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Vloer: nog %.1f m² ontbreekt"
+                    }
+                }
+            }
+        },
+        "Walls: %.1f m not seen": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Walls: %.1f m not seen"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Muren: %.1f m niet gezien"
+                    }
+                }
+            }
+        },
+        "Corners: %lld not seen": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Corners: %lld not seen"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Hoeken: %lld niet gezien"
+                    }
+                }
+            }
+        },
+        "Ceiling: point the phone up so it is scanned": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ceiling: point the phone up so it is scanned"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Plafond: richt de telefoon omhoog zodat het wordt gescand"
+                    }
+                }
+            }
+        },
+        "Where walls meet the ceiling: %lld%% not seen": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Where walls meet the ceiling: %lld%% not seen"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Waar muren het plafond raken: %lld%% niet gezien"
+                    }
+                }
+            }
+        },
+        "Seen from one angle only: %lld spots. Look at them from another side": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Seen from one angle only: %lld spots. Look at them from another side"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Maar vanuit één hoek gezien: %lld plekken. Bekijk ze van een andere kant"
+                    }
+                }
+            }
+        },
+        "Tops of walls: %.1f m do not reach the ceiling. Point up at them": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Tops of walls: %.1f m do not reach the ceiling. Point up at them"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Bovenkant van muren: %.1f m bereikt het plafond niet. Richt omhoog"
+                    }
+                }
+            }
+        },
+        "Point up at the wall ahead, %@": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Point up at the wall ahead, %@"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Richt omhoog naar de muur voor je, %@"
+                    }
+                }
+            }
+        },
+        "Point up at the wall to your left, %@": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Point up at the wall to your left, %@"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Richt omhoog naar de muur links van je, %@"
+                    }
+                }
+            }
+        },
+        "Point up at the wall to your right, %@": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Point up at the wall to your right, %@"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Richt omhoog naar de muur rechts van je, %@"
+                    }
+                }
+            }
+        },
+        "Point up at the wall behind you, %@": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Point up at the wall behind you, %@"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Richt omhoog naar de muur achter je, %@"
+                    }
+                }
+            }
+        },
+        "Tops of walls: %.1f m do not reach the ceiling. The room is tall: stand 1 to 2 m from the wall and point up": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Tops of walls: %.1f m do not reach the ceiling. The room is tall: stand 1 to 2 m from the wall and point up"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Bovenkant van muren: %.1f m bereikt het plafond niet. De kamer is hoog: sta 1 tot 2 m van de muur en richt omhoog"
+                    }
+                }
+            }
+        },
+        "Tall ceilings: stand closer": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Tall ceilings: stand closer"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Hoge plafonds: ga dichterbij staan"
+                    }
+                }
+            }
+        },
+        "The scanner reaches about 5 metres. In a room with a high ceiling, stand 1 to 2 metres from the wall and tilt the phone up, so the top of the wall and the ceiling are in range.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "The scanner reaches about 5 metres. In a room with a high ceiling, stand 1 to 2 metres from the wall and tilt the phone up, so the top of the wall and the ceiling are in range."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "De scanner reikt ongeveer 5 meter. Sta in een kamer met een hoog plafond 1 tot 2 meter van de muur en kantel de telefoon omhoog, zodat de bovenkant van de muur en het plafond binnen bereik zijn."
+                    }
+                }
+            }
         }
     },
     "version": "1.0"

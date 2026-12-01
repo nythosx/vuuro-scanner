@@ -18,6 +18,9 @@ struct MultiRoomCaptureFlowView: View {
     @State private var isDegenerateCapture = false
     @State private var showFinishConfirmation = false
     @State private var showMissingOpeningsPrompt = false
+    @State private var showGapPrompt = false
+    @State private var gapMessage = ""
+    @State private var gapPromptShown = false
     @State private var roomReplacements: [Int: String] = [:]
     @State private var existingRoomsForRescan: [FloorPlan.Room]?
     @State private var pendingRescan: PendingRescanChoice?
@@ -463,6 +466,16 @@ struct MultiRoomCaptureFlowView: View {
             } message: {
                 Text(verbatim: missingOpenings.alertMessage)
             }
+            .alert("Some parts are missing", isPresented: $showGapPrompt) {
+                Button("Scan more", role: .cancel) {}
+                    .accessibilityIdentifier("multiCapture.gaps.scanMore")
+                Button("Save anyway") {
+                    saveCurrentRoom()
+                }
+                .accessibilityIdentifier("multiCapture.gaps.saveAnyway")
+            } message: {
+                Text(verbatim: gapMessage)
+            }
             .sheet(isPresented: $showCapturedRoomsList) {
                 CapturedRoomsListView(coordinator: coordinator)
             }
@@ -643,6 +656,17 @@ struct MultiRoomCaptureFlowView: View {
         return String(format: vuuroLocalized("Scanning room %lld"), number)
     }
 
+    private func requestSaveCurrentRoom() {
+        let report = coordinator.lidarRecorder.coverage.gapReport()
+        if !report.isEmpty, !gapPromptShown {
+            gapPromptShown = true
+            gapMessage = report.message(vuuroLocalized)
+            showGapPrompt = true
+            return
+        }
+        saveCurrentRoom()
+    }
+
     private func saveCurrentRoom() {
         if !FloorValidation.isValid(capturedFloor) {
             floorBeforePrompt = capturedFloor
@@ -650,13 +674,20 @@ struct MultiRoomCaptureFlowView: View {
             return
         }
         didRequestStopRoom = true
+        gapPromptShown = false
         coordinator.stopCurrentRoom()
     }
 
     private var finishUnitMessage: String {
-        let base = vuuroLocalized("The room you are scanning now is included. Then all rooms are merged into one plan and uploaded.")
-        guard let missing = coordinator.liveStats.missingOpenings else { return base }
-        return base + " " + missing.finishNote
+        var base = vuuroLocalized("The room you are scanning now is included. Then all rooms are merged into one plan and uploaded.")
+        if let missing = coordinator.liveStats.missingOpenings {
+            base += " " + missing.finishNote
+        }
+        let report = coordinator.lidarRecorder.coverage.gapReport()
+        if !report.isEmpty {
+            base += "\n\n" + report.message(vuuroLocalized)
+        }
+        return base
     }
 
     private var showsMultiCaptureChrome: Bool {
@@ -672,7 +703,7 @@ struct MultiRoomCaptureFlowView: View {
                         missingOpenings = missing
                         showMissingOpeningsPrompt = true
                     } else {
-                        saveCurrentRoom()
+                        requestSaveCurrentRoom()
                     }
                 }
                 .accessibilityIdentifier("multiCapture.saveAndNext")

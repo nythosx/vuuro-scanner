@@ -12,6 +12,12 @@ struct ScanCoverageMapView: View {
             if mapShown {
                 VStack(alignment: .trailing, spacing: 4) {
                     toggleButton
+                    if tracker.roomIsDark {
+                        Text(vuuroLocalized(Self.darkText))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(VuuroColor.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     content(tracker.snapshot)
                         .allowsHitTesting(false)
                         .accessibilityElement(children: .combine)
@@ -31,6 +37,7 @@ struct ScanCoverageMapView: View {
         }
     }
 
+    static let darkText = "Too dark. Dark corners will have holes. Turn on the lights."
     static let waitingText = "Map shows once LiDAR sees the room. Keep walking slowly."
 
     private var waiting: some View {
@@ -78,6 +85,9 @@ struct ScanCoverageMapView: View {
                 legend(VuuroColor.lime, vuuroLocalized("Seen"))
                 legend(VuuroColor.accent, vuuroLocalized("Missing"))
             }
+            if !snapshot.oneSided.isEmpty {
+                legend(Self.oneSidedColor, vuuroLocalized("One angle only"))
+            }
             if !snapshot.stairs.isEmpty {
                 legend(Color.white.opacity(0.35), vuuroLocalized("Stairs"))
             }
@@ -98,6 +108,11 @@ struct ScanCoverageMapView: View {
             }
             if let corners = Self.cornerText(snapshot) {
                 Text(corners)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+            }
+            if let edge = Self.ceilingEdgeText(snapshot) {
+                Text(edge)
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white)
             }
@@ -146,7 +161,13 @@ struct ScanCoverageMapView: View {
         return String(format: vuuroLocalized("Corners %lld of %lld seen"), snapshot.cornersSeen, snapshot.corners.count)
     }
 
+    static func ceilingEdgeText(_ snapshot: ScanCoverageSnapshot) -> String? {
+        guard let percent = snapshot.ceilingEdgePercent else { return nil }
+        return String(format: vuuroLocalized("Ceiling edge %lld%% seen"), Int(percent.rounded()))
+    }
+
     static let panelShade = 0.35
+    static let oneSidedColor = Color.yellow
 
     static func hintSymbol(_ direction: ScanCoverageHint.Direction) -> String {
         switch direction {
@@ -165,6 +186,22 @@ struct ScanCoverageMapView: View {
             case .left: return String(format: vuuroLocalized("Wall not seen to your left, %@"), distance)
             case .right: return String(format: vuuroLocalized("Wall not seen to your right, %@"), distance)
             case .behind: return String(format: vuuroLocalized("Wall not seen behind you, %@"), distance)
+            }
+        }
+        if hint.target == .wallTop {
+            switch hint.direction {
+            case .ahead: return String(format: vuuroLocalized("Point up at the wall ahead, %@"), distance)
+            case .left: return String(format: vuuroLocalized("Point up at the wall to your left, %@"), distance)
+            case .right: return String(format: vuuroLocalized("Point up at the wall to your right, %@"), distance)
+            case .behind: return String(format: vuuroLocalized("Point up at the wall behind you, %@"), distance)
+            }
+        }
+        if hint.target == .ceilingEdge {
+            switch hint.direction {
+            case .ahead: return String(format: vuuroLocalized("Ceiling edge not seen ahead, %@"), distance)
+            case .left: return String(format: vuuroLocalized("Ceiling edge not seen to your left, %@"), distance)
+            case .right: return String(format: vuuroLocalized("Ceiling edge not seen to your right, %@"), distance)
+            case .behind: return String(format: vuuroLocalized("Ceiling edge not seen behind you, %@"), distance)
             }
         }
         if hint.target == .corner {
@@ -233,6 +270,7 @@ struct ScanCoverageMapView: View {
         fill(snapshot.missing, VuuroColor.accent.opacity(0.85))
         fill(snapshot.stairs, Color.white.opacity(0.35))
         fill(snapshot.wall, Color.white.opacity(snapshot.wallStrips.isEmpty ? 0.9 : 0.35))
+        fill(snapshot.oneSided, oneSidedColor.opacity(0.8))
         var seenWalls = Path()
         var missingWalls = Path()
         for strip in snapshot.wallStrips {
