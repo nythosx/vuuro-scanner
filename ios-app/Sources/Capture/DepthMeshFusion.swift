@@ -217,7 +217,7 @@ enum DepthMeshFusion {
             footprintM2: mesh.footprintM2,
             fillClippedToRoomPlan: mesh.fillClipped,
             floorSeenInsideRoomPlanPercent: mesh.floorSeenInsidePercent,
-            roomBoxes: loadedBoxes.boxes.filter { $0.kind != "floor" }.count,
+            roomBoxes: loadedBoxes.boxes.filter { !nonObjectKinds.contains($0.kind) }.count,
             roomBoxesMatched: mesh.boxesMatched,
             roomBoxesUnreadable: loadedBoxes.unreadable,
             openingFaces: mesh.openingFaces,
@@ -480,6 +480,8 @@ enum DepthMeshFusion {
         let isOpening: Bool
     }
 
+    private static let nonObjectKinds: Set<String> = ["floor", "wall", "opening"]
+
     static func loadBoxes(captureURL: URL) -> (boxes: [LidarRoomBox], unreadable: Bool) {
         let url = captureURL.appendingPathComponent(roomBoxesName)
         guard FileManager.default.fileExists(atPath: url.path) else { return ([], false) }
@@ -493,7 +495,7 @@ enum DepthMeshFusion {
 
     private static func prepare(_ boxes: [LidarRoomBox]) -> [Box] {
         let prepared: [Box] = boxes.compactMap { box in
-            guard box.kind != "floor", box.transform.count == 16, box.dimensions.count == 3,
+            guard !nonObjectKinds.contains(box.kind), box.transform.count == 16, box.dimensions.count == 3,
                   box.transform.allSatisfy({ $0.isFinite }),
                   box.dimensions.allSatisfy({ $0.isFinite && $0 >= 0 }) else { return nil }
             let values = box.transform

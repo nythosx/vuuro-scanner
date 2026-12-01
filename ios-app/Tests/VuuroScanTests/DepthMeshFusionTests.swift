@@ -172,6 +172,44 @@ final class DepthMeshFusionTests: XCTestCase {
         XCTAssertEqual(classes.filter { $0 == DepthMeshFusion.seatClass }.count, report.objectFaces)
     }
 
+    func testRoomPlanWallsAndOpeningsDoNotLabelTheMesh() throws {
+        try writeWall()
+        let wall = LidarRoomBox(
+            kind: "wall",
+            category: "wall",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1.5, -2, 1],
+            dimensions: [4, 3, 0]
+        )
+        let opening = LidarRoomBox(
+            kind: "opening",
+            category: "opening",
+            transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.2, 1.5, -2, 1],
+            dimensions: [0.8, 1.0, 0]
+        )
+        try JSONEncoder().encode([wall, opening]).write(to: root.appendingPathComponent(DepthMeshFusion.roomBoxesName))
+
+        let report = try DepthMeshFusion.run(captureURL: root).get()
+        XCTAssertEqual(report.roomBoxes, 0)
+        XCTAssertEqual(report.openingFaces, 0)
+        XCTAssertEqual(report.objectFaces, 0)
+    }
+
+    func testRoomBoxAttributesSurviveTheJsonRoundTripAndOldFilesStillDecode() throws {
+        let sofa = LidarRoomBox(
+            kind: "object",
+            category: "sofa",
+            transform: Array(repeating: 0, count: 16),
+            dimensions: [2, 0.9, 1],
+            attributes: ["SofaType.lShaped"]
+        )
+        let decoded = try JSONDecoder().decode([LidarRoomBox].self, from: JSONEncoder().encode([sofa]))
+        XCTAssertEqual(decoded.first?.attributes, ["SofaType.lShaped"])
+
+        let old = Data(#"[{"kind":"object","category":"chair","transform":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"dimensions":[1,1,1]}]"#.utf8)
+        let legacy = try JSONDecoder().decode([LidarRoomBox].self, from: old)
+        XCTAssertNil(legacy.first?.attributes)
+    }
+
     func testFilledFloorHasItsOwnClassAndStaysInsideTheRoomPlanOutline() throws {
         try writeWall()
         let outline: [[Float]] = [[-0.5, 0, -2.5], [0.5, 0, -2.5], [0.5, 0, -1.5], [-0.5, 0, -1.5]]

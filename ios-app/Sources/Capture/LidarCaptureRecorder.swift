@@ -13,6 +13,7 @@ struct LidarRoomBox: Codable, Equatable {
     var transform: [Float]
     var dimensions: [Float]
     var corners: [[Float]]? = nil
+    var attributes: [String]? = nil
 }
 
 struct LidarCaptureStats: Codable, Equatable {
@@ -386,6 +387,12 @@ final class LidarCaptureRecorder {
         for door in room.doors {
             boxes.append(LidarRoomBox(kind: "door", category: "door", transform: flatten(door.transform), dimensions: [door.dimensions.x, door.dimensions.y, door.dimensions.z]))
         }
+        for wall in room.walls {
+            boxes.append(LidarRoomBox(kind: "wall", category: "wall", transform: flatten(wall.transform), dimensions: [wall.dimensions.x, wall.dimensions.y, wall.dimensions.z]))
+        }
+        for opening in room.openings {
+            boxes.append(LidarRoomBox(kind: "opening", category: "opening", transform: flatten(opening.transform), dimensions: [opening.dimensions.x, opening.dimensions.y, opening.dimensions.z]))
+        }
         for window in room.windows {
             boxes.append(LidarRoomBox(kind: "window", category: "window", transform: flatten(window.transform), dimensions: [window.dimensions.x, window.dimensions.y, window.dimensions.z]))
         }
@@ -394,7 +401,8 @@ final class LidarCaptureRecorder {
             boxes.append(LidarRoomBox(kind: "floor", category: "floor", transform: flatten(floor.transform), dimensions: [floor.dimensions.x, floor.dimensions.y, floor.dimensions.z], corners: corners.map { $0.map(Float.init) }))
         }
         for object in room.objects {
-            boxes.append(LidarRoomBox(kind: "object", category: String(describing: object.category), transform: flatten(object.transform), dimensions: [object.dimensions.x, object.dimensions.y, object.dimensions.z]))
+            let attributes = object.attributes.map { "\(type(of: $0)).\($0)" }
+            boxes.append(LidarRoomBox(kind: "object", category: String(describing: object.category), transform: flatten(object.transform), dimensions: [object.dimensions.x, object.dimensions.y, object.dimensions.z], attributes: attributes.isEmpty ? nil : attributes))
         }
         return boxes
     }
