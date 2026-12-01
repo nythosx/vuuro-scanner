@@ -1,0 +1,75 @@
+import numpy as np
+from scipy import ndimage
+
+CELL = 0.1
+REACH = 5
+MIN_POINTS = 200
+STRAY = 0.05
+LIFT_BAND = 0.3
+LIFT_GAP = 0.02
+WALL_NY = 0.5
+SMOOTH = 3
+
+
+def ceiling_field(points):
+    if len(points) < MIN_POINTS:
+        return None
+    x0, z0 = float(points[:, 0].min()), float(points[:, 2].min())
+    ix = ((points[:, 0] - x0) / CELL).astype(np.int64)
+    iz = ((points[:, 2] - z0) / CELL).astype(np.int64)
+    grid = np.full((ix.max() + 1, iz.max() + 1), np.inf)
+    np.minimum.at(grid, (ix, iz), points[:, 1])
+    valid = np.isfinite(grid)
+    distance, (near_x, near_z) = ndimage.distance_transform_edt(~valid, return_indices=True)
+    filled = np.where(distance <= REACH, grid[near_x, near_z], np.nan)
+    smooth = ndimage.median_filter(np.where(np.isnan(filled), -1e9, filled), size=SMOOTH)
+    filled = np.where(np.isnan(filled), np.nan, np.maximum(smooth, -1e8))
+    filled = np.where(filled < -1e8, np.nan, filled)
+
+    def height(x, z):
+        gx = ((x - x0) / CELL).astype(np.int64)
+        gz = ((z - z0) / CELL).astype(np.int64)
+        inside = (gx >= 0) & (gz >= 0) & (gx < filled.shape[0]) & (gz < filled.shape[1])
+        out = np.full(len(x), np.nan)
+        out[inside] = filled[gx[inside], gz[inside]]
+        return out
+
+    return height
+
+
+def boundary_vertices(faces):
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    edges = np.sort(edges, axis=1)
+    unique, counts = np.unique(edges, axis=0, return_counts=True)
+    return np.unique(unique[counts == 1])
+
+
+def trim(vertices, faces, ceiling_faces):
+    report = {"ceiling_strays_moved": 0, "ceiling_gap_points_raised": 0}
+    if len(faces) == 0 or len(ceiling_faces) == 0:
+        return vertices, report
+    height = ceiling_field(vertices[np.unique(ceiling_faces)])
+    if height is None:
+        return vertices, report
+    vertices = vertices.copy()
+    used = np.unique(faces)
+    top = height(vertices[used, 0], vertices[used, 2])
+    known = ~np.isnan(top)
+    stray = known & (vertices[used, 1] > top + STRAY)
+    vertices[used[stray], 1] = top[stray]
+    report["ceiling_strays_moved"] = int(stray.sum())
+    corners = vertices[faces]
+    cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normals = cross / np.maximum(np.linalg.norm(cross, axis=1), 1e-12)[:, None]
+    wall = np.abs(normals[:, 1]) < WALL_NY
+    wall_vertices = np.zeros(len(vertices), dtype=bool)
+    wall_vertices[np.unique(faces[wall])] = True
+    edge = np.zeros(len(vertices), dtype=bool)
+    edge[boundary_vertices(faces)] = True
+    candidates = used[edge[used] & wall_vertices[used] & known]
+    ceiling = height(vertices[candidates, 0], vertices[candidates, 2])
+    low = vertices[candidates, 1]
+    raise_up = (low >= ceiling - LIFT_BAND) & (low <= ceiling - LIFT_GAP)
+    vertices[candidates[raise_up], 1] = ceiling[raise_up]
+    report["ceiling_gap_points_raised"] = int(raise_up.sum())
+    return vertices, report

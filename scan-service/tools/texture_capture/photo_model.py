@@ -175,7 +175,8 @@ def peak_memory_mb():
             return None
         return round(counters.PeakWorkingSetSize / 1048576)
     import resource
-    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return round(peak / (1048576 if sys.platform == "darwin" else 1024))
 
 
 def default_paths(zip_path):
@@ -192,7 +193,7 @@ def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_plan
     log(f"capture {capture_id}: {written} files unpacked, {skipped} already there")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     part = out + ".part"
-    cache = os.path.join(folder, f"scores{'-fill' if fill_planes else ''}{'-clean' if clean else ''}{'-' + str(max_frames) if max_frames else ''}.npz")
+    cache = os.path.join(folder, f"scores{'-fill' if fill_planes else ''}{'-clean-ceil' if clean else ''}{'-' + str(max_frames) if max_frames else ''}.npz")
     try:
         report = texture_capture.texture_capture(folder, part, max_frames, log=log, cache=cache, colour=colour, free_space=free_space, fill_planes=fill_planes, clean=clean)
         problem = glb_problem(part)

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -95,6 +96,18 @@ class Job:
             self.state, self.report, self.glb, self.finished = "done", report, report["glb"], time.time()
 
 
+def open_folder(path):
+    try:
+        if hasattr(os, "startfile"):
+            os.startfile(path)
+            return True
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        subprocess.Popen([opener, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except OSError:
+        return False
+
+
 def make_handler(job, port):
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
@@ -161,8 +174,7 @@ def make_handler(job, port):
             if url.path == "/upload":
                 self.upload(parse_qs(url.query).get("name", [""])[0])
             elif url.path == "/open-folder":
-                if hasattr(os, "startfile"):
-                    os.startfile(job.root)
+                if open_folder(job.root):
                     self.send(200, {"opened": job.root})
                 else:
                     self.send(200, {"opened": None, "folder": job.root})

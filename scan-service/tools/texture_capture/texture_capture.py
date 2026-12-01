@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ceiling_line
 import mesh_cleanup
 import plane_fill
 from scipy.sparse import coo_matrix, csr_matrix
@@ -925,6 +926,7 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
     if clean:
         shown_faces = ~mesh_cleanup.hidden_faces(vertices, faces, classes, src, dst, mesh_cleanup.floor_level(boxes))
         report["hidden_faces_left_out"] = int((~shown_faces).sum())
+        ceiling_faces = faces[~shown_faces & (classes == mesh_cleanup.CEILING_CLASS)]
         at_cut = np.zeros(len(vertices), dtype=bool)
         at_cut[np.unique(faces[~shown_faces])] = True
         at_cut[len(capture.vertices):] = False
@@ -934,6 +936,8 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         report["small_piece_faces_left_out"] += int((~attached).sum())
         faces, classes, corners, normals, active, slots, costs, behind = faces[attached], classes[attached], corners[attached], normals[attached], active[attached], slots[attached], costs[attached], behind[attached]
         src, dst = edge_neighbours(faces)
+        vertices, ceiling_report = ceiling_line.trim(vertices, faces, ceiling_faces)
+        report.update(ceiling_report)
         vertices, report["edge_points_smoothed"] = mesh_cleanup.smooth_edges(vertices, faces, movable=at_cut)
         corners = vertices[faces]
         cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
