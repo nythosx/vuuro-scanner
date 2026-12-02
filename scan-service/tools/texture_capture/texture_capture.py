@@ -851,7 +851,7 @@ def write_glb(path, vertices, faces, groups, pages, quality=90):
         out.write(bin_data)
 
 
-def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None, colour="views", free_space=False, mesh_folder=None, fill_planes=False, clean=False):
+def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None, colour="views", free_space=False, mesh_folder=None, fill_planes=False, clean=False, structure_planes=False):
     started = time.time()
     report = {}
     capture = load_capture(capture_path, mesh_folder)
@@ -873,6 +873,12 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
     if fill_planes:
         fill_vertices, fill_faces, fill_classes, fill_report, fill_behind = plane_fill.plane_fill(vertices[np.unique(faces)], boxes, backing=clean, seen_past=(lambda points: seen_past_counts(points, frames)) if clean else None)
         report.update(fill_report)
+        if structure_planes and clean:
+            covered, reached = mesh_cleanup.covered_wall_faces(vertices, faces, all_classes, fill_vertices, fill_faces, fill_classes, fill_behind)
+            faces, all_classes, all_behind = faces[~covered], all_classes[~covered], all_behind[~covered]
+            fill_behind = fill_behind & ~reached
+            report["wall_mesh_faces_replaced_by_planes"] = int(covered.sum())
+            report["wall_plane_faces_shown"] = int(reached.sum())
         faces = np.concatenate([faces, fill_faces + len(vertices)])
         vertices = np.concatenate([vertices, fill_vertices])
         all_classes = np.concatenate([all_classes, fill_classes])

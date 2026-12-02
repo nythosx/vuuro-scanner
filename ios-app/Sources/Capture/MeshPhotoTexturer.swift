@@ -30,9 +30,15 @@ enum MeshPhotoTexturer {
         let groups: [Group]
     }
 
+    struct PhotoSource {
+        let url: URL
+        let gain: Float
+    }
+
     struct Output {
         let parts: [PartOutput]
         let images: [CGImage?]
+        var photoSources: [PhotoSource?] = []
         let photosUnreadable: Int
         let facesInPhoto: Int
         let facesFilled: Int
@@ -159,7 +165,7 @@ enum MeshPhotoTexturer {
     static let gainSampleCeiling: Float = 0.96
     static let invalidPoint = SIMD3<Float>(repeating: 1e9)
 
-    static func texture(parts: [PartInput], frames: [MeshFrame], monitor: Monitor = Monitor()) -> Result<Output, Error> {
+    static func texture(parts: [PartInput], frames: [MeshFrame], monitor: Monitor = Monitor(), streaming: Bool = false) -> Result<Output, Error> {
         func stopped() -> Bool { monitor.isCancelled || Task.isCancelled }
         let usable = frames.filter { $0.imageURL != nil }
         guard !usable.isEmpty else {
@@ -210,7 +216,7 @@ enum MeshPhotoTexturer {
         var (visible, bestCamera) = visibility(corners: corners, faceTotal: faceTotal, words: words, cameras: cameras, monitor: monitor)
         monitor.endStage("visibility")
         if stopped() { return .failure(CancellationError()) }
-        let limit = textureLimit(faces: faceTotal, available: Int(os_proc_available_memory()))
+        let limit = streaming ? meshLimit(faces: faceTotal) : textureLimit(faces: faceTotal, available: Int(os_proc_available_memory()))
         let kept = choosePhotos(visible: visible, cameras: cameras.count, words: words, limit: limit, steadiness: candidates.map { steadiness(motionDegPerS: $0.motionDegPerS, blurPx: $0.blurPx) }, bestCamera: bestCamera, minBest: max(minBestFaces, faceTotal / 2000))
         bestCamera = []
         guard !kept.isEmpty else {
@@ -333,6 +339,17 @@ enum MeshPhotoTexturer {
         states = []
         monitor.endStage("seams")
 
+        if streaming {
+            let sources: [PhotoSource?] = kept.enumerated().map { slot, index in
+                candidates[index].imageURL.map { PhotoSource(url: $0, gain: gains[slot]) }
+            }
+            let readable = sources.filter { $0 != nil }.count
+            guard readable > 0 else {
+                return .failure(PlainError(message: "None of the chosen frame photos could be opened for the texture."))
+            }
+            let inTexture = slotsInUse.filter { sources.indices.contains($0) && sources[$0] != nil }.count
+            return .success(Output(parts: outputs, images: [], photoSources: sources, photosUnreadable: sources.count - readable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: textureSize, photosNudged: nudged))
+        }
         var images: [CGImage?] = []
         let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
         monitor.beginStage()
@@ -357,8 +374,38 @@ enum MeshPhotoTexturer {
         return .success(Output(parts: outputs, images: images, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: images.compactMap { image in image.map { max($0.width, $0.height) } }.max() ?? 0, photosNudged: nudged))
     }
 
+    static func meshLimit(faces: Int) -> Int {
+        min(max(faces / facesPerTexture, minTextures), maxTextures)
+    }
+
+    static func decodePhoto(_ source: PhotoSource, context: CIContext) -> CGImage? {
+        guard let image = loadImage(source.url) else { return nil }
+        return applyGain(source.gain, to: image, context: context)
+    }
+
+    static func photoSize(_ source: PhotoSource) -> (width: Int, height: Int)? {
+        guard let reader = CGImageSourceCreateWithURL(source.url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(reader, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else { return nil }
+        return sizeAfterLimit(width: width, height: height)
+    }
+
+    static func sizeAfterLimit(width: Int, height: Int) -> (width: Int, height: Int) {
+        let longSide = max(width, height)
+        guard longSide > textureSize else { return (width, height) }
+        let scale = Double(textureSize) / Double(longSide)
+        return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
+    }
+
+    static func pixelsAfterLimit(width: Int, height: Int) -> Int {
+        let size = sizeAfterLimit(width: width, height: height)
+        return size.width * size.height
+    }
+
     static func textureLimit(faces: Int, available: Int) -> Int {
-        let byMesh = min(max(faces / facesPerTexture, minTextures), maxTextures)
+        let byMesh = meshLimit(faces: faces)
         guard available > 0 else { return byMesh }
         let byMemory = max(0, available - 2 * minAvailableMemoryBytes) / bytesPerTexture
         return max(1, min(byMesh, byMemory))

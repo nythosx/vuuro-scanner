@@ -188,6 +188,20 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 300 * 1_048_576), 1)
     }
 
+    func testStreamingLimitIgnoresTheMemory() {
+        XCTAssertEqual(MeshPhotoTexturer.meshLimit(faces: 1000), MeshPhotoTexturer.minTextures)
+        XCTAssertEqual(MeshPhotoTexturer.meshLimit(faces: 400_000), 80)
+        XCTAssertEqual(MeshPhotoTexturer.meshLimit(faces: 951_686), 160)
+        XCTAssertEqual(MeshPhotoTexturer.meshLimit(faces: 5_000_000), MeshPhotoTexturer.maxTextures)
+        XCTAssertGreaterThan(MeshPhotoTexturer.meshLimit(faces: 951_686), MeshPhotoTexturer.textureLimit(faces: 951_686, available: 2_900 * 1_048_576))
+    }
+
+    func testPhotoPixelsFollowTheTextureSize() {
+        XCTAssertEqual(MeshPhotoTexturer.pixelsAfterLimit(width: 1000, height: 500), 500_000)
+        XCTAssertEqual(MeshPhotoTexturer.pixelsAfterLimit(width: 4096, height: 3072), 2048 * 1536)
+        XCTAssertEqual(MeshPhotoTexturer.pixelsAfterLimit(width: 3072, height: 4096), 1536 * 2048)
+    }
+
     func testPhotosBestForManyTrianglesJoinAfterCoverage() {
         let visible: [UInt64] = [0b1111, 0b1111, 0b1111]
         let best: [Int32] = [1, 1, 1, 2]

@@ -29,6 +29,8 @@ SNAP_MIN_POINTS = 30
 FLAT_SEAM_WEIGHT = 3.0
 FURNITURE = ("table", "chair", "sofa", "bed", "storage", "television", "refrigerator", "oven", "stove", "dishwasher", "washerDryer", "sink", "bathtub", "toilet", "fireplace")
 FURNITURE_MARGIN = 0.1
+STRUCTURE_REACH = 0.06
+STRUCTURE_FACING = 0.85
 
 
 def floor_level(boxes):
@@ -234,6 +236,31 @@ def flat_planes(vertices, flat, boxes):
             continue
         found.append((float(np.median(vertices[near, 1])), inside))
     return found
+
+
+def covered_wall_faces(vertices, faces, classes, fill_vertices, fill_faces, fill_classes, fill_behind, reach=STRUCTURE_REACH, facing=STRUCTURE_FACING):
+    mesh_walls = np.nonzero(classes == plane_fill.WALL_CLASS)[0]
+    plane_walls = np.nonzero(fill_behind & (fill_classes == plane_fill.WALL_CLASS))[0]
+    dropped = np.zeros(len(faces), dtype=bool)
+    reached = np.zeros(len(fill_faces), dtype=bool)
+    if len(mesh_walls) == 0 or len(plane_walls) == 0:
+        return dropped, reached
+
+    def centres_and_normals(v, f):
+        corners = v[f]
+        cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        return corners.mean(axis=1), cross / np.maximum(np.linalg.norm(cross, axis=1), 1e-12)[:, None]
+
+    mesh_centres, mesh_normals = centres_and_normals(vertices, faces[mesh_walls])
+    plane_centres, plane_normals = centres_and_normals(fill_vertices, fill_faces[plane_walls])
+    distance, nearest = cKDTree(plane_centres).query(mesh_centres, distance_upper_bound=reach)
+    close = np.isfinite(distance)
+    aligned = np.zeros(len(mesh_walls), dtype=bool)
+    aligned[close] = np.abs((mesh_normals[close] * plane_normals[nearest[close]]).sum(axis=1)) >= facing
+    dropped[mesh_walls[aligned]] = True
+    back_distance, back = cKDTree(mesh_centres[aligned]).query(plane_centres, distance_upper_bound=reach) if aligned.any() else (np.full(len(plane_walls), np.inf), None)
+    reached[plane_walls[np.isfinite(back_distance)]] = True
+    return dropped, reached
 
 
 def snap_flat(vertices, faces, boxes):

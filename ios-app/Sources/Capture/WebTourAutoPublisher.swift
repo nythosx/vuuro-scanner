@@ -73,10 +73,9 @@ final class WebTourAutoPublisher {
             }
             let monitor = MeshPhotoTexturer.Monitor()
             let output = try await Task.detached(priority: .utility) {
-                try MeshPhotoTexturer.texture(parts: inputs, frames: usable.frames, monitor: monitor).get()
+                try MeshPhotoTexturer.texture(parts: inputs, frames: usable.frames, monitor: monitor, streaming: true).get()
             }.value
             let parts = zip(built.parts, output.parts).map { LidarModelGlb.Part(output: $0.1, transform: $0.0.transform) }
-            let images = output.images
             let startView = LidarModelGlb.startView(
                 cameraTransform: built.cameraNode.simdTransform,
                 lookingToward: SIMD3<Float>(Float(built.center.x), Float(built.center.y), Float(built.center.z))
@@ -84,7 +83,7 @@ final class WebTourAutoPublisher {
             let boxes = DepthMeshFusion.loadBoxes(captureURL: captureURL)
             let rooms = LidarModelGlb.roomMarks(from: boxes.boxes)
             let encoded = try await Task.detached(priority: .utility) {
-                try LidarModelGlb.encode(parts: parts, images: images, startView: startView, rooms: rooms).get()
+                try LidarModelGlb.encode(parts: parts, sources: output.photoSources, startView: startView, rooms: rooms).get()
             }.value
             let info = try await ScanServiceClient().uploadLidarModel(
                 sessionId: sessionId,

@@ -1,4 +1,5 @@
 import CoreGraphics
+import ImageIO
 import XCTest
 import simd
 @testable import VuuroScan
@@ -48,6 +49,106 @@ final class LidarModelGlbTests: XCTestCase {
         let binLength = Int(word(binStart))
         XCTAssertEqual(word(binStart + 4), 0x004E4942)
         return (json, glb.subdata(in: (binStart + 8)..<(binStart + 8 + binLength)))
+    }
+
+    private func writeJPEG(named name: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name).jpg")
+        let jpeg = try XCTUnwrap(LidarModelGlb.jpeg(try XCTUnwrap(image())))
+        try jpeg.write(to: url)
+        return url
+    }
+
+    func testStreamedPhotosGiveTheSameModelAsLoadedPhotos() throws {
+        let url = try writeJPEG(named: "stream")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = MeshPhotoTexturer.PhotoSource(url: url, gain: 1)
+        let streamed = try LidarModelGlb.encode(parts: [part(shift: .zero)], sources: [source]).get()
+        let loaded = try LidarModelGlb.encode(parts: [part(shift: .zero)], images: [image()]).get()
+        XCTAssertEqual(streamed.photos, 1)
+        XCTAssertEqual(streamed.triangles, loaded.triangles)
+        let (json, _) = try parse(streamed.data)
+        XCTAssertEqual((json["images"] as? [[String: Any]])?.count, 1)
+    }
+
+    func testStreamedPhotoThatCannotBeReadFallsBackToGrey() throws {
+        let missing = MeshPhotoTexturer.PhotoSource(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jpg"), gain: 1)
+        let encoded = try LidarModelGlb.encode(parts: [part(shift: .zero)], sources: [missing]).get()
+        XCTAssertEqual(encoded.photos, 0)
+        let (json, _) = try parse(encoded.data)
+        XCTAssertNil(json["images"])
+    }
+
+    func testUsedRegionOfAPhotoIsPaddedAndMappedBackToOneZeroSpace() {
+        var rect = LidarModelGlb.UVRect.empty
+        rect.include(u: 0.2, v: 0.4)
+        rect.include(u: 0.6, v: 0.8)
+        let padded = rect.padded()
+        XCTAssertTrue(padded.isValid)
+        XCTAssertEqual(padded.minU, 0.19, accuracy: 0.0001)
+        XCTAssertEqual(padded.maxV, 0.81, accuracy: 0.0001)
+        let low = padded.map(u: 0.2, v: 0.4)
+        let high = padded.map(u: 0.6, v: 0.8)
+        XCTAssertGreaterThan(low.u, 0)
+        XCTAssertLessThan(high.u, 1)
+        XCTAssertLessThan(low.u, high.u)
+    }
+
+    func testATinyUsedRegionIsWidenedAndStaysInsideThePhoto() {
+        var rect = LidarModelGlb.UVRect.empty
+        rect.include(u: 0.99, v: 0.01)
+        rect.include(u: 1, v: 0.02)
+        let padded = rect.padded()
+        XCTAssertTrue(padded.isValid)
+        XCTAssertGreaterThanOrEqual(padded.maxU - padded.minU, LidarModelGlb.UVRect.minSide - 0.0001)
+        XCTAssertLessThanOrEqual(padded.maxU, 1)
+        XCTAssertGreaterThanOrEqual(padded.minV, 0)
+    }
+
+    func testAnEmptyRegionIsNotValid() {
+        XCTAssertFalse(LidarModelGlb.UVRect.empty.padded().isValid)
+    }
+
+    func testPixelAreaRoundsOutwardAndMatchesTheUVRect() {
+        let rect = LidarModelGlb.UVRect(minU: 0.25, minV: 0.25, maxU: 0.5, maxV: 0.75)
+        let area = rect.pixelArea(width: 100, height: 80)
+        XCTAssertEqual(area.crop, CGRect(x: 25, y: 20, width: 25, height: 40))
+        XCTAssertEqual(area.rect.minU, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(area.rect.maxV, 0.75, accuracy: 0.0001)
+    }
+
+    func testAPhotoUsedOnlyInOneCornerIsCroppedInTheWebFile() throws {
+        let uvs: [Float] = [0, 0, 0.5, 0, 0, 0.5, 0, 0, 0.5, 0, 0, 0.5]
+        let output = MeshPhotoTexturer.PartOutput(
+            positions: data([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0]),
+            uvs: data(uvs),
+            colors: data([Float](repeating: 1, count: 18)),
+            vertexCount: 6,
+            groups: [MeshPhotoTexturer.Group(slot: 0, classId: 1, start: 0, count: 6)]
+        )
+        let part = LidarModelGlb.Part(output: output, transform: matrix_identity_float4x4)
+        let big = try XCTUnwrap(CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage())
+        let encoded = try LidarModelGlb.encode(parts: [part], images: [big]).get()
+        let (json, bin) = try parse(encoded.data)
+        let views = try XCTUnwrap(json["bufferViews"] as? [[String: Any]])
+        let entry = try XCTUnwrap((json["images"] as? [[String: Any]])?.first)
+        let view = views[try XCTUnwrap(entry["bufferView"] as? Int)]
+        let start = try XCTUnwrap(view["byteOffset"] as? Int)
+        let length = try XCTUnwrap(view["byteLength"] as? Int)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(bin.subdata(in: start..<(start + length)) as CFData, nil))
+        let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertLessThan(decoded.width, 64)
+        XCTAssertGreaterThanOrEqual(decoded.width, 32)
+        let meshes = try XCTUnwrap(json["meshes"] as? [[String: Any]])
+        let primitives = try XCTUnwrap(meshes.first?["primitives"] as? [[String: Any]])
+        let attributes = try XCTUnwrap(primitives[0]["attributes"] as? [String: Int])
+        let accessors = try XCTUnwrap(json["accessors"] as? [[String: Any]])
+        let texcoord = accessors[try XCTUnwrap(attributes["TEXCOORD_0"])]
+        let texView = views[try XCTUnwrap(texcoord["bufferView"] as? Int)]
+        let texStart = try XCTUnwrap(texView["byteOffset"] as? Int)
+        let count = try XCTUnwrap(texcoord["count"] as? Int)
+        let values = bin.subdata(in: texStart..<(texStart + count * 8)).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        XCTAssertTrue(values.allSatisfy { $0 >= 0 && $0 <= 1 })
+        XCTAssertGreaterThan(values.max() ?? 0, 0.9)
     }
 
     func testKeepsTheColourOfTheSeamTint() throws {

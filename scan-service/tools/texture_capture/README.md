@@ -22,7 +22,7 @@ Files go to `VuuroPhotoModels` in your user folder (change it with `--folder`). 
 python photo_model.py lidar-20261117-104428-13B7DEE5.zip
 ```
 
-This writes `<zip name>-photo-model.glb` and `<zip name>-photo-model.json` next to the zip, and unpacks into `<zip name>-pc`. Options: `--out`, `--work`, `--max-frames`, `--no-fill-planes`, `--free-space`, `--colour seams`.
+This writes `<zip name>-photo-model.glb` and `<zip name>-photo-model.json` next to the zip, and unpacks into `<zip name>-pc`. Options: `--out`, `--work`, `--max-frames`, `--no-fill-planes`, `--free-space`, `--colour seams`, `--structure-planes` (draw the walls from the clean RoomPlan planes and leave out the scanned wall triangles that lie on them).
 
 ## Checks
 

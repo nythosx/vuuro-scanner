@@ -153,6 +153,32 @@ class MeshCleanupTests(unittest.TestCase):
         cup_faces_too = mc.seam_weights(all_faces, snapped, src, dst, mc.in_furniture(vertices[all_faces].mean(axis=1), [table]))
         self.assertEqual(cup_faces_too.min(), mc.FLAT_SEAM_WEIGHT)
 
+    def test_wall_triangles_on_a_clean_plane_are_replaced_and_off_plane_ones_stay(self):
+        vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [5, 0, 0.3], [6, 0, 0.3], [5, 1, 0.3]], dtype=float)
+        faces = np.array([[0, 1, 2], [3, 4, 5]])
+        classes = np.array([1, 1], dtype=np.uint8)
+        fill_vertices = np.array([[0, 0, 0.02], [1, 0, 0.02], [0, 1, 0.02], [10, 0, 0], [11, 0, 0], [10, 1, 0]], dtype=float)
+        fill_faces = np.array([[0, 1, 2], [3, 4, 5]])
+        fill_classes = np.array([1, 1], dtype=np.uint8)
+        fill_behind = np.array([True, True])
+        dropped, reached = mc.covered_wall_faces(vertices, faces, classes, fill_vertices, fill_faces, fill_classes, fill_behind)
+        self.assertEqual(dropped.tolist(), [True, False])
+        self.assertEqual(reached.tolist(), [True, False])
+
+    def test_a_wall_triangle_turned_away_from_the_plane_stays(self):
+        vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 0, 1]], dtype=float)
+        fill_vertices = np.array([[0, 0, 0.01], [1, 0, 0.01], [0, 1, 0.01]], dtype=float)
+        dropped, reached = mc.covered_wall_faces(vertices, np.array([[0, 1, 2]]), np.array([1], dtype=np.uint8), fill_vertices, np.array([[0, 1, 2]]), np.array([1], dtype=np.uint8), np.array([True]))
+        self.assertFalse(dropped.any())
+        self.assertFalse(reached.any())
+
+    def test_nothing_is_replaced_without_planes_or_wall_triangles(self):
+        vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float)
+        faces = np.array([[0, 1, 2]])
+        dropped, reached = mc.covered_wall_faces(vertices, faces, np.array([0], dtype=np.uint8), vertices, faces, np.array([1], dtype=np.uint8), np.array([True]))
+        self.assertFalse(dropped.any())
+        self.assertFalse(reached.any())
+
     def test_a_stronger_seam_keeps_one_photo_across_a_flat_patch(self):
         count = 10
         slots = np.full((count, tc.MAX_LABELS), -1)

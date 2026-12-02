@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -95,6 +96,22 @@ enum LidarModelGlb {
     }
 
     static func encode(parts: [Part], images: [CGImage?], startView: StartView? = nil, rooms: [RoomMark] = []) -> Result<Encoded, Error> {
+        encode(parts: parts, photoCount: images.count, size: { slot in images[slot].map { ($0.width, $0.height) } }, image: { images[$0] }, startView: startView, rooms: rooms)
+    }
+
+    static func encode(parts: [Part], sources: [MeshPhotoTexturer.PhotoSource?], startView: StartView? = nil, rooms: [RoomMark] = []) -> Result<Encoded, Error> {
+        let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
+        return encode(
+            parts: parts,
+            photoCount: sources.count,
+            size: { slot in sources[slot].flatMap { MeshPhotoTexturer.photoSize($0) } },
+            image: { slot in sources[slot].flatMap { MeshPhotoTexturer.decodePhoto($0, context: context) } },
+            startView: startView,
+            rooms: rooms
+        )
+    }
+
+    private static func encode(parts: [Part], photoCount: Int, size: (Int) -> (width: Int, height: Int)?, image load: (Int) -> CGImage?, startView: StartView?, rooms: [RoomMark]) -> Result<Encoded, Error> {
         var builder = Builder()
         var materials: [[String: Any]] = []
         var materialIndex: [Int: Int] = [:]
@@ -103,11 +120,42 @@ enum LidarModelGlb {
         var primitives: [[String: Any]] = []
         var triangles = 0
         let photoSlots = Set(parts.flatMap { part in part.output.groups.filter { !skippedClasses.contains($0.classId) && $0.count >= 3 && $0.slot >= 0 }.map(\.slot) })
-        let photoPixels = photoSlots.reduce(0) { total, slot in
-            guard images.indices.contains(slot), let image = images[slot] else { return total }
-            return total + image.width * image.height
+        var usedRects: [Int: UVRect] = [:]
+        for part in parts {
+            let uvs = floats(part.output.uvs)
+            guard uvs.count == part.output.vertexCount * 2 else { continue }
+            for group in part.output.groups where !skippedClasses.contains(group.classId) && group.count >= 3 && group.slot >= 0 {
+                let end = min(group.start + group.count - group.count % 3, part.output.vertexCount)
+                var rect = usedRects[group.slot] ?? UVRect.empty
+                for vertex in group.start..<max(group.start, end) {
+                    rect.include(u: uvs[vertex * 2], v: uvs[vertex * 2 + 1])
+                }
+                usedRects[group.slot] = rect
+            }
+        }
+        var wanted: [Int: UVRect] = [:]
+        var photoPixels = 0
+        for slot in photoSlots.sorted() {
+            guard slot < photoCount, let dimensions = size(slot), let rect = usedRects[slot]?.padded(), rect.isValid else { continue }
+            wanted[slot] = rect
+            photoPixels += max(1, Int((Double(dimensions.width * dimensions.height) * Double(rect.area)).rounded()))
         }
         let scale = webScale(totalPixels: photoPixels)
+        var shown: [Int: UVRect] = [:]
+        for slot in wanted.keys.sorted() {
+            guard let rect = wanted[slot] else { continue }
+            let piece: (data: Data, rect: UVRect)? = autoreleasepool { () -> (data: Data, rect: UVRect)? in
+                guard let full = load(slot) else { return nil }
+                let area = rect.pixelArea(width: full.width, height: full.height)
+                guard let part = full.cropping(to: area.crop), let data = jpeg(part, scale: scale) else { return nil }
+                return (data, area.rect)
+            }
+            if let piece {
+                imageEntries.append(["bufferView": builder.view(piece.data, target: nil), "mimeType": "image/jpeg"])
+                textureIndex[slot] = imageEntries.count - 1
+                shown[slot] = piece.rect
+            }
+        }
         let ceilingField = buildCeilingField(parts)
 
         for part in parts {
@@ -159,8 +207,14 @@ enum LidarModelGlb {
                     lower = simd_min(lower, point)
                     upper = simd_max(upper, point)
                     world.append(contentsOf: [point.x, point.y, point.z])
-                    groupUVs.append(u)
-                    groupUVs.append(v)
+                    if let rect = shown[group.slot] {
+                        let mapped = rect.map(u: u, v: v)
+                        groupUVs.append(mapped.u)
+                        groupUVs.append(mapped.v)
+                    } else {
+                        groupUVs.append(u)
+                        groupUVs.append(v)
+                    }
                     colors.append(contentsOf: [red, green, blue, 255])
                 }
                 if let ceilingField, group.classId != ceilingClass {
@@ -188,15 +242,8 @@ enum LidarModelGlb {
                 let key = (group.slot + 1) * 256 + Int(group.classId)
                 if materialIndex[key] == nil {
                     var pbr: [String: Any] = ["metallicFactor": 0, "roughnessFactor": 1]
-                    if group.slot >= 0, images.indices.contains(group.slot), let image = images[group.slot] {
-                        if textureIndex[group.slot] == nil {
-                            guard let jpeg = jpeg(image, scale: scale) else {
-                                return .failure(PlainError(message: "Photo \(group.slot + 1) of the model could not be saved as JPEG."))
-                            }
-                            imageEntries.append(["bufferView": builder.view(jpeg, target: nil), "mimeType": "image/jpeg"])
-                            textureIndex[group.slot] = imageEntries.count - 1
-                        }
-                        pbr["baseColorTexture"] = ["index": textureIndex[group.slot] ?? 0]
+                    if let texture = textureIndex[group.slot] {
+                        pbr["baseColorTexture"] = ["index": texture]
                     } else {
                         pbr["baseColorFactor"] = [0.6, 0.6, 0.6, 1]
                     }
@@ -336,6 +383,63 @@ enum LidarModelGlb {
 
     static func shadeByte(_ shade: Float) -> UInt8 {
         UInt8((min(max(shade.isFinite ? shade : 1, 0), 1) * 255).rounded())
+    }
+
+    struct UVRect: Equatable {
+        var minU: Float
+        var minV: Float
+        var maxU: Float
+        var maxV: Float
+
+        static let margin: Float = 0.01
+        static let minSide: Float = 1.0 / 16
+
+        static let empty = UVRect(minU: .greatestFiniteMagnitude, minV: .greatestFiniteMagnitude, maxU: -.greatestFiniteMagnitude, maxV: -.greatestFiniteMagnitude)
+
+        var isValid: Bool { minU.isFinite && minV.isFinite && maxU > minU && maxV > minV && maxU <= 1 && maxV <= 1 && minU >= 0 && minV >= 0 }
+        var area: Float { (maxU - minU) * (maxV - minV) }
+
+        mutating func include(u: Float, v: Float) {
+            guard u.isFinite, v.isFinite else { return }
+            minU = min(minU, u)
+            maxU = max(maxU, u)
+            minV = min(minV, v)
+            maxV = max(maxV, v)
+        }
+
+        func padded() -> UVRect {
+            guard minU <= maxU, minV <= maxV else { return self }
+            func widen(_ low: Float, _ high: Float) -> (Float, Float) {
+                var lo = low - Self.margin
+                var hi = high + Self.margin
+                if hi - lo < Self.minSide {
+                    let middle = (lo + hi) / 2
+                    lo = middle - Self.minSide / 2
+                    hi = middle + Self.minSide / 2
+                }
+                if lo < 0 { hi = min(1, hi - lo); lo = 0 }
+                if hi > 1 { lo = max(0, lo - (hi - 1)); hi = 1 }
+                return (lo, hi)
+            }
+            let across = widen(minU, maxU)
+            let down = widen(minV, maxV)
+            return UVRect(minU: across.0, minV: down.0, maxU: across.1, maxV: down.1)
+        }
+
+        func pixelArea(width: Int, height: Int) -> (crop: CGRect, rect: UVRect) {
+            let x0 = max(0, min(width - 1, Int((minU * Float(width)).rounded(.down))))
+            let y0 = max(0, min(height - 1, Int((minV * Float(height)).rounded(.down))))
+            let x1 = max(x0 + 1, min(width, Int((maxU * Float(width)).rounded(.up))))
+            let y1 = max(y0 + 1, min(height, Int((maxV * Float(height)).rounded(.up))))
+            let exact = UVRect(minU: Float(x0) / Float(width), minV: Float(y0) / Float(height), maxU: Float(x1) / Float(width), maxV: Float(y1) / Float(height))
+            return (CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0), exact)
+        }
+
+        func map(u: Float, v: Float) -> (u: Float, v: Float) {
+            let across = maxU - minU
+            let down = maxV - minV
+            return (across > 0 ? (u - minU) / across : u, down > 0 ? (v - minV) / down : v)
+        }
     }
 
     static func webScale(totalPixels: Int) -> CGFloat {
