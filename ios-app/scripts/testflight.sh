@@ -95,6 +95,13 @@ if [ "$baked_key_length" -ne 64 ]; then
   echo "error: the archive app key has length $baked_key_length, expected 64"
   exit 1
 fi
+baked_commit="$(/usr/libexec/PlistBuddy -c 'Print :GitCommitSHA' "$plist" 2>/dev/null || echo missing)"
+expected_commit="$(git -C "$repo_root" rev-parse --short HEAD)"
+if [ "$baked_commit" != "$expected_commit" ]; then
+  echo "error: the archive was built from commit '$baked_commit', expected $expected_commit"
+  exit 1
+fi
+echo "archive is commit $baked_commit"
 echo "archive points at $baked_url with an app key of $baked_key_length characters"
 
 printf '%s' "$ASC_KEY_P8_BASE64" | base64 --decode > "$work/asc_key.p8"

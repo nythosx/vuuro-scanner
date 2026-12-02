@@ -32,6 +32,21 @@ venv/
 
 *.log
 
+*.ipa
+*.xcarchive
+*.dSYM
+*.dSYM.zip
+*.mobileprovision
+*.p12
+*.p8
+*.cer
+*.certSigningRequest
+*.pem
+*.key
+release.xcconfig
+ExportOptions-TestFlight.plist
+fastlane/report.xml
+
 WEB_VIEWER_PLAN.md
 
 docs/status/

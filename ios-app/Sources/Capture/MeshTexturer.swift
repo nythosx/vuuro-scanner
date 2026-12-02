@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import os
 import simd
 
 enum MeshTexturer {
@@ -52,6 +53,9 @@ enum MeshTexturer {
         var failed = 0
         for frameIndex in stride(from: 0, to: frames.count, by: step) {
             if Task.isCancelled { return .failure(CancellationError()) }
+            if MeshPhotoTexturer.lowMemory(available: Int(os_proc_available_memory())) {
+                return .failure(PlainError(message: "The phone is low on memory for the Texture view. Close other apps, or go back to Clay or Mesh."))
+            }
             let frame = frames[frameIndex]
             guard let imageURL = frame.imageURL, let photo = loadPhoto(imageURL) else {
                 failed += 1

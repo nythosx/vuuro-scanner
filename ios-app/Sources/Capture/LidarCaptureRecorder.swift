@@ -451,6 +451,10 @@ final class LidarCaptureRecorder {
         appObservers.removeAll()
     }
 
+    func markMoment() {
+        recordAppEvent("marked by tester")
+    }
+
     private func recordAppEvent(_ label: String) {
         guard pollTask != nil, manifest != nil else { return }
         let elapsed = startedAt.map { Date().timeIntervalSince($0) } ?? 0

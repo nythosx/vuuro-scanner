@@ -110,6 +110,26 @@ body {
   fill: rgba(214, 69, 62, 0.4);
 }
 
+.tour-plan-area {
+  font-size: 12px;
+  font-weight: 500;
+  fill: #333;
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tour-plan-total {
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 6px 0;
+}
+
 .tour-plan-label {
   font-size: 13px;
   font-weight: 600;

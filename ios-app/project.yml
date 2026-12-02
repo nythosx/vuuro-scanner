@@ -16,10 +16,7 @@ targets:
       Release: Config/Release.xcconfig
     sources:
       - path: Sources
-    resources:
-      - path: Resources/Fonts
-      - path: Resources/Localizable.xcstrings
-      - path: Resources/Assets.xcassets
+      - path: Resources
     info:
       path: Sources/Info.plist
       properties:
@@ -35,12 +32,18 @@ targets:
         ScanServiceBaseURL: $(SCAN_SERVICE_BASE_URL)
         ScanServiceAppKey: $(SCAN_SERVICE_APP_KEY)
         UILaunchScreen: {}
+        ITSAppUsesNonExemptEncryption: false
         UIAppFonts:
           - OpenSans-Variable.ttf
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         CFBundleLocalizations:
@@ -66,6 +69,7 @@ targets:
     postbuildScripts:
       - name: Embed build info (commit SHA, build time)
         basedOnDependencyAnalysis: false
+        showEnvVars: false
         script: |
           GIT_SHA=$(git -C "$SRCROOT" rev-parse --short HEAD 2>/dev/null || echo "unknown")
           BUILD_TIME=$(date -u +"%Y-%m-%d %H:%M UTC")

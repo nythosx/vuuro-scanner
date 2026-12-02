@@ -277,6 +277,29 @@ struct ScanInstructionsView: View {
     }
 }
 
+struct ScanMarkChip: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "flag")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(VuuroColor.accent)
+                Text("Mark moment")
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.black.opacity(0.4), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct ScanHowToChip: View {
     let action: () -> Void
 

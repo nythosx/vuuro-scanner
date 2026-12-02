@@ -6,6 +6,7 @@ import simd
 
 enum LidarModelGlb {
     static let skippedClasses: Set<UInt8> = [9]
+    static let ceilingClass: UInt8 = 3
     static let jpegQuality: CGFloat = 0.9
     static let maxBytes = 120 * 1_048_576
     static let webPixelBudget = 52 * 1024 * 768
@@ -75,6 +76,24 @@ enum LidarModelGlb {
         }
     }
 
+    private static func buildCeilingField(_ parts: [Part]) -> CeilingLine.Field? {
+        var points: [SIMD3<Float>] = []
+        for part in parts {
+            let positions = floats(part.output.positions)
+            guard positions.count == part.output.vertexCount * 3 else { continue }
+            for group in part.output.groups where group.classId == ceilingClass && group.count >= 3 {
+                let end = min(group.start + group.count, part.output.vertexCount)
+                var vertex = group.start
+                while vertex < end {
+                    let moved = part.transform * SIMD4<Float>(positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2], 1)
+                    points.append(SIMD3<Float>(moved.x, moved.y, moved.z))
+                    vertex += 1
+                }
+            }
+        }
+        return CeilingLine.field(ceilingPoints: points)
+    }
+
     static func encode(parts: [Part], images: [CGImage?], startView: StartView? = nil, rooms: [RoomMark] = []) -> Result<Encoded, Error> {
         var builder = Builder()
         var materials: [[String: Any]] = []
@@ -89,6 +108,7 @@ enum LidarModelGlb {
             return total + image.width * image.height
         }
         let scale = webScale(totalPixels: photoPixels)
+        let ceilingField = buildCeilingField(parts)
 
         for part in parts {
             let positions = floats(part.output.positions)
@@ -142,6 +162,20 @@ enum LidarModelGlb {
                     groupUVs.append(u)
                     groupUVs.append(v)
                     colors.append(contentsOf: [red, green, blue, 255])
+                }
+                if let ceilingField, group.classId != ceilingClass {
+                    let report = CeilingLine.trim(world: &world, indices: indices, field: ceilingField)
+                    if report.straysMoved + report.gapPointsRaised > 0 {
+                        lower = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+                        upper = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+                        var at = 0
+                        while at + 2 < world.count {
+                            let point = SIMD3<Float>(world[at], world[at + 1], world[at + 2])
+                            lower = simd_min(lower, point)
+                            upper = simd_max(upper, point)
+                            at += 3
+                        }
+                    }
                 }
                 let vertexCount = world.count / 3
                 let position = builder.accessor(bytes(world), componentType: 5126, count: vertexCount, type: "VEC3", min: [Double(lower.x), Double(lower.y), Double(lower.z)], max: [Double(upper.x), Double(upper.y), Double(upper.z)])

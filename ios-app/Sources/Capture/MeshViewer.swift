@@ -1,5 +1,6 @@
 import SceneKit
 import SwiftUI
+import os
 import UIKit
 
 struct MeshViewer: View {
@@ -23,6 +24,7 @@ struct MeshViewer: View {
     @State private var textured = false
     @State private var textureNote: String?
     @State private var showFilledFloor = false
+    @State private var showCeiling = false
     @State private var hasFilledFloor = false
     @State private var photoTextured = false
     @State private var photoNote: String?
@@ -78,7 +80,7 @@ struct MeshViewer: View {
                         }
                         .buttonStyle(.plain)
                         .padding(.horizontal, 12)
-                        .padding(.top, hasFilledFloor ? 52 : 12)
+                        .padding(.top, hasFilledFloor ? 92 : 52)
                         .accessibilityIdentifier("meshViewer.resetView")
                     }
                 }
@@ -148,14 +150,22 @@ struct MeshViewer: View {
             .padding(.vertical, 8)
             .background(.ultraThinMaterial)
             .overlay(alignment: .bottom) {
-                if hasFilledFloor {
-                    Toggle("Show floor filled where the camera did not see", isOn: $showFilledFloor)
+                VStack(spacing: 0) {
+                    Toggle("Show ceiling", isOn: $showCeiling)
                         .font(.system(size: 13))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 6)
                         .background(.ultraThinMaterial)
-                        .offset(y: 40)
+                        .accessibilityIdentifier("meshViewer.showCeiling")
+                    if hasFilledFloor {
+                        Toggle("Show floor filled where the camera did not see", isOn: $showFilledFloor)
+                            .font(.system(size: 13))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 6)
+                            .background(.ultraThinMaterial)
+                    }
                 }
+                .offset(y: hasFilledFloor ? 80 : 40)
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -192,6 +202,9 @@ struct MeshViewer: View {
             applyMode()
         }
         .onChange(of: showFilledFloor) { _, _ in
+            applyMode()
+        }
+        .onChange(of: showCeiling) { _, _ in
             applyMode()
         }
         .onChange(of: frameIndex) { _, _ in
@@ -384,6 +397,7 @@ struct MeshViewer: View {
     private func enterPath() {
         guard let built, !frames.isEmpty else { return }
         orbitPose = built.cameraNode.simdTransform
+        showCeiling = true
         frameIndex = 0
         applyMode()
         moveCamera()
@@ -393,6 +407,7 @@ struct MeshViewer: View {
         guard let built else { return }
         frameIndex = nil
         showPhoto = false
+        showCeiling = false
         if let orbitPose {
             built.cameraNode.simdTransform = orbitPose
         }
@@ -402,13 +417,24 @@ struct MeshViewer: View {
 
     private func applyMode() {
         guard let built else { return }
-        MeshSceneBuilder.apply(mode, showCeiling: frameIndex != nil, showFilledFloor: showFilledFloor, parts: built.parts)
+        MeshSceneBuilder.apply(mode, showCeiling: showCeiling, showFilledFloor: showFilledFloor, parts: built.parts)
+    }
+
+    static let modeMinimumMemoryBytes = 500 * 1_048_576
+
+    static func lowMemoryForMode(available: Int) -> Bool {
+        available > 0 && available < modeMinimumMemoryBytes
     }
 
     private func colorize() async {
         guard let built, !textured, !texturing else { return }
         guard !frames.isEmpty else {
             textureNote = "This capture has no frame photos to color the mesh with."
+            return
+        }
+        if photoTextured, Self.lowMemoryForMode(available: Int(os_proc_available_memory())) {
+            textureNote = "The phone is low on memory because the Photo view is still loaded. Close and open the mesh again, then try Texture."
+            mode = .clay
             return
         }
         texturing = true
@@ -796,7 +822,7 @@ struct MeshViewer: View {
             } else if loaded.holeFillFaces > 0 {
                 DiagnosticsLog.shared.record("Mesh holes: \(loaded.holeFillFaces) triangles filled in from depth", category: .state)
             }
-            MeshSceneBuilder.apply(mode, showCeiling: false, showFilledFloor: showFilledFloor, parts: loaded.parts)
+            MeshSceneBuilder.apply(mode, showCeiling: showCeiling, showFilledFloor: showFilledFloor, parts: loaded.parts)
             hasFilledFloor = loaded.parts.contains { part in
                 part.plain.materials.contains { $0.name == String(MeshSceneBuilder.filledFloorClass) }
             }

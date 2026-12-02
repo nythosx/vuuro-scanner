@@ -756,6 +756,11 @@ struct MultiRoomCaptureFlowView: View {
             HStack {
                 ScanHowToChip { showHowToScan = true }
                     .accessibilityIdentifier("multiCapture.howToScan")
+                ScanMarkChip {
+                    coordinator.lidarRecorder.markMoment()
+                    VuuroToast.shared.show(vuuroLocalized("Moment marked"))
+                }
+                .accessibilityIdentifier("multiCapture.markMoment")
                 Spacer()
                 Button {
                     floorBeforePrompt = capturedFloor
@@ -1390,6 +1395,7 @@ struct MultiRoomCaptureFlowView: View {
             roomsByFloor: CachedFloorSummary.buckets(from: floorPlan.rooms)
         )
         WalkthroughStore.clear()
+        WebTourAutoPublisher.shared.publish(captureURL: coordinator.lidarRecorder.directory)
         return (session, floorPlan)
     }
 

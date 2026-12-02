@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage("scanExportMeasurementUnit") private var exportUnitRaw: String = MeasurementUnit.metric.rawValue
     @AppStorage("walkthroughCaptureEnabled") private var walkthroughCaptureEnabled: Bool = false
     @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom: Bool = false
+    @AppStorage(ModelQualitySettings.key) private var modelQualityRaw: String = ModelQualitySettings.Mode.phone.rawValue
     @State private var roomTypeGuess = RoomTypeGuessSettings.isEnabled
     @State private var cacheSizeLabel: String = "—"
     @State private var darkModeLocal: Bool = false
@@ -77,6 +78,27 @@ struct SettingsView: View {
                     }
                     .padding(.horizontal, 20)
                     Text(vuuroLocalized("Off: Finish room goes straight on, so a LiDAR pass is not interrupted. On: the photo step opens after each room. Walk-through capture also opens it."))
+                        .font(.system(size: 13))
+                        .foregroundStyle(VuuroColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 24)
+
+                    VuuroSectionLabel(text: "3D model")
+                    VuuroInputGroup {
+                        VuuroInputRow(leadingIcon: "cube", showsDivider: false) {
+                            Picker("3D model quality", selection: $modelQualityRaw) {
+                                ForEach(ModelQualitySettings.Mode.allCases) { mode in
+                                    Text(vuuroLocalized(mode.title)).tag(mode.rawValue)
+                                }
+                            }
+                            .accessibilityIdentifier("settings.modelQuality")
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .tint(VuuroColor.textPrimary)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    Text(vuuroLocalized(ModelQualitySettings.mode(modelQualityRaw).detail))
                         .font(.system(size: 13))
                         .foregroundStyle(VuuroColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)

@@ -10080,6 +10080,150 @@
                     }
                 }
             }
+        },
+        "Mark moment": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Mark moment"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Markeer moment"
+                    }
+                }
+            }
+        },
+        "Moment marked": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Moment marked"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Moment gemarkeerd"
+                    }
+                }
+            }
+        },
+        "Show ceiling": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Show ceiling"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Plafond tonen"
+                    }
+                }
+            }
+        },
+        "3D model": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "3D model"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "3D-model"
+                    }
+                }
+            }
+        },
+        "3D model quality": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "3D model quality"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Kwaliteit van het 3D-model"
+                    }
+                }
+            }
+        },
+        "Standard, built on this phone": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Standard, built on this phone"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Standaard, gemaakt op deze telefoon"
+                    }
+                }
+            }
+        },
+        "High, built on a computer": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "High, built on a computer"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Hoog, gemaakt op een computer"
+                    }
+                }
+            }
+        },
+        "Can be extracted on the phone. After Finish the 3D model is built here and sent to the web tour.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Can be extracted on the phone. After Finish the 3D model is built here and sent to the web tour."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Kan op de telefoon worden gemaakt. Na Afronden wordt het 3D-model hier gebouwd en naar de webtour gestuurd."
+                    }
+                }
+            }
+        },
+        "Not recommended on the phone: it needs more memory and storage than a phone has. The phone only saves the capture; export the capture files and build the model on a computer for sharper photos and a cleaner mesh.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Not recommended on the phone: it needs more memory and storage than a phone has. The phone only saves the capture; export the capture files and build the model on a computer for sharper photos and a cleaner mesh."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Niet aanbevolen op de telefoon: het vraagt meer geheugen en opslag dan een telefoon heeft. De telefoon bewaart alleen de opname; exporteer de opnamebestanden en bouw het model op een computer voor scherpere foto's en een schoner mesh."
+                    }
+                }
+            }
         }
     },
     "version": "1.0"

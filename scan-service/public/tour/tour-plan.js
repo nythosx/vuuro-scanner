@@ -12,6 +12,8 @@
   var HIT_RADIUS_PX = 22;
   var STAND_RADIUS_PX = 12;
   var FLOOR_ROW_PX = 48;
+  var TOTAL_PX = 30;
+  var AREA_LINE_PX = 16;
   var selectedFloor = null;
   var ROTATE_GAIN = 1.2;
   var MIN_DIMENSION_EDGE_PX = 36;
@@ -96,10 +98,20 @@
     svg.setAttribute('aria-label', window.TourStrings.t('plan_aria'));
     viewport.appendChild(svg);
 
+    var totalM2 = placed.reduce(function (sum, item) { return sum + roomAreaM2(item); }, 0);
+    var totalCaption = null;
+    if (totalM2 > 0) {
+      totalCaption = document.createElement('div');
+      totalCaption.className = 'tour-plan-total';
+      totalCaption.textContent = window.TourStrings.t('plan_total') + ' ' + formatArea(totalM2);
+      viewport.appendChild(totalCaption);
+    }
+
     if (floors.length > 1) {
       floorRow = buildFloorRow(floors, function (key) {
         selectedFloor = key;
         if (svg.parentNode) svg.parentNode.removeChild(svg);
+        if (totalCaption && totalCaption.parentNode) totalCaption.parentNode.removeChild(totalCaption);
         if (floorRow.parentNode) floorRow.parentNode.removeChild(floorRow);
         renderPlan(viewport, rooms, onRoomTap, onPhotoTap, onStandTap);
       });
@@ -108,7 +120,7 @@
 
     var rect = viewport.getBoundingClientRect();
     var availableW = Math.max(MIN_VIEWPORT, rect.width - VIEWPORT_PADDING);
-    var availableH = Math.max(MIN_VIEWPORT, rect.height - VIEWPORT_PADDING - (floorRow ? FLOOR_ROW_PX * 2 : 0));
+    var availableH = Math.max(MIN_VIEWPORT, rect.height - VIEWPORT_PADDING - (floorRow ? FLOOR_ROW_PX * 2 : 0) - (totalCaption ? TOTAL_PX : 0));
 
     var align = alignmentAngle(placed);
     var alignCos = Math.cos(align);
@@ -191,6 +203,18 @@
       text.classList.add('tour-plan-label');
       text.textContent = item.room.label || '';
       svg.appendChild(text);
+
+      var area = roomAreaM2(item);
+      if (area > 0) {
+        var areaText = document.createElementNS(NS, 'text');
+        areaText.setAttribute('x', centroid[0].toFixed(1));
+        areaText.setAttribute('y', (centroid[1] + AREA_LINE_PX).toFixed(1));
+        areaText.setAttribute('text-anchor', 'middle');
+        areaText.setAttribute('dominant-baseline', 'middle');
+        areaText.classList.add('tour-plan-area');
+        areaText.textContent = formatArea(area);
+        svg.appendChild(areaText);
+      }
     });
 
     var standPhotoIds = {};
@@ -297,6 +321,32 @@
       return { scale: turned, rotated: true };
     }
     return { scale: straight, rotated: false };
+  }
+
+  function polygonArea(points) {
+    var sum = 0;
+    for (var i = 0; i < points.length; i++) {
+      var a = points[i];
+      var b = points[(i + 1) % points.length];
+      sum += a[0] * b[1] - b[0] * a[1];
+    }
+    return Math.abs(sum) / 2;
+  }
+
+  function roomAreaM2(item) {
+    var stored = Number(item.room && item.room.floor_area_m2);
+    if (isFinite(stored) && stored > 0) {
+      return stored;
+    }
+    return item.points.length >= 3 ? polygonArea(item.points) : 0;
+  }
+
+  function formatArea(value) {
+    var text = value.toFixed(1);
+    if (window.TourStrings.lang === 'nl') {
+      text = text.replace('.', ',');
+    }
+    return text + ' m\u00b2';
   }
 
   function formatMeters(value) {

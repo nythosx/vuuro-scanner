@@ -660,6 +660,11 @@ private struct RoomCaptureFlowStep: View {
             HStack {
                 ScanHowToChip { showHowToScan = true }
                     .accessibilityIdentifier("capture.howToScan")
+                ScanMarkChip {
+                    coordinator.lidarRecorder.markMoment()
+                    VuuroToast.shared.show(vuuroLocalized("Moment marked"))
+                }
+                .accessibilityIdentifier("capture.markMoment")
                 Spacer()
                 Button {
                     captureFloorBeforePrompt = captureFloor
@@ -1043,6 +1048,7 @@ private struct RoomCaptureFlowStep: View {
                 roomsByFloor: CachedFloorSummary.buckets(from: floorPlan.rooms)
             )
             await uploadPhotosIfNeeded(session: session, floorPlan: floorPlan, export: export)
+            WebTourAutoPublisher.shared.publish(captureURL: coordinator.lidarRecorder.directory)
             onRoomCaptured(session, floorPlan, false)
         } catch {
             uploadRejection = (AppError(site: .captureUpload, underlying: error), export, session, idempotencyKey, bodyJSON)
@@ -1084,6 +1090,7 @@ private struct RoomCaptureFlowStep: View {
                 roomsByFloor: CachedFloorSummary.buckets(from: floorPlan.rooms)
             )
             await uploadPhotosIfNeeded(session: session, floorPlan: floorPlan, export: export)
+            WebTourAutoPublisher.shared.publish(captureURL: coordinator.lidarRecorder.directory)
             onRoomCaptured(session, floorPlan, false)
         } catch {
             uploadRejection = (AppError(site: .captureUpload, underlying: error), export, session, idempotencyKey, bodyJSON)
