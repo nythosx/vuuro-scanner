@@ -1,0 +1,36 @@
+.home { display: grid; gap: 20px; }
+.intro h1 { font-size: 28px; }
+.intro p { max-width: 62ch; color: var(--muted); margin: 0; }
+.cards { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+.card.wide { gap: 12px; }
+.card h2 { margin: 0; font-size: 17px; letter-spacing: -0.2px; }
+.card p { margin: 0; color: var(--muted); }
+.card .hint { font-size: 13px; }
+.button { display: inline-block; align-self: flex-start; padding: 9px 16px; border-radius: 8px; text-decoration: none; font-weight: 600; }
+.button.primary { background: var(--accent); color: #fff; }
+.button.primary:hover { background: var(--accent-hover); }
+#tourForm { display: flex; gap: 8px; flex-wrap: wrap; }
+#tourForm input { flex: 1 1 200px; min-width: 0; }
+.muted { color: var(--muted); }
+.pill { padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+.pill-wait { background: #ececf0; color: var(--muted); }
+.pill-ok { background: #e3f4e6; color: #1e7a34; }
+.pill-bad { background: #fbe4e2; color: var(--danger); }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; word-break: break-all; }
+.routes { width: 100%; border-collapse: collapse; font-size: 14px; }
+.routes th, .routes td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.routes th { color: var(--muted); font-weight: 600; }
+.routes td:first-child { font-weight: 600; white-space: nowrap; }
+.routes code { word-break: break-all; }
+.error.hidden { display: none; }
+@media (max-width: 640px) {
+  .routes thead { display: none; }
+  .routes tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .routes td { display: block; border: 0; padding: 2px 0; }
+}
+
+.button:not(.primary) { background: #ececf0; color: var(--text); }
+[hidden] { display: none !important; }

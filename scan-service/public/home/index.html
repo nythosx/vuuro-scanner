@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vuuro Scan - Scan Service</title>
+<link rel="stylesheet" href="/admin/admin.css">
+<link rel="stylesheet" href="/home/home.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Vuuro Scan <span class="brand-sub">Scan Service</span></div>
+  <div class="topbar-right">
+    <span id="serverName" class="muted"></span>
+    <span id="statusPill" class="pill pill-wait">Checking…</span>
+  </div>
+</header>
+
+<main class="home">
+  <section class="intro">
+    <h1>Vuuro Scan</h1>
+    <p>This server stores the scans that the Vuuro Scan app uploads: the floor plan, photos, notes and the 3D model. It also serves the tour that people open from a scan link.</p>
+  </section>
+
+  <div class="cards">
+    <section class="card">
+      <h2>Admin</h2>
+      <p>Look up scans by property, unit or organisation, import a scan bundle, build a scan from a capture zip, and change the service settings. You sign in with the admin key.</p>
+      <a class="button primary" href="/admin">Open admin</a>
+    </section>
+
+    <section class="card">
+      <h2>Open a tour</h2>
+      <p>Paste a tour link from the app or from the admin. The tour opens on this server, so the scan has to be stored here.</p>
+      <form id="tourForm" autocomplete="off">
+        <input id="tourLink" type="text" placeholder="…/tour/&lt;scan id&gt;?token=view-…" spellcheck="false">
+        <button class="primary" type="submit">Open tour</button>
+      </form>
+      <p id="tourError" class="error hidden"></p>
+      <p class="hint">A tour link has the form <code>/tour/&lt;scan id&gt;?token=view-…&amp;lang=en</code>. Add <code>#/model</code> to open the 3D scan.</p>
+    </section>
+
+    <section class="card">
+      <h2>Service check</h2>
+      <dl class="facts">
+        <dt>Health</dt><dd><a href="/health">/health</a> <span id="healthText" class="muted"></span></dd>
+        <dt>Database</dt><dd id="dbText" class="muted">…</dd>
+        <dt>Server time</dt><dd id="timeText" class="muted">…</dd>
+        <dt>Address</dt><dd id="addressText" class="muted"></dd>
+      </dl>
+    </section>
+  </div>
+</main>
+
+<script src="/home/home.js"></script>
+</body>
+</html>

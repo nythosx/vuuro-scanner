@@ -21,7 +21,7 @@ function planStyleQuery() {
   return '';
 }
 
-const VIEWS = ['loading', 'login', 'search', 'detail', 'imports', 'settings'];
+const VIEWS = ['loading', 'login', 'search', 'detail', 'imports', 'settings', 'storage'];
 
 const RETENTION_PURPOSES = [
   { value: 'listing', label: 'Listing' },
@@ -254,7 +254,7 @@ function showDetail(returnTo) {
   state.returnTo = returnTo;
   showView('detail');
   setTopnav(returnTo);
-  $('#backBtn').innerHTML = '&larr; ' + (returnTo === 'imports' ? 'Back to imports' : 'Back to search');
+  $('#backBtn').innerHTML = '&larr; ' + (returnTo === 'imports' ? 'Back to imports' : returnTo === 'storage' ? 'Back to storage' : 'Back to search');
 }
 
 function showImports(options) {
@@ -262,6 +262,7 @@ function showImports(options) {
   showView('imports');
   setTopnav('imports');
   if (!opts.fromHistory) setUrl('view=imports', opts.push !== false);
+  loadBuildConfig();
   loadImportsList();
 }
 
@@ -495,6 +496,7 @@ function routeFromUrl(fromHistory) {
   else if (importId) openImport(importId, { fromHistory });
   else if (params.get('view') === 'imports') showImports({ fromHistory, push: false });
   else if (params.get('view') === 'settings') showSettings({ fromHistory, push: false });
+  else if (params.get('view') === 'storage') showStorage({ fromHistory, push: false });
   else showSearch({ fromHistory, push: false });
 }
 
@@ -605,7 +607,7 @@ async function openSession(sessionId, options) {
   const opts = options || {};
   revokeAllBlobUrls();
   state.currentSessionId = sessionId;
-  showDetail('search');
+  showDetail(opts.returnTo || 'search');
   if (!opts.fromHistory) setUrl('session=' + encodeURIComponent(sessionId), true);
   const container = $('#detailContent');
   container.innerHTML = loadingHtml('Loading scan…');
@@ -714,6 +716,12 @@ function renderDetail(data, sessionId) {
     '<h2>Tour ready</h2>' +
     '<div id="tourReadiness">' + loadingHtml('Checking the tour…') + '</div>' +
 
+    '<h2>3D scan from a PC</h2>' +
+    '<div id="pcModel" class="pc-model">' + loadingHtml('Loading the 3D scan details…') + '</div>' +
+
+    '<h2>Storage and delete</h2>' +
+    '<div id="scanStorage">' + loadingHtml('Adding up the size of this scan…') + '</div>' +
+
     '<h2>Tour photos (' + photos360.length + ')</h2>' +
     (photos360.length === 0 ? emptyHtml('No tour photos captured.') : '<div id="photos360Grid" class="photos-grid"></div>') +
 
@@ -740,6 +748,8 @@ function renderDetail(data, sessionId) {
   loadAccessLog(sessionId);
   loadClientEvents(sessionId);
   loadTourReadiness(sessionId);
+  setupPcModel(sessionId);
+  setupScanStorage(sessionId);
 
   container.querySelectorAll('[data-export]').forEach((btn) => {
     btn.addEventListener('click', () => downloadExport(sessionId, btn.getAttribute('data-export'), data));
@@ -1493,6 +1503,896 @@ function downloadBase64Blob(base64, mime, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const BUILD_STORAGE_KEY = 'vuuro.scan.admin.build';
+const MODEL_CHUNK_BYTES = 6 * 1024 * 1024;
+const buildState = { enabled: false, busy: false, chunkBytes: 4 * 1024 * 1024, maxBytes: 2 * 1024 * 1024 * 1024, pollTimer: null };
+
+async function adminJson(method, path, body, headers) {
+  const response = await api(path, { method, body, headers: headers || {}, allowNonOk: true, timeoutMs: 120000 });
+  let data = {};
+  try { data = await response.json(); } catch (e) { data = {}; }
+  if (!response.ok) {
+    const problem = new Error(data.message || data.error || ('HTTP ' + response.status));
+    problem.status = response.status;
+    problem.data = data;
+    throw problem;
+  }
+  return data;
+}
+
+function buildTargetValue() {
+  const checked = document.querySelector('input[name="buildTarget"]:checked');
+  return checked ? checked.value : 'existing';
+}
+
+function updateBuildTarget() {
+  const existing = buildTargetValue() === 'existing';
+  $('#buildExisting').hidden = !existing;
+  $('#buildNew').hidden = existing;
+}
+
+function showBuildError(text) {
+  const el = $('#buildError');
+  el.textContent = text;
+  el.classList.remove('hidden');
+  buildState.busy = false;
+  $('#buildDropTitle').textContent = 'Drop the capture zip here';
+  $('#buildDropSub').textContent = 'or click to choose a file';
+}
+
+const BUILD_STEP_WEIGHTS = { session: 3, photo: 72, plan: 17, upload: 8 };
+
+function buildStepFraction(detail) {
+  const text = String(detail || '');
+  const count = text.match(/(\d+) of (\d+)/);
+  if (count && Number(count[2]) > 0) return Math.min(1, Number(count[1]) / Number(count[2]));
+  const percent = text.match(/(\d+)%/);
+  if (percent) return Math.min(1, Number(percent[1]) / 100);
+  return 0;
+}
+
+function renderBuildSteps(steps, detail) {
+  const list = $('#buildSteps');
+  list.textContent = '';
+  steps.forEach((step) => {
+    const item = document.createElement('li');
+    item.className = 'is-' + step.state;
+    item.textContent = step.label;
+    list.appendChild(item);
+  });
+  if (steps.length === 0) return;
+  const total = steps.reduce((sum, step) => sum + (BUILD_STEP_WEIGHTS[step.id] || 5), 0);
+  let reached = 0;
+  steps.forEach((step) => {
+    const weight = BUILD_STEP_WEIGHTS[step.id] || 5;
+    if (step.state === 'done') reached += weight;
+    else if (step.state === 'running') reached += weight * 0.9 * buildStepFraction(detail);
+  });
+  const percent = Math.round(reached * 100 / total);
+  buildState.barPercent = Math.max(buildState.barPercent || 0, percent);
+  $('#buildBar').style.width = buildState.barPercent + '%';
+}
+
+function buildElapsedText(status) {
+  const started = Number(status.started);
+  if (!started) return '';
+  const minutes = Math.floor((Date.now() / 1000 - started) / 60);
+  return 'Building for ' + (minutes < 1 ? 'less than a minute' : minutes + ' min') + '. A full build usually takes 10 to 20 minutes, and the photo step is the longest.';
+}
+
+function rememberBuild(id) {
+  try {
+    if (id) localStorage.setItem(BUILD_STORAGE_KEY, id);
+    else localStorage.removeItem(BUILD_STORAGE_KEY);
+  } catch (e) {
+    return;
+  }
+}
+
+async function downloadBuildFile(buildId, name) {
+  try {
+    const blob = await apiBlob('/admin/api/builds/' + buildId + '/files/' + name);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (err) {
+    showToast('Download failed: ' + err.message);
+  }
+}
+
+function renderBuildDone(buildId, status) {
+  const done = $('#buildDone');
+  const sessionId = status.session_id || '';
+  const files = Array.isArray(status.files) ? status.files : [];
+  done.innerHTML =
+    '<strong>The Photo model and the 3D plan are on scan <code>' + escapeHtml(sessionId) + '</code>.</strong>' +
+    (!status.tour_url && status.detail ? '<p>' + escapeHtml(status.detail) + '</p>' : '') +
+    '<p>To put them on another Scan Service, for example scan.vuuro.com, download the two files and upload them on that scan\'s page in that admin, under 3D scan from a PC.</p>' +
+    '<div class="actions">' +
+      (tourLinkPath(status.tour_url) ? '<a class="button-link primary" href="' + escapeHtml(tourLinkPath(status.tour_url)) + '#/model" target="_blank" rel="noopener">View 3D scan</a>' : '') +
+      (sessionId ? '<button type="button" id="buildOpenScan">Open the scan page</button>' : '') +
+      files.map((name) => '<button type="button" data-build-file="' + escapeHtml(name) + '">Download ' + escapeHtml(name) + '</button>').join('') +
+    '</div>';
+  done.classList.remove('hidden');
+  const openBtn = done.querySelector('#buildOpenScan');
+  if (openBtn) openBtn.addEventListener('click', () => openSession(sessionId));
+  done.querySelectorAll('[data-build-file]').forEach((btn) => {
+    btn.addEventListener('click', () => downloadBuildFile(buildId, btn.getAttribute('data-build-file')));
+  });
+}
+
+function pollBuild(id) {
+  clearTimeout(buildState.pollTimer);
+  rememberBuild(id);
+  adminJson('GET', '/admin/api/builds/' + id).then((status) => {
+    renderBuildSteps(Array.isArray(status.steps) ? status.steps : [], status.detail);
+    $('#buildBar').parentElement.classList.toggle('is-running', status.state === 'running');
+    const elapsed = status.state === 'running' ? buildElapsedText(status) : '';
+    $('#buildDetail').textContent = [status.detail ? String(status.detail).trim() : '', elapsed].filter(Boolean).join(' · ');
+    if (!buildState.listShownRunning && status.state === 'running') {
+      buildState.listShownRunning = true;
+      loadBuildList();
+    }
+    if (status.state === 'failed') {
+      rememberBuild('');
+      showBuildError(status.error || 'The build failed.');
+      loadBuildList();
+      return;
+    }
+    if (status.state === 'done') {
+      rememberBuild('');
+      buildState.busy = false;
+      $('#buildBar').style.width = '100%';
+      $('#buildDetail').textContent = '';
+      $('#buildDropTitle').textContent = 'Drop another capture zip here';
+      $('#buildDropSub').textContent = 'or click to choose a file';
+      renderBuildDone(id, status);
+      loadBuildList();
+      return;
+    }
+    buildState.pollTimer = setTimeout(() => pollBuild(id), 2000);
+  }, (problem) => {
+    if (problem.status === 404) {
+      rememberBuild('');
+      showBuildError('This build is no longer on this computer.');
+      return;
+    }
+    buildState.pollTimer = setTimeout(() => pollBuild(id), 4000);
+  });
+}
+
+function sendBuildChunk(id, file, offset, attempt) {
+  const end = Math.min(offset + buildState.chunkBytes, file.size);
+  return adminJson('POST', '/admin/api/builds/' + id + '/chunks', file.slice(offset, end), {
+    'X-Upload-Offset': String(offset),
+    'X-Upload-Total': String(file.size),
+  }).then(() => end, (problem) => {
+    if (attempt < 2 && problem.status !== 422 && problem.status !== 413 && problem.status !== 401) {
+      const resume = problem.status === 409 && problem.data && typeof problem.data.received_bytes === 'number' ? problem.data.received_bytes : offset;
+      return sendBuildChunk(id, file, resume, attempt + 1);
+    }
+    throw problem;
+  });
+}
+
+async function uploadBuildZip(id, file) {
+  let offset = 0;
+  while (offset < file.size) {
+    offset = await sendBuildChunk(id, file, offset, 0);
+    $('#buildBar').style.width = Math.round(offset * 100 / file.size) + '%';
+    $('#buildDetail').textContent = 'Sending the zip… ' + Math.round(offset * 100 / file.size) + '%';
+  }
+}
+
+async function readZipEntryText(file, matcher) {
+  const tailSize = Math.min(file.size, 65536 + 22 + 20 + 56);
+  const tail = new DataView(await file.slice(file.size - tailSize).arrayBuffer());
+  let eocd = -1;
+  for (let i = tail.byteLength - 22; i >= 0; i--) {
+    if (tail.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return null;
+  let count = tail.getUint16(eocd + 10, true);
+  let cdSize = tail.getUint32(eocd + 12, true);
+  let cdOffset = tail.getUint32(eocd + 16, true);
+  if (cdOffset === 0xFFFFFFFF || cdSize === 0xFFFFFFFF || count === 0xFFFF) {
+    const locator = eocd - 20;
+    if (locator < 0 || tail.getUint32(locator, true) !== 0x07064b50) return null;
+    const recordOffset = Number(tail.getBigUint64(locator + 8, true));
+    const record = new DataView(await file.slice(recordOffset, recordOffset + 56).arrayBuffer());
+    if (record.byteLength < 56 || record.getUint32(0, true) !== 0x06064b50) return null;
+    cdSize = Number(record.getBigUint64(40, true));
+    cdOffset = Number(record.getBigUint64(48, true));
+  }
+  if (cdSize <= 0 || cdSize > 64 * 1024 * 1024 || cdOffset + cdSize > file.size) return null;
+  const cd = new DataView(await file.slice(cdOffset, cdOffset + cdSize).arrayBuffer());
+  const decoder = new TextDecoder();
+  let p = 0;
+  while (p + 46 <= cd.byteLength && cd.getUint32(p, true) === 0x02014b50) {
+    const method = cd.getUint16(p + 10, true);
+    let compressedSize = cd.getUint32(p + 20, true);
+    let size = cd.getUint32(p + 24, true);
+    const nameLength = cd.getUint16(p + 28, true);
+    const extraLength = cd.getUint16(p + 30, true);
+    const commentLength = cd.getUint16(p + 32, true);
+    let localOffset = cd.getUint32(p + 42, true);
+    const name = decoder.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nameLength));
+    if (matcher(name)) {
+      let e = p + 46 + nameLength;
+      const extraEnd = e + extraLength;
+      while (e + 4 <= extraEnd) {
+        const id = cd.getUint16(e, true);
+        const length = cd.getUint16(e + 2, true);
+        if (id === 0x0001) {
+          let q = e + 4;
+          if (size === 0xFFFFFFFF) { size = Number(cd.getBigUint64(q, true)); q += 8; }
+          if (compressedSize === 0xFFFFFFFF) { compressedSize = Number(cd.getBigUint64(q, true)); q += 8; }
+          if (localOffset === 0xFFFFFFFF) { localOffset = Number(cd.getBigUint64(q, true)); }
+        }
+        e += 4 + length;
+      }
+      if (compressedSize > 4 * 1024 * 1024) return null;
+      const local = new DataView(await file.slice(localOffset, localOffset + 30).arrayBuffer());
+      if (local.byteLength < 30 || local.getUint32(0, true) !== 0x04034b50) return null;
+      const start = localOffset + 30 + local.getUint16(26, true) + local.getUint16(28, true);
+      const raw = file.slice(start, start + compressedSize);
+      if (method === 0) return raw.text();
+      if (method === 8 && typeof DecompressionStream === 'function') {
+        return new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+      }
+      return null;
+    }
+    p += 46 + nameLength + extraLength + commentLength;
+  }
+  return null;
+}
+
+async function readCaptureSessionId(file) {
+  const text = await readZipEntryText(file, (name) => name === 'capture.json' || /^[^/]+\/capture\.json$/.test(name));
+  if (!text) return null;
+  const capture = JSON.parse(text);
+  const id = capture && typeof capture.session_id === 'string' ? capture.session_id.trim().toLowerCase() : '';
+  return /^[0-9a-f-]{8,64}$/.test(id) ? id : null;
+}
+
+function buildRequestBody(file) {
+  if (buildTargetValue() === 'existing') {
+    const sessionId = $('#buildSessionId').value.trim();
+    if (!sessionId) throw new Error('Fill in the scan ID, or choose Make a new scan.');
+    return { session_id: sessionId };
+  }
+  const body = { new: true, purpose: $('#buildPurpose').value };
+  [['property_id', '#buildPropertyId'], ['unit_id', '#buildUnitId'], ['organisation_id', '#buildOrganisationId'], ['floor', '#buildFloor']].forEach(([key, selector]) => {
+    const value = $(selector).value.trim();
+    if (value) body[key] = value;
+  });
+  return body;
+}
+
+function setBuildNote(html, kind) {
+  const note = $('#buildTargetNote');
+  if (!html) {
+    note.classList.add('hidden');
+    note.innerHTML = '';
+    return;
+  }
+  note.className = 'result-box ' + (kind || 'warn');
+  note.innerHTML = html;
+}
+
+function waitForStartClick(file, uploadDone) {
+  const button = $('#buildStartBtn');
+  button.hidden = false;
+  button.disabled = false;
+  const refreshLabel = () => {
+    button.textContent = uploadDone.value ? 'Start build' : 'Start build when the zip is sent';
+    if (uploadDone.value && !button.disabled) {
+      $('#buildBar').style.width = '0%';
+      $('#buildDetail').textContent = 'The zip is sent. Nothing is built yet: the build starts when you press Start build.';
+    }
+  };
+  refreshLabel();
+  const timer = setInterval(refreshLabel, 500);
+  return new Promise((resolve) => {
+    const onClick = () => {
+      let body;
+      try {
+        body = buildRequestBody(file);
+      } catch (err) {
+        setBuildNote(escapeHtml(err.message), 'error');
+        return;
+      }
+      clearInterval(timer);
+      button.removeEventListener('click', onClick);
+      button.disabled = true;
+      button.textContent = uploadDone.value ? 'Starting…' : 'Waiting for the zip…';
+      resolve(body);
+    };
+    button.addEventListener('click', onClick);
+  });
+}
+
+function switchToNewScan() {
+  const radio = document.querySelector('input[name="buildTarget"][value="new"]');
+  if (radio) radio.checked = true;
+  updateBuildTarget();
+  const first = $('#buildPropertyId');
+  if (first) first.focus();
+}
+
+async function decideBuildTarget(file, uploadDone) {
+  if (buildTargetValue() === 'existing' && $('#buildSessionId').value.trim()) {
+    return { session_id: $('#buildSessionId').value.trim() };
+  }
+  if (buildTargetValue() === 'new') {
+    setBuildNote('The zip is being sent. Fill in the scan details if you like, then press Start build. Empty fields get a default.', 'warn');
+    return waitForStartClick(file, uploadDone);
+  }
+  let zipScanId = null;
+  try {
+    zipScanId = await readCaptureSessionId(file);
+  } catch (err) {
+    zipScanId = null;
+  }
+  if (zipScanId) {
+    let scan = null;
+    try {
+      await adminJson('GET', '/admin/storage/' + encodeURIComponent(zipScanId));
+      scan = await adminJson('GET', '/scan-sessions/' + encodeURIComponent(zipScanId));
+    } catch (err) {
+      scan = null;
+    }
+    if (scan) {
+      const label = scan.property_id ? escapeHtml(scan.property_id) + ' — ' + escapeHtml(scan.unit_id || '') : 'scan';
+      setBuildNote('This capture belongs to <strong>' + label + '</strong> (<code>' + escapeHtml(zipScanId.slice(0, 8)) + '</code>). The build goes there.', 'ok');
+      $('#buildSessionId').value = zipScanId;
+      return { session_id: zipScanId };
+    }
+    switchToNewScan();
+    setBuildNote('This capture was made for scan <code>' + escapeHtml(zipScanId) + '</code>, which is not on this server, so a new scan is made here. The zip keeps sending in the background. Fill in the details if you like, then press Start build. Empty fields get a default.', 'warn');
+    return waitForStartClick(file, uploadDone);
+  }
+  switchToNewScan();
+  setBuildNote('This zip does not say which scan it belongs to, so a new scan is made here. The zip keeps sending in the background. Fill in the details if you like, then press Start build. Empty fields get a default.', 'warn');
+  return waitForStartClick(file, uploadDone);
+}
+
+function warnWhileSending(event) {
+  event.preventDefault();
+  event.returnValue = '';
+}
+
+async function startBuild(file) {
+  if (buildState.busy) return;
+  $('#buildError').classList.add('hidden');
+  $('#buildDone').classList.add('hidden');
+  $('#buildSame').classList.add('hidden');
+  setBuildNote('');
+  $('#buildStartBtn').hidden = true;
+  if (!/\.zip$/i.test(file.name)) {
+    showBuildError('Choose the .zip that the app exports.');
+    return;
+  }
+  if (file.size > buildState.maxBytes) {
+    showBuildError('That zip is larger than 2 GB.');
+    return;
+  }
+  buildState.busy = true;
+  $('#buildDropTitle').textContent = file.name;
+  $('#buildDropSub').textContent = (file.size / 1048576).toFixed(1) + ' MB';
+  $('#buildProgress').hidden = false;
+  $('#buildSteps').textContent = '';
+  $('#buildBar').style.width = '0%';
+  $('#buildDetail').textContent = 'Sending the zip… 0%';
+  const uploadDone = { value: false };
+  let buildId = null;
+  try {
+    const created = await adminJson('POST', '/admin/api/builds', JSON.stringify({ max_frames: $('#buildQuick').checked ? 80 : 0, zip_name: file.name }), { 'Content-Type': 'application/json' });
+    buildId = created.id;
+    window.addEventListener('beforeunload', warnWhileSending);
+    const upload = uploadBuildZip(created.id, file).finally(() => {
+      window.removeEventListener('beforeunload', warnWhileSending);
+    }).then(() => {
+      uploadDone.value = true;
+      $('#buildDetail').textContent = 'The zip is sent.';
+    });
+    const [, target] = await Promise.all([upload, decideBuildTarget(file, uploadDone)]);
+    $('#buildStartBtn').hidden = true;
+    $('#buildBar').style.width = '0%';
+    buildState.barPercent = 0;
+    buildState.listShownRunning = false;
+    setBuildNote('');
+    $('#buildDetail').textContent = 'Starting the build…';
+    const started = await adminJson('POST', '/admin/api/builds/' + created.id + '/start', JSON.stringify(target), { 'Content-Type': 'application/json' });
+    if (started.started === false && started.same_build) {
+      $('#buildDetail').textContent = '';
+      showSameBuild(created.id, started.same_build);
+      return;
+    }
+    buildId = null;
+    pollBuild(created.id);
+  } catch (err) {
+    $('#buildStartBtn').hidden = true;
+    if (buildId) {
+      try {
+        await adminJson('DELETE', '/admin/api/builds/' + buildId);
+      } catch (cleanupErr) {
+        console.warn('Could not remove the unfinished build', cleanupErr);
+      }
+    }
+    showBuildError((err.message || 'The upload failed.') + ' Nothing was kept, so drop the zip again to retry.');
+  }
+}
+
+async function loadBuildConfig() {
+  const section = $('#buildSection');
+  try {
+    const config = await adminJson('GET', '/admin/api/builds/config');
+    buildState.enabled = config.enabled === true;
+    if (typeof config.max_bytes === 'number') buildState.maxBytes = config.max_bytes;
+    if (typeof config.chunk_bytes === 'number') buildState.chunkBytes = config.chunk_bytes;
+  } catch (err) {
+    buildState.enabled = false;
+  }
+  section.hidden = !buildState.enabled;
+  if (!buildState.enabled) return;
+  loadBuildList();
+  if (buildState.busy) return;
+  let saved = '';
+  try { saved = localStorage.getItem(BUILD_STORAGE_KEY) || ''; } catch (e) { saved = ''; }
+  if (/^[0-9a-f]{32}$/.test(saved)) {
+    buildState.busy = true;
+    $('#buildProgress').hidden = false;
+    $('#buildDropTitle').textContent = 'A build is running';
+    $('#buildDropSub').textContent = 'This page follows it';
+    pollBuild(saved);
+  }
+}
+
+function setupBuildSection() {
+  const zone = $('#buildDropZone');
+  const input = $('#buildFileInput');
+  document.querySelectorAll('input[name="buildTarget"]').forEach((radio) => radio.addEventListener('change', updateBuildTarget));
+  $('#buildForm').addEventListener('submit', (e) => e.preventDefault());
+  zone.addEventListener('click', () => { if (!buildState.busy) input.click(); });
+  zone.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && !buildState.busy) {
+      e.preventDefault();
+      input.click();
+    }
+  });
+  input.addEventListener('change', () => {
+    if (input.files && input.files[0]) startBuild(input.files[0]);
+    input.value = '';
+  });
+  zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('dragover'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+  zone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    zone.classList.remove('dragover');
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files[0] && !buildState.busy) startBuild(files[0]);
+  });
+  updateBuildTarget();
+}
+
+function megabytes(bytes) {
+  return (Number(bytes) / 1048576).toFixed(1) + ' MB';
+}
+
+function pcModelStatusHtml(model) {
+  if (!model) return '<p class="muted">This scan has no 3D scan yet.</p>';
+  const parts = ['3D scan: ' + megabytes(model.bytes)];
+  if (model.uploaded_at) parts.push('uploaded ' + formatTimestamp(model.uploaded_at));
+  parts.push(model.plan_url ? '3D plan: ' + megabytes(model.plan_bytes) : 'no 3D plan');
+  return '<p class="muted">' + escapeHtml(parts.join(' · ')) + '</p>';
+}
+
+async function sha256Hex(file) {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error('This browser cannot check the file here. Open the admin over https or on this computer.');
+  }
+  const digest = await window.crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function uploadPcModel(sessionId, modelFile, planFile, report) {
+  const base = '/scan-sessions/' + encodeURIComponent(sessionId);
+  report('Checking the Photo model…');
+  const sha256 = await sha256Hex(modelFile);
+  let offset = 0;
+  while (offset < modelFile.size) {
+    const end = Math.min(offset + MODEL_CHUNK_BYTES, modelFile.size);
+    await adminJson('POST', base + '/lidar-model/chunks', modelFile.slice(offset, end), {
+      'Content-Type': 'application/octet-stream',
+      'X-Upload-Offset': String(offset),
+      'X-Upload-Total': String(modelFile.size),
+    });
+    offset = end;
+    report('Sending the Photo model… ' + Math.round(offset * 100 / modelFile.size) + '%');
+  }
+  await adminJson('POST', base + '/lidar-model/complete', JSON.stringify({ total_bytes: modelFile.size, sha256 }), { 'Content-Type': 'application/json' });
+  if (planFile) {
+    report('Sending the 3D plan…');
+    await adminJson('POST', base + '/lidar-plan', planFile, { 'Content-Type': 'model/gltf-binary' });
+  }
+}
+
+async function setupPcModel(sessionId) {
+  const container = $('#pcModel');
+  if (!container) return;
+  let model = null;
+  try {
+    const tour = await adminJson('GET', '/scan-sessions/' + encodeURIComponent(sessionId) + '/tour.json');
+    model = tour.lidar_model || null;
+  } catch (err) {
+    model = null;
+  }
+  if (state.currentSessionId !== sessionId) return;
+  container.innerHTML =
+    '<div id="pcModelStatus">' + pcModelStatusHtml(model) + '</div>' +
+    '<p>Upload the Photo model and the 3D plan that a PC built from this scan\'s capture zip. People who open this scan\'s tour link see them right away.</p>' +
+    '<div class="field"><label for="pcModelFile">Photo model (photo-model.glb)</label><input type="file" id="pcModelFile" accept=".glb,model/gltf-binary"></div>' +
+    '<div class="field"><label for="pcPlanFile">3D plan (3d-plan.glb, optional)</label><input type="file" id="pcPlanFile" accept=".glb,model/gltf-binary"></div>' +
+    (model ? '<label class="check"><input type="checkbox" id="pcReplace"> Replace the 3D scan this scan has now, including one sent from the phone</label>' : '') +
+    '<div class="actions"><button type="button" class="primary" id="pcUploadBtn">Upload to this scan</button></div>' +
+    '<div id="pcModelResult" class="result-box hidden"></div>';
+  const button = container.querySelector('#pcUploadBtn');
+  const result = container.querySelector('#pcModelResult');
+  const report = (text, kind) => {
+    result.className = 'result-box ' + (kind || 'warn');
+    result.textContent = text;
+  };
+  button.addEventListener('click', async () => {
+    const modelFile = container.querySelector('#pcModelFile').files[0];
+    const planFile = container.querySelector('#pcPlanFile').files[0] || null;
+    const replace = container.querySelector('#pcReplace');
+    if (!modelFile) {
+      report('Choose the Photo model first.', 'error');
+      return;
+    }
+    if (!/\.glb$/i.test(modelFile.name) || (planFile && !/\.glb$/i.test(planFile.name))) {
+      report('Both files must be .glb files.', 'error');
+      return;
+    }
+    if (replace && !replace.checked) {
+      report('Tick the box to confirm that the current 3D scan is replaced.', 'error');
+      return;
+    }
+    button.disabled = true;
+    try {
+      await uploadPcModel(sessionId, modelFile, planFile, (text) => report(text));
+      report('The Photo model' + (planFile ? ' and the 3D plan are' : ' is') + ' on this scan now.', 'ok');
+      try {
+        const tour = await adminJson('GET', '/scan-sessions/' + encodeURIComponent(sessionId) + '/tour.json');
+        const status = container.querySelector('#pcModelStatus');
+        if (status) status.innerHTML = pcModelStatusHtml(tour.lidar_model || null);
+      } catch (err) {
+        report('The upload worked, but the new details could not be loaded: ' + err.message, 'warn');
+      }
+    } catch (err) {
+      report('Upload failed: ' + err.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function tourLinkPath(url) {
+  if (!url) return null;
+  try {
+    const u = new URL(url, location.href);
+    if (!/^\/tour\/[0-9a-fA-F-]{8,}$/.test(u.pathname)) return null;
+    return u.pathname + u.search;
+  } catch (e) {
+    return null;
+  }
+}
+
+function buildLabel(build) {
+  return build.zip_name || ('Build ' + build.id.slice(0, 8));
+}
+
+function buildFilesText(build) {
+  const files = build.files || {};
+  const parts = [];
+  if (files['photo-model.glb']) parts.push('Photo model ' + megabytes(files['photo-model.glb']));
+  if (files['3d-plan.glb']) parts.push('3D plan ' + megabytes(files['3d-plan.glb']));
+  return parts.join(' · ');
+}
+
+function buildStateText(build) {
+  if (build.state === 'done') return build.quick ? 'Done (quick preview)' : 'Done';
+  if (build.state === 'running') return 'Building…';
+  if (build.state === 'waiting') return 'Zip sent, not built yet';
+  if (build.state === 'uploading') return 'Zip not fully sent';
+  if (build.state === 'failed') return 'Failed';
+  return build.state || 'Unknown';
+}
+
+function buildScansHtml(build) {
+  const ids = Array.from(new Set([build.session_id].concat(build.attached_to || []).filter(Boolean)));
+  if (ids.length === 0) return '<span class="muted">Not on a scan</span>';
+  return ids.map((id) => '<button type="button" class="link-btn" data-open-scan="' + escapeHtml(id) + '">' + escapeHtml(id.slice(0, 8)) + '</button>').join(' ');
+}
+
+function renderBuildList(builds) {
+  const container = $('#buildList');
+  if (!builds.length) {
+    container.innerHTML = emptyHtml('No builds on this computer yet.');
+    return;
+  }
+  container.innerHTML = builds.map((build) => {
+    const done = build.state === 'done' && build.files && build.files['photo-model.glb'];
+    return '<div class="build-row" data-build-id="' + escapeHtml(build.id) + '">' +
+      '<div class="build-main">' +
+        '<strong>' + escapeHtml(buildLabel(build)) + '</strong>' +
+        '<span class="muted">' + escapeHtml(formatTimestamp(build.created_at)) + ' · ' + escapeHtml(buildStateText(build)) + (build.zip_bytes ? ' · zip ' + megabytes(build.zip_bytes) : '') + '</span>' +
+        (done ? '<span class="muted">' + escapeHtml(buildFilesText(build)) + '</span>' : '') +
+        (build.state === 'failed' && build.error ? '<span class="error">' + escapeHtml(String(build.error).slice(0, 240)) + '</span>' : '') +
+        '<span>On scan: ' + buildScansHtml(build) + '</span>' +
+      '</div>' +
+      '<div class="build-actions">' +
+        (done && tourLinkPath(build.tour_url) ? '<a class="button-link" href="' + escapeHtml(tourLinkPath(build.tour_url)) + '#/model" target="_blank" rel="noopener">View 3D scan</a>' : '') +
+        (done ? '<span class="attach-form"><input type="text" placeholder="Scan ID" data-attach-input spellcheck="false"><button type="button" data-attach>Add to scan</button></span>' : '') +
+        (done ? '<button type="button" data-row-file="photo-model.glb">Download Photo model</button>' : '') +
+        (done && build.files['3d-plan.glb'] ? '<button type="button" data-row-file="3d-plan.glb">Download 3D plan</button>' : '') +
+        (build.state !== 'running' ? '<button type="button" class="danger-btn" data-delete-build>Delete</button>' : '') +
+      '</div>' +
+      '<p class="build-row-result hidden"></p>' +
+    '</div>';
+  }).join('');
+
+  container.querySelectorAll('.build-row').forEach((row) => {
+    const id = row.getAttribute('data-build-id');
+    const result = row.querySelector('.build-row-result');
+    const say = (text, isError) => {
+      result.textContent = text;
+      result.className = 'build-row-result ' + (isError ? 'error' : 'muted');
+    };
+    row.querySelectorAll('[data-open-scan]').forEach((btn) => btn.addEventListener('click', () => openSession(btn.getAttribute('data-open-scan'))));
+    row.querySelectorAll('[data-row-file]').forEach((btn) => btn.addEventListener('click', () => downloadBuildFile(id, btn.getAttribute('data-row-file'))));
+    const attachBtn = row.querySelector('[data-attach]');
+    if (attachBtn) {
+      attachBtn.addEventListener('click', async () => {
+        const sessionId = row.querySelector('[data-attach-input]').value.trim();
+        if (!sessionId) {
+          say('Fill in the scan ID first.', true);
+          return;
+        }
+        if (attachBtn.dataset.confirm !== '1') {
+          attachBtn.dataset.confirm = '1';
+          attachBtn.textContent = 'Replace its 3D scan?';
+          say('This replaces the 3D scan that scan has now, including one sent from the phone. Click again to go ahead.', false);
+          return;
+        }
+        attachBtn.disabled = true;
+        say('Adding the 3D scan…', false);
+        try {
+          await adminJson('POST', '/admin/api/builds/' + id + '/attach', JSON.stringify({ session_id: sessionId }), { 'Content-Type': 'application/json' });
+          await loadBuildList();
+          showToast('The 3D scan is on scan ' + sessionId.slice(0, 8) + ' now.');
+        } catch (err) {
+          attachBtn.disabled = false;
+          attachBtn.dataset.confirm = '';
+          attachBtn.textContent = 'Add to scan';
+          say('Could not add it: ' + err.message, true);
+        }
+      });
+    }
+    const deleteBtn = row.querySelector('[data-delete-build]');
+    if (deleteBtn) {
+      deleteBtn.addEventListener('click', async () => {
+        if (deleteBtn.dataset.confirm !== '1') {
+          deleteBtn.dataset.confirm = '1';
+          deleteBtn.textContent = 'Delete for good?';
+          say('This removes the zip and the built files from this computer. Scans that use the 3D scan keep it.', false);
+          return;
+        }
+        deleteBtn.disabled = true;
+        try {
+          await adminJson('DELETE', '/admin/api/builds/' + id);
+          await loadBuildList();
+        } catch (err) {
+          deleteBtn.disabled = false;
+          say('Could not delete: ' + err.message, true);
+        }
+      });
+    }
+  });
+}
+
+async function loadBuildList() {
+  const container = $('#buildList');
+  if (!container) return;
+  try {
+    const data = await adminJson('GET', '/admin/api/builds');
+    renderBuildList(Array.isArray(data.builds) ? data.builds : []);
+  } catch (err) {
+    renderError(container, 'Could not load the builds: ' + err.message, loadBuildList);
+  }
+}
+
+function showSameBuild(newId, same) {
+  const box = $('#buildSame');
+  box.innerHTML =
+    '<strong>This zip was built before</strong> (' + escapeHtml(formatTimestamp(same.created_at)) + (same.quick ? ', quick preview' : '') + '). ' +
+    'Use that build to save 10 to 20 minutes, or build it again.' +
+    '<div class="actions">' +
+      '<button type="button" class="primary" id="sameUse">Use the earlier build</button>' +
+      '<button type="button" id="sameRebuild">Build again</button>' +
+    '</div>';
+  box.classList.remove('hidden');
+  box.querySelector('#sameUse').addEventListener('click', async () => {
+    box.classList.add('hidden');
+    try {
+      await adminJson('DELETE', '/admin/api/builds/' + newId);
+    } catch (err) {
+      showToast('The extra upload could not be removed: ' + err.message);
+    }
+    buildState.busy = false;
+    $('#buildProgress').hidden = true;
+    $('#buildDropTitle').textContent = 'Drop the capture zip here';
+    $('#buildDropSub').textContent = 'or click to choose a file';
+    await loadBuildList();
+    const row = document.querySelector('.build-row[data-build-id="' + same.id + '"]');
+    if (row) {
+      row.classList.add('highlight');
+      row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const input = row.querySelector('[data-attach-input]');
+      const target = $('#buildSessionId').value.trim();
+      if (input && target && buildTargetValue() === 'existing') input.value = target;
+    }
+  });
+  box.querySelector('#sameRebuild').addEventListener('click', async () => {
+    box.classList.add('hidden');
+    try {
+      await adminJson('POST', '/admin/api/builds/' + newId + '/start', JSON.stringify({ force: true }), { 'Content-Type': 'application/json' });
+      pollBuild(newId);
+    } catch (err) {
+      showBuildError(err.message || 'The build did not start.');
+    }
+  });
+}
+
+function sizeText(bytes) {
+  const value = Number(bytes) || 0;
+  if (value >= 1024 * 1024 * 1024) return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  if (value >= 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + ' MB';
+  if (value >= 1024) return Math.round(value / 1024) + ' KB';
+  return value + ' B';
+}
+
+function storageKindsText(kinds) {
+  const k = kinds || {};
+  return '3D models ' + sizeText(k.models) + ' · photos ' + sizeText(k.photos) + ' · tour photos ' + sizeText(k.tour_photos);
+}
+
+function showStorage(options) {
+  const opts = options || {};
+  showView('storage');
+  setTopnav('storage');
+  if (!opts.fromHistory) setUrl('view=storage', opts.push !== false);
+  loadStorage();
+}
+
+async function loadStorage() {
+  const container = $('#storageContent');
+  container.innerHTML = loadingHtml('Adding up the storage…');
+  try {
+    const data = await adminJson('GET', '/admin/storage');
+    renderStorage(data);
+  } catch (err) {
+    renderError(container, 'Could not load the storage: ' + err.message, loadStorage);
+  }
+}
+
+function renderStorage(data) {
+  const container = $('#storageContent');
+  const scans = Array.isArray(data.scans) ? data.scans : [];
+  const disk = data.disk_free_bytes !== null && data.disk_free_bytes !== undefined
+    ? sizeText(data.disk_free_bytes) + ' free' + (data.disk_total_bytes ? ' of ' + sizeText(data.disk_total_bytes) : '')
+    : 'unknown';
+  container.innerHTML =
+    '<div class="storage-totals">' +
+      '<div class="storage-tile"><span class="muted">Scans</span><strong>' + escapeHtml(String(data.scan_count || 0)) + '</strong></div>' +
+      '<div class="storage-tile"><span class="muted">Used by scans</span><strong>' + escapeHtml(sizeText(data.total_bytes)) + '</strong></div>' +
+      '<div class="storage-tile"><span class="muted">Disk</span><strong>' + escapeHtml(disk) + '</strong></div>' +
+    '</div>' +
+    '<p class="muted">' + escapeHtml(storageKindsText(data.kinds)) + ' · database ' + escapeHtml(sizeText(data.database_bytes)) + '</p>' +
+    (data.orphan_folders ? '<p class="muted">' + escapeHtml(String(data.orphan_folders)) + ' folders (' + escapeHtml(sizeText(data.orphan_bytes)) + ') belong to no scan on this server.</p>' : '') +
+    (data.local_build_bytes ? '<p class="muted">Builds from capture zips on this computer: ' + escapeHtml(sizeText(data.local_build_bytes)) + '. Delete them under Imports.</p>' : '') +
+    '<p>Scans that are deleted here are gone for good, with their floor plan, photos, tour photos and 3D model. To delete scans after a number of days without doing it by hand, turn on automatic deletion under Settings.</p>' +
+    '<h2>Largest scans' + (data.scans_shown < data.scan_count ? ' (the ' + escapeHtml(String(data.scans_shown)) + ' largest)' : '') + '</h2>' +
+    (scans.length === 0 ? emptyHtml('No scans on this server.') :
+      '<div id="storageList">' + scans.map((scan) =>
+        '<div class="build-row storage-row" data-scan-id="' + escapeHtml(scan.id) + '">' +
+          '<div class="build-main">' +
+            '<strong>' + escapeHtml(scan.property_id) + ' — ' + escapeHtml(scan.unit_id) + '</strong>' +
+            '<span class="muted">' + escapeHtml(scan.organisation_id) + ' · ' + escapeHtml(scan.purpose) + ' · ' + escapeHtml(formatTimestamp(scan.created_at)) + ' · <code>' + escapeHtml(scan.id.slice(0, 8)) + '</code></span>' +
+            '<span><strong>' + escapeHtml(sizeText(scan.bytes)) + '</strong> <span class="muted">' + escapeHtml(storageKindsText(scan.kinds)) + '</span></span>' +
+          '</div>' +
+          '<div class="build-actions">' +
+            '<button type="button" data-storage-open>Open</button>' +
+            '<button type="button" class="danger-btn" data-storage-delete>Delete scan</button>' +
+          '</div>' +
+          '<p class="build-row-result hidden"></p>' +
+        '</div>').join('') + '</div>');
+
+  container.querySelectorAll('.storage-row').forEach((row) => {
+    const id = row.getAttribute('data-scan-id');
+    const result = row.querySelector('.build-row-result');
+    row.querySelector('[data-storage-open]').addEventListener('click', () => openSession(id, { returnTo: 'storage' }));
+    const deleteBtn = row.querySelector('[data-storage-delete]');
+    deleteBtn.addEventListener('click', () => {
+      confirmDeleteScan(id, deleteBtn, (text, isError) => {
+        result.textContent = text;
+        result.className = 'build-row-result ' + (isError ? 'error' : 'muted');
+      }, () => {
+        row.remove();
+        showToast('Scan ' + id.slice(0, 8) + ' deleted.');
+      });
+    });
+  });
+}
+
+async function confirmDeleteScan(sessionId, button, say, onDeleted) {
+  if (button.dataset.confirm !== '1') {
+    button.dataset.confirm = '1';
+    button.textContent = 'Delete for good';
+    say('This deletes the scan with its floor plan, photos, tour photos and 3D model. Its tour link stops working. This cannot be undone. Click Delete for good to go ahead.', false);
+    return;
+  }
+  button.disabled = true;
+  say('Deleting…', false);
+  try {
+    await adminJson('DELETE', '/scan-sessions/' + encodeURIComponent(sessionId));
+    onDeleted();
+  } catch (err) {
+    button.disabled = false;
+    button.dataset.confirm = '';
+    button.textContent = 'Delete scan';
+    say('Could not delete: ' + err.message, true);
+  }
+}
+
+async function setupScanStorage(sessionId) {
+  const container = $('#scanStorage');
+  if (!container) return;
+  let info = null;
+  try {
+    info = await adminJson('GET', '/admin/storage/' + encodeURIComponent(sessionId));
+  } catch (err) {
+    info = null;
+  }
+  if (state.currentSessionId !== sessionId) return;
+  container.innerHTML =
+    (info ? '<p><strong>' + escapeHtml(sizeText(info.bytes)) + '</strong> <span class="muted">' + escapeHtml(storageKindsText(info.kinds)) + '</span></p>' : '<p class="muted">The size of this scan could not be read.</p>') +
+    '<div class="actions"><button type="button" class="danger-btn" id="scanDeleteBtn">Delete scan</button></div>' +
+    '<p id="scanDeleteResult" class="build-row-result hidden"></p>';
+  const button = container.querySelector('#scanDeleteBtn');
+  const result = container.querySelector('#scanDeleteResult');
+  button.addEventListener('click', () => {
+    confirmDeleteScan(sessionId, button, (text, isError) => {
+      result.textContent = text;
+      result.className = 'build-row-result ' + (isError ? 'error' : 'muted');
+    }, () => {
+      state.currentSessionId = null;
+      showToast('Scan ' + sessionId.slice(0, 8) + ' deleted.');
+      if (state.returnTo === 'storage') showStorage();
+      else showSearch();
+    });
+  });
+}
+
 function init() {
   $('#loginBtn').addEventListener('click', login);
   $('#adminKeyInput').addEventListener('keydown', (e) => {
@@ -1506,14 +2406,17 @@ function init() {
       if (target === 'search') showSearch();
       else if (target === 'imports') showImports();
       else if (target === 'settings') showSettings();
+      else if (target === 'storage') showStorage();
     });
   });
   setupImportDropZone();
+  setupBuildSection();
   $('#backBtn').addEventListener('click', () => {
     state.currentSessionId = null;
     const target = state.returnTo || 'search';
     state.returnTo = null;
     if (target === 'imports') showImports();
+    else if (target === 'storage') showStorage();
     else showSearch();
   });
   window.addEventListener('popstate', () => {

@@ -190,6 +190,12 @@ final class ScanSessionRepository
         return $stmt->fetchColumn() === $first['id'];
     }
 
+    public function listSessionSummaries(): array
+    {
+        $stmt = $this->db->query('SELECT id, property_id, unit_id, organisation_id, purpose, created_at FROM scan_sessions');
+        return $stmt === false ? [] : $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
     public function deleteSession(string $id): void
     {
         $this->withWriteLock(function () use ($id) {

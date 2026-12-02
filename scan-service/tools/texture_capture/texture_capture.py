@@ -37,6 +37,7 @@ PACKING_SHARE = 0.8
 MAX_GAIN = 1.6
 TEXTURE_LONG_SIDE = 4096
 HIDDEN_CLASSES = (3, 9)
+CEILING_SHADE = 0.82
 SMALL_PIECE_FACES = 50
 SEAM_WEIGHT = 1.0
 SMOOTH_WEIGHT = 1.0
@@ -818,7 +819,10 @@ def write_glb(path, vertices, faces, groups, pages, quality=90):
             pbr["baseColorTexture"] = {"index": group["page"]}
         else:
             pbr["baseColorFactor"] = [1, 1, 1, 1] if group["colours"] is not None else [0.6, 0.6, 0.6, 1]
-        materials.append({"pbrMetallicRoughness": pbr, "name": f"page-{group['page']}", "extensions": {"KHR_materials_unlit": {}}})
+        material = {"pbrMetallicRoughness": pbr, "name": f"page-{group['page']}", "extensions": {"KHR_materials_unlit": {}}}
+        if group.get("class") is not None:
+            material["extras"] = {"class": int(group["class"])}
+        materials.append(material)
         meshes_primitives.append({"attributes": attributes, "indices": indices, "material": len(materials) - 1})
     while len(bin_data) % 4:
         bin_data.append(0)
@@ -851,7 +855,7 @@ def write_glb(path, vertices, faces, groups, pages, quality=90):
         out.write(bin_data)
 
 
-def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None, colour="views", free_space=False, mesh_folder=None, fill_planes=False, clean=False, structure_planes=False):
+def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None, colour="views", free_space=False, mesh_folder=None, fill_planes=False, clean=False, structure_planes=False, seam_cost=SEAM_COST):
     started = time.time()
     report = {}
     capture = load_capture(capture_path, mesh_folder)
@@ -930,6 +934,11 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
     faces, classes, corners, normals, active, slots, costs, behind = faces[attached], classes[attached], corners[attached], normals[attached], active[attached], slots[attached], costs[attached], behind[attached]
     src, dst = edge_neighbours(faces)
     if clean:
+        outward = mesh_cleanup.outward_wall_faces(vertices, faces, classes, boxes)
+        report["outward_wall_faces_left_out"] = int(outward.sum())
+        facing_in = ~outward
+        faces, classes, corners, normals, active, slots, costs, behind = faces[facing_in], classes[facing_in], corners[facing_in], normals[facing_in], active[facing_in], slots[facing_in], costs[facing_in], behind[facing_in]
+        src, dst = edge_neighbours(faces)
         shown_faces = ~mesh_cleanup.hidden_faces(vertices, faces, classes, src, dst, mesh_cleanup.floor_level(boxes))
         report["hidden_faces_left_out"] = int((~shown_faces).sum())
         ceiling_faces = faces[~shown_faces & (classes == mesh_cleanup.CEILING_CLASS)]
@@ -942,9 +951,40 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         report["small_piece_faces_left_out"] += int((~attached).sum())
         faces, classes, corners, normals, active, slots, costs, behind = faces[attached], classes[attached], corners[attached], normals[attached], active[attached], slots[attached], costs[attached], behind[attached]
         src, dst = edge_neighbours(faces)
+        high = ceiling_line.above_ceiling_faces(vertices, faces, ceiling_faces)
+        held_faces = [faces[high]]
+        report["ceiling_high_faces_left_out"] = int(high.sum())
+        faces, classes, corners, normals, active, slots, costs, behind = faces[~high], classes[~high], corners[~high], normals[~high], active[~high], slots[~high], costs[~high], behind[~high]
+        src, dst = edge_neighbours(faces)
+        pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst)
+        spurs = mesh_cleanup.spur_keep(len(faces), src, dst)
+        loose = pieces & spurs
+        report["fragment_faces_left_out"] = int((~pieces).sum())
+        report["spur_faces_left_out"] = int((pieces & ~spurs).sum())
+        faces, classes, corners, normals, active, slots, costs, behind = faces[loose], classes[loose], corners[loose], normals[loose], active[loose], slots[loose], costs[loose], behind[loose]
+        src, dst = edge_neighbours(faces)
+        pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst)
+        faces, classes, corners, normals, active, slots, costs, behind = faces[pieces], classes[pieces], corners[pieces], normals[pieces], active[pieces], slots[pieces], costs[pieces], behind[pieces]
+        src, dst = edge_neighbours(faces)
+        level = mesh_cleanup.floor_level(boxes)
+        low_level = level if level is not None else float(vertices[faces][:, :, 1].min())
+        protect = vertices[faces].mean(axis=1)[:, 1] < low_level + mesh_cleanup.FRINGE_MIN_HEIGHT
+        opened = mesh_cleanup.opening_by_distance(vertices[faces].mean(axis=1), src, dst, protect=protect)
+        ribbon = ~opened
+        held_faces.append(faces[ribbon])
+        report["cut_ribbon_faces_left_out"] = int(ribbon.sum())
+        faces, classes, corners, normals, active, slots, costs, behind = faces[~ribbon], classes[~ribbon], corners[~ribbon], normals[~ribbon], active[~ribbon], slots[~ribbon], costs[~ribbon], behind[~ribbon]
+        src, dst = edge_neighbours(faces)
+        pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst)
+        faces, classes, corners, normals, active, slots, costs, behind = faces[pieces], classes[pieces], corners[pieces], normals[pieces], active[pieces], slots[pieces], costs[pieces], behind[pieces]
+        src, dst = edge_neighbours(faces)
         vertices, ceiling_report = ceiling_line.trim(vertices, faces, ceiling_faces)
         report.update(ceiling_report)
         vertices, report["edge_points_smoothed"] = mesh_cleanup.smooth_edges(vertices, faces, movable=at_cut)
+        level = mesh_cleanup.floor_level(boxes)
+        high_enough = vertices[:, 1] > (level + mesh_cleanup.CUT_MIN_HEIGHT if level is not None else -np.inf)
+        vertices, cut_report = mesh_cleanup.smooth_cut(vertices, faces, high_enough)
+        report.update(cut_report)
         corners = vertices[faces]
         cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
         normals = cross / np.maximum(np.linalg.norm(cross, axis=1), 1e-12)[:, None]
@@ -958,7 +998,7 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         on_plane = np.zeros(len(vertices), dtype=bool)
         on_plane[:len(snapped)] = snapped
         weights = mesh_cleanup.seam_weights(faces, on_plane, src, dst, mesh_cleanup.in_furniture(corners.mean(axis=1), boxes))
-    labels = solve_labels(slots, costs, src, dst, weights=weights)
+    labels = solve_labels(slots, costs, src, dst, seam=seam_cost, weights=weights)
     report["faces_in_photo"] = int((labels >= 0).sum())
     report["faces_filled"] = fill_from_neighbours(labels, corners, normals, frames, src, dst)
     report["faces_behind_mesh_plain"] = int((behind & (labels >= 0)).sum())
@@ -1008,9 +1048,27 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         else:
             colours = np.repeat(plain[members][:, None, :] ** 2.2, 3, axis=1)
         groups.append({"page": page, "faces": members, "uvs": uv_of[members] if page >= 0 else None, "colours": colours})
+    photo_triangles = int(len(faces))
+    if clean and (len(ceiling_faces) > 0 or sum(len(part) for part in held_faces) > 0):
+        known = labels >= 0
+        wall_side = np.concatenate(held_faces) if held_faces else np.zeros((0, 3), dtype=faces.dtype)
+        if len(wall_side) > 0:
+            side_corners = vertices[wall_side]
+            side_cross = np.cross(side_corners[:, 1] - side_corners[:, 0], side_corners[:, 2] - side_corners[:, 0])
+            side_normals = side_cross / np.maximum(np.linalg.norm(side_cross, axis=1), 1e-12)[:, None]
+            side_colours = mesh_cleanup.corner_colours(side_corners, side_normals, face_centroids[known], normals[known], np.clip(shown[known], 0, 1)) ** 2.2
+            start = len(faces)
+            faces = np.concatenate([faces, wall_side])
+            groups.append({"page": -1, "faces": np.arange(start, len(faces)), "uvs": None, "colours": side_colours, "class": mesh_cleanup.CEILING_CLASS})
+        if len(ceiling_faces) > 0:
+            start = len(faces)
+            faces = np.concatenate([faces, ceiling_faces])
+            groups.append({"page": -1, "faces": np.arange(start, len(faces)), "uvs": None, "colours": np.full((len(ceiling_faces), 3, 3), CEILING_SHADE ** 2.2), "class": mesh_cleanup.CEILING_CLASS})
+        report["ceiling_faces_kept_for_toggle"] = int(len(ceiling_faces))
+        report["cut_faces_kept_for_toggle"] = int(len(wall_side))
     write_glb(out_path, vertices, faces, groups, pages)
     report.update({
-        "triangles": int(len(faces)),
+        "triangles": photo_triangles,
         "photos_checked": len(frames),
         "photos_in_texture": int(len(used)),
         "photo_parts": parts,

@@ -62,7 +62,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 $adminStaticPath = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
-if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticPath !== false && !in_array(rtrim((string) $adminStaticPath, '/'), ['/admin/recent-identities', '/admin/settings', '/admin/settings/history'], true) && ($adminStaticPath === '/admin' || str_starts_with($adminStaticPath, '/admin/'))) {
+if ($adminStaticPath !== false && str_starts_with((string) $adminStaticPath, '/admin/api/builds')) {
+    require_once __DIR__ . '/../src/local_build_api.php';
+    if (localBuildApi($_SERVER['REQUEST_METHOD'], rtrim((string) $adminStaticPath, '/'))) {
+        return;
+    }
+}
+if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticPath !== false && ($adminStaticPath === '/' || str_starts_with((string) $adminStaticPath, '/home/'))) {
+    $relative = $adminStaticPath === '/' ? 'index.html' : ltrim(substr((string) $adminStaticPath, strlen('/home/')), '/');
+    if ($relative === '') {
+        $relative = 'index.html';
+    }
+    $homeDir = realpath(__DIR__ . '/home');
+    $homeFile = $homeDir !== false ? realpath($homeDir . DIRECTORY_SEPARATOR . $relative) : false;
+    if ($homeDir !== false && $homeFile !== false && str_starts_with($homeFile, $homeDir . DIRECTORY_SEPARATOR) && is_file($homeFile)) {
+        $ext = strtolower(pathinfo($homeFile, PATHINFO_EXTENSION));
+        $mimeMap = [
+            'html' => 'text/html; charset=utf-8',
+            'css' => 'text/css; charset=utf-8',
+            'js' => 'application/javascript; charset=utf-8',
+        ];
+        if (isset($mimeMap[$ext])) {
+            header('Content-Type: ' . $mimeMap[$ext]);
+            if ($ext === 'html') {
+                header("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';");
+            }
+            readfile($homeFile);
+            return;
+        }
+    }
+    http_response_code(404);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo 'Page not found.';
+    return;
+}
+if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticPath !== false && !in_array(rtrim((string) $adminStaticPath, '/'), ['/admin/recent-identities', '/admin/settings', '/admin/settings/history'], true) && !str_starts_with((string) $adminStaticPath, '/admin/storage') && ($adminStaticPath === '/admin' || str_starts_with($adminStaticPath, '/admin/'))) {
     $relative = $adminStaticPath === '/admin' ? 'index.html' : ltrim(substr($adminStaticPath, strlen('/admin/')), '/');
     if ($relative === '') {
         $relative = 'index.html';
@@ -228,6 +262,96 @@ function startLidarModelKtx2(string $sessionId): string
     $code = 0;
     exec($command, $output, $code);
     return $code === 0 ? 'started' : 'start_failed';
+}
+
+const STORAGE_KINDS = ['models' => 'lidar-model', 'photos' => 'photos', 'tour_photos' => 'skybox'];
+
+function storageFolderBytes(string $folder): int
+{
+    if (!is_dir($folder)) {
+        return 0;
+    }
+    $bytes = 0;
+    $items = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($folder, \FilesystemIterator::SKIP_DOTS));
+    foreach ($items as $item) {
+        if ($item->isFile()) {
+            $bytes += (int) $item->getSize();
+        }
+    }
+    return $bytes;
+}
+
+function sessionStorageBytes(string $sessionId): array
+{
+    $safeId = (string) preg_replace('/[^a-zA-Z0-9\-]/', '', $sessionId);
+    $kinds = [];
+    foreach (STORAGE_KINDS as $kind => $folder) {
+        $kinds[$kind] = $safeId === '' ? 0 : storageFolderBytes(__DIR__ . '/../data/' . $folder . '/' . $safeId);
+    }
+    return ['bytes' => array_sum($kinds), 'kinds' => $kinds];
+}
+
+function storageOverview(ScanSessionRepository $repo, int $limit): array
+{
+    $sessions = [];
+    foreach ($repo->listSessionSummaries() as $row) {
+        $sessions[(string) $row['id']] = $row;
+    }
+    $perScan = [];
+    $kindTotals = array_fill_keys(array_keys(STORAGE_KINDS), 0);
+    $orphanBytes = 0;
+    $orphanFolders = 0;
+    foreach (STORAGE_KINDS as $kind => $folder) {
+        $base = __DIR__ . '/../data/' . $folder;
+        foreach (is_dir($base) ? (scandir($base) ?: []) : [] as $entry) {
+            if ($entry === '.' || $entry === '..' || !is_dir($base . '/' . $entry)) {
+                continue;
+            }
+            $bytes = storageFolderBytes($base . '/' . $entry);
+            $kindTotals[$kind] += $bytes;
+            if (!isset($sessions[$entry])) {
+                $orphanBytes += $bytes;
+                $orphanFolders++;
+                continue;
+            }
+            $perScan[$entry] ??= array_fill_keys(array_keys(STORAGE_KINDS), 0);
+            $perScan[$entry][$kind] += $bytes;
+        }
+    }
+    $scans = [];
+    foreach ($sessions as $id => $row) {
+        $kinds = $perScan[$id] ?? array_fill_keys(array_keys(STORAGE_KINDS), 0);
+        $scans[] = [
+            'id' => $id,
+            'property_id' => (string) $row['property_id'],
+            'unit_id' => (string) $row['unit_id'],
+            'organisation_id' => (string) $row['organisation_id'],
+            'purpose' => (string) $row['purpose'],
+            'created_at' => (string) $row['created_at'],
+            'bytes' => array_sum($kinds),
+            'kinds' => $kinds,
+        ];
+    }
+    usort($scans, static fn (array $a, array $b): int => $b['bytes'] <=> $a['bytes'] ?: strcmp($b['created_at'], $a['created_at']));
+    $dataDir = __DIR__ . '/../data';
+    $databasePath = getenv('SCAN_SERVICE_DB_PATH') ?: $dataDir . '/scan_service.sqlite';
+    $databaseBytes = is_file($databasePath) ? (int) filesize($databasePath) : 0;
+    $free = @disk_free_space($dataDir);
+    $diskTotal = @disk_total_space($dataDir);
+    $localBuilds = $dataDir . '/local-builds';
+    return [
+        'scan_count' => count($scans),
+        'total_bytes' => array_sum($kindTotals) + $databaseBytes,
+        'kinds' => $kindTotals,
+        'database_bytes' => $databaseBytes,
+        'orphan_bytes' => $orphanBytes,
+        'orphan_folders' => $orphanFolders,
+        'local_build_bytes' => is_dir($localBuilds) ? storageFolderBytes($localBuilds) : 0,
+        'disk_free_bytes' => is_float($free) ? (int) $free : null,
+        'disk_total_bytes' => is_float($diskTotal) ? (int) $diskTotal : null,
+        'scans' => array_slice($scans, 0, $limit),
+        'scans_shown' => min($limit, count($scans)),
+    ];
 }
 
 function deleteSessionPhotoDir(string $sessionId): void
@@ -621,7 +745,7 @@ function purgeExpiredSessions(ScanSessionRepository $repo, \VuuroScan\ServiceSet
 }
 
 const ADMIN_READ_ACTIONS = ['read', 'view_access_log', 'view_client_events', 'export_png', 'export_pdf', 'export_svg', 'export_vuuroscan', 'read_photo_upload', 'compare', 'read_tour', 'view_tour_readiness'];
-const ADMIN_WRITE_ACTIONS = ['publish_to_platform'];
+const ADMIN_WRITE_ACTIONS = ['publish_to_platform', 'upload_lidar_model', 'delete_session'];
 const VIEW_TOKEN_ACTIONS = ['read_tour', 'read_photo_upload', 'export_png', 'export_dollhouse', 'export_lidar_model'];
 
 function compareRequested(): bool
@@ -2716,6 +2840,63 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-plan$#', $p
     return;
 }
 
+if ($method === 'POST' && preg_match('#^/admin/api/builds/([0-9a-f]{32})/attach$#', $path, $m)) {
+    require_once __DIR__ . '/../src/local_build_api.php';
+    if (!localBuildGuard()) {
+        return;
+    }
+    $buildFolder = localBuildFolder($m[1]);
+    if ($buildFolder === null) {
+        respondError(404, 'unknown_build', 'This build is not on this computer.');
+        return;
+    }
+    $body = json_body($rawRequestBody);
+    $targetId = is_string($body['session_id'] ?? null) ? trim($body['session_id']) : '';
+    if ($targetId === '') {
+        respondError(422, 'missing_session_id', 'Fill in the ID of the scan to add the 3D scan to.');
+        return;
+    }
+    $buildModel = $buildFolder . DIRECTORY_SEPARATOR . 'photo-model.glb';
+    if (!is_file($buildModel)) {
+        respondError(409, 'build_not_done', 'This build has no Photo model yet.');
+        return;
+    }
+    if ($repo->find($targetId) === null) {
+        respondError(404, 'session_not_found', 'There is no scan with that ID on this server.');
+        return;
+    }
+    $session = authorizeSession($repo, $targetId, 'upload_lidar_model');
+    if ($session === null) {
+        return;
+    }
+    $store = lidarModelStore();
+    $buildMeta = localBuildReadJson($buildFolder . DIRECTORY_SEPARATOR . 'meta.json') ?? [];
+    $result = $store->importModelFile($session['id'], $buildModel, ['capture' => is_string($buildMeta['zip_name'] ?? null) ? $buildMeta['zip_name'] : null]);
+    if (!$result['ok']) {
+        $repo->logAccess($session['id'], 'upload_lidar_model', 'rejected_' . $result['code']);
+        respondError($result['status'], $result['code'], $result['message']);
+        return;
+    }
+    $repo->logAccess($session['id'], 'upload_lidar_model', 'stored_from_build');
+    $repo->logAccess($session['id'], 'compress_lidar_model', startLidarModelKtx2($session['id']));
+    $buildPlan = $buildFolder . DIRECTORY_SEPARATOR . '3d-plan.glb';
+    if (is_file($buildPlan)) {
+        $planResult = $store->savePlan($session['id'], (string) file_get_contents($buildPlan));
+        if (!$planResult['ok']) {
+            $repo->logAccess($session['id'], 'upload_lidar_plan', 'rejected_' . $planResult['code']);
+            respondError($planResult['status'], $planResult['code'], 'The Photo model is on the scan, but the 3D plan was not stored: ' . $planResult['message']);
+            return;
+        }
+        $repo->logAccess($session['id'], 'upload_lidar_plan', 'stored_from_build');
+    }
+    $attached = array_values(array_unique(array_merge(array_filter(is_array($buildMeta['attached_to'] ?? null) ? $buildMeta['attached_to'] : [], 'is_string'), [(string) $session['id']])));
+    if (!localBuildWriteMeta($buildFolder, ['attached_to' => $attached])) {
+        error_log('VuuroScan could not note which scans use build ' . $m[1]);
+    }
+    respond(201, ['session_id' => $session['id'], 'lidar_model' => lidarModelInfo($session['id'])]);
+    return;
+}
+
 if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-plan\.glb$#', $path, $m)) {
     $session = authorizeSession($repo, $m[1], 'export_lidar_model', true);
     if ($session === null) {
@@ -3022,8 +3203,12 @@ if ($method === 'DELETE' && preg_match('#^/scan-sessions/([^/]+)$#', $path, $m))
         return;
     }
 
+    $deletedByAdmin = adminAuthorized();
     $repo->deleteSession($session['id']);
     deleteSessionPhotoDir($session['id']);
+    if ($deletedByAdmin) {
+        error_log('VuuroScan admin deleted scan ' . $session['id'] . ' (' . $session['property_id'] . ' / ' . $session['unit_id'] . ' / ' . $session['organisation_id'] . ') from ' . clientIp());
+    }
 
     respond(200, ['deleted' => true]);
     return;
@@ -3648,6 +3833,30 @@ if ($method === 'GET' && preg_match('#^/imported-scans/([^/]+)$#', $path, $m)) {
     }
 
     respond(200, $import);
+    return;
+}
+
+if ($method === 'GET' && ($path === '/admin/storage' || preg_match('#^/admin/storage/([^/]+)$#', $path, $storageMatch) === 1)) {
+    if (!adminAuthorized()) {
+        if (rateLimited($repo, clientIp() . ':denied_admin_auth:storage', 20, 300)) {
+            return;
+        }
+        respondError(401, 'invalid_or_missing_admin_api_key', 'This request needs a valid admin key. Include the X-Admin-Api-Key header.');
+        return;
+    }
+    if (rateLimited($repo, clientIp() . ':admin_storage', 60, 300)) {
+        return;
+    }
+    if ($path === '/admin/storage') {
+        respond(200, storageOverview($repo, 200));
+        return;
+    }
+    $storageSession = $repo->find($storageMatch[1]);
+    if ($storageSession === null) {
+        respondError(404, 'session_not_found', 'There is no scan with that ID on this server.');
+        return;
+    }
+    respond(200, ['id' => $storageSession['id']] + sessionStorageBytes((string) $storageSession['id']));
     return;
 }
 

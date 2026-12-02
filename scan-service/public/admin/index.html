@@ -18,6 +18,7 @@
 <nav id="topnav" class="topnav hidden">
   <button class="nav-btn active" data-nav="search" type="button">Search</button>
   <button class="nav-btn" data-nav="imports" type="button">Imports</button>
+  <button class="nav-btn" data-nav="storage" type="button">Storage</button>
   <button class="nav-btn" data-nav="settings" type="button">Settings</button>
 </nav>
 
@@ -54,6 +55,49 @@
   </section>
 
   <section id="view-imports" class="view hidden">
+    <div id="buildSection" hidden>
+      <h1>Build from a capture zip</h1>
+      <p>Drop the zip that the app exports (Export capture files). This computer builds the Photo model and the 3D plan and puts them on a scan on this server. A full build takes about 10 to 20 minutes. This only works when the admin is opened on the computer that runs this Scan Service.</p>
+      <form id="buildForm" autocomplete="off">
+        <div class="choice-row">
+          <label class="check"><input type="radio" name="buildTarget" value="existing" checked> Add to a scan that is already on this server</label>
+          <label class="check"><input type="radio" name="buildTarget" value="new"> Make a new scan</label>
+        </div>
+        <div id="buildExisting">
+          <div class="field"><label for="buildSessionId">Scan ID (optional)</label><input id="buildSessionId" name="session_id" placeholder="e.g. 96cc19cc-c4cd-46fe-bb19-0de42ae70651" spellcheck="false"></div>
+          <p class="hint">Leave it empty to use the scan the capture was made for: the app writes that scan's ID into the zip. If that scan is not on this server, the page switches to Make a new scan while the zip is sent. The Photo model and the 3D plan replace the 3D scan that this scan has now, including one sent from the phone. The tour link stays the same.</p>
+        </div>
+        <div id="buildNew" hidden>
+          <div class="field"><label for="buildPropertyId">Property ID (optional)</label><input id="buildPropertyId" name="property_id" placeholder="empty: unassigned"></div>
+          <div class="field"><label for="buildUnitId">Unit ID (optional)</label><input id="buildUnitId" name="unit_id" placeholder="empty: the zip name"></div>
+          <div class="field"><label for="buildOrganisationId">Organisation ID (optional)</label><input id="buildOrganisationId" name="organisation_id" placeholder="empty: unassigned"></div>
+          <div class="field"><label for="buildPurpose">Purpose</label><select id="buildPurpose" name="purpose"><option value="listing">Listing</option><option value="check_in">Check-in</option><option value="check_out">Check-out</option><option value="renovation">Renovation</option><option value="other">Other</option></select></div>
+          <div class="field"><label for="buildFloor">Floor (optional)</label><input id="buildFloor" name="floor" placeholder="empty: Ground floor"></div>
+        </div>
+        <label class="check"><input id="buildQuick" type="checkbox"> Quick preview (fewer photos, faster, less sharp)</label>
+      </form>
+      <div id="buildDropZone" class="drop-zone" tabindex="0" role="button" aria-label="Choose a capture zip">
+        <input type="file" id="buildFileInput" accept=".zip,application/zip" hidden>
+        <div class="drop-zone-content">
+          <strong id="buildDropTitle">Drop the capture zip here</strong>
+          <span id="buildDropSub">or click to choose a file</span>
+        </div>
+      </div>
+      <div id="buildTargetNote" class="result-box hidden"></div>
+      <div class="actions"><button type="button" class="primary" id="buildStartBtn" hidden>Start build</button></div>
+      <div id="buildProgress" class="progress" hidden>
+        <div class="bar"><span id="buildBar"></span></div>
+        <ol id="buildSteps" class="steps"></ol>
+        <p id="buildDetail" class="hint"></p>
+      </div>
+      <p id="buildError" class="error hidden"></p>
+      <div id="buildDone" class="result-box ok hidden"></div>
+      <div id="buildSame" class="result-box warn hidden"></div>
+      <h2>Builds on this computer</h2>
+      <p class="hint">Each build stays here, so a zip only has to be built once. Add a build to any scan on this server, or download its files for another Scan Service.</p>
+      <div id="buildList"><p class="muted">Loading…</p></div>
+    </div>
+
     <h1>Import scans</h1>
     <p>Upload a <code>.vuuroscan</code> bundle that was exported from another Scan Service instance. Imported scans are stored alongside this server's own scans and remain read-only.</p>
 
@@ -69,6 +113,12 @@
 
     <h2>Imported scans</h2>
     <div id="importsList"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section id="view-storage" class="view hidden">
+    <h1>Storage</h1>
+    <p>How much space the scans on this Scan Service use, largest first. Open a scan to see it, or delete scans that are no longer needed.</p>
+    <div id="storageContent"><p class="muted">Loading…</p></div>
   </section>
 
   <section id="view-settings" class="view hidden">

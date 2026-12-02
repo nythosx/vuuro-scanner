@@ -455,6 +455,12 @@ final class LidarCaptureRecorder {
         recordAppEvent("marked by tester")
     }
 
+    func recordSessionEnd(error: Error?) {
+        guard let error else { return }
+        let nsError = error as NSError
+        recordAppEvent("room session ended by error \(nsError.domain) \(nsError.code): \(String(describing: error))")
+    }
+
     private func recordAppEvent(_ label: String) {
         guard pollTask != nil, manifest != nil else { return }
         let elapsed = startedAt.map { Date().timeIntervalSince($0) } ?? 0

@@ -4,6 +4,7 @@ import { KTX2Loader } from './vendor/three/KTX2Loader.js';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 
 var CEILING_CLASS = 3;
+var CEILING_TINT = 0xa8a59f;
 var WALL_CLASS = 1;
 var OCCLUSION_IDLE_MS = 250;
 var OCCLUSION_SLOW_MS = 60;
@@ -14,7 +15,48 @@ var SCAN_SUN = 1.4;
 var PLAN_HEMI = 3.0;
 var PLAN_SUN = 1.4;
 var PLAN_BACKGROUND = 0xf4f2ee;
+var HIDE_SLOTS = 32;
+var HIDE_OUTSIDE_M = 0.5;
+var HIDE_DEPTH_M = 0.2;
+var HIDE_HEIGHT_M = 0.3;
+var ZOOM_SPEED = 1.0;
+var WALK_EYE_M = 1.5;
+var WALK_FOV_MIN = 22;
+var WALK_FOV_MAX = 95;
+var WALK_REACH_M = 14;
+var WALK_GLIDE_MS = 550;
+var WALK_TAP_PX = 8;
+var WALK_TAP_MS = 500;
+var WALK_YAW_GAIN = 2;
+var WALK_PITCH_GAIN = 3;
+var FLOOR_NORMAL_Y = 0.7;
+var STAND_STEP_M = 0.35;
+var WALK_GAP_M = 0.8;
+var WALK_FOV_DEFAULT = 65;
+var ORBIT_BACK_M = 3.5;
+var ORBIT_UP_M = 3.2;
+var PICK_VERTEX = ['varying vec3 vP;', 'void main() {', '  vec4 mv = modelViewMatrix * vec4(position, 1.0);', '  vP = mv.xyz;', '  gl_Position = projectionMatrix * mv;', '}'].join(String.fromCharCode(10));
+var PICK_DEPTH_FRAGMENT = [
+  'uniform float uFar;',
+  'varying vec3 vP;',
+  'void main() {',
+  '  float v = clamp(length(vP) / uFar, 0.0, 0.99);',
+  '  vec4 enc = vec4(1.0, 255.0, 65025.0, 16581375.0) * v;',
+  '  enc = fract(enc);',
+  '  enc -= enc.yzww * vec4(1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0, 0.0);',
+  '  gl_FragColor = enc;',
+  '}'
+].join(String.fromCharCode(10));
+var PICK_NORMAL_FRAGMENT = [
+  'varying vec3 vP;',
+  'void main() {',
+  '  vec3 n = normalize(cross(dFdx(vP), dFdy(vP)));',
+  '  if (dot(n, vP) > 0.0) { n = -n; }',
+  '  gl_FragColor = vec4(n * 0.5 + 0.5, 1.0);',
+  '}'
+].join(String.fromCharCode(10));
 var active = null;
+var shared = null;
 
 function t(key, params) {
   return window.TourStrings ? window.TourStrings.t(key, params) : key;
@@ -48,6 +90,37 @@ function stop() {
 function classOf(material) {
   var data = material && material.userData ? material.userData : {};
   return typeof data.class === 'number' ? data.class : null;
+}
+
+var HIDE_DECLARE = ['uniform vec4 uHideA[' + HIDE_SLOTS + '];', 'uniform vec4 uHideB[' + HIDE_SLOTS + '];', 'uniform vec3 uHideC[' + HIDE_SLOTS + '];', 'varying vec3 vHideWorld;'].join('\n');
+var HIDE_TEST = [
+  'for (int i = 0; i < ' + HIDE_SLOTS + '; i++) {',
+  '  if (uHideC[i].x > 0.5) {',
+  '    float u = dot(vHideWorld.xz, uHideA[i].xy);',
+  '    float n = dot(vHideWorld.xz, uHideB[i].xy);',
+  '    if (u > uHideA[i].z && u < uHideA[i].w && n > uHideB[i].z && n < uHideB[i].w && vHideWorld.y > uHideC[i].y && vHideWorld.y < uHideC[i].z) { discard; }',
+  '  }',
+  '}'
+].join('\n');
+
+function patchHide(material, uniforms) {
+  if (!material || !material.userData || material.userData.hidePatched) {
+    return;
+  }
+  material.userData.hidePatched = true;
+  material.onBeforeCompile = function (shader) {
+    shader.uniforms.uHideA = uniforms.uHideA;
+    shader.uniforms.uHideB = uniforms.uHideB;
+    shader.uniforms.uHideC = uniforms.uHideC;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHideWorld;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHideWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\n' + HIDE_DECLARE)
+      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + HIDE_TEST);
+  };
+  material.customProgramCacheKey = function () { return 'wallhide' + HIDE_SLOTS; };
+  material.needsUpdate = true;
 }
 
 function prepare(root) {
@@ -268,7 +341,7 @@ function framingBox(parts, root) {
   return kept.isEmpty() ? full : kept;
 }
 
-function Viewer(viewport, gltf, info, rooms, loadPlan) {
+function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly) {
   var self = this;
   this.viewport = viewport;
   this.mode = 'photo';
@@ -279,8 +352,6 @@ function Viewer(viewport, gltf, info, rooms, loadPlan) {
   this.planPath = null;
   this.pathBar = null;
   this.pathMarker = null;
-  this.planLoading = false;
-  this.planError = null;
   this.disposed = false;
   this.showCeiling = false;
   this.showLabels = true;
@@ -320,6 +391,21 @@ function Viewer(viewport, gltf, info, rooms, loadPlan) {
   this.parts = prepare(this.root);
   this.clay = new THREE.MeshLambertMaterial({ color: 0xd1d1d1, side: THREE.DoubleSide });
   this.wire = new THREE.MeshBasicMaterial({ color: 0x7373ff, wireframe: true });
+  this.hideSlabs = [];
+  this.hideUniforms = { uHideA: { value: [] }, uHideB: { value: [] }, uHideC: { value: [] } };
+  for (var slot = 0; slot < HIDE_SLOTS; slot++) {
+    this.hideUniforms.uHideA.value.push(new THREE.Vector4());
+    this.hideUniforms.uHideB.value.push(new THREE.Vector4());
+    this.hideUniforms.uHideC.value.push(new THREE.Vector3());
+  }
+  this.parts.forEach(function (part) {
+    patchHide(part.photo, self.hideUniforms);
+    if (part.classId === CEILING_CLASS && part.photo.color) {
+      part.photo.color.setHex(CEILING_TINT);
+    }
+  });
+  patchHide(this.clay, this.hideUniforms);
+  this.planLoad = null;
 
   var full = new THREE.Box3().setFromObject(this.root);
   var box = framingBox(this.parts, this.root);
@@ -333,6 +419,8 @@ function Viewer(viewport, gltf, info, rooms, loadPlan) {
   this.controls.enableDamping = true;
   this.controls.screenSpacePanning = true;
   this.controls.maxDistance = size * 5;
+  this.controls.minDistance = size * 0.02;
+  this.controls.zoomSpeed = ZOOM_SPEED;
   this.controls.update();
   this.home = { position: this.camera.position.clone(), target: center.clone() };
   this.homeOffset = new THREE.Vector3(0, size * 0.8, size * 0.7);
@@ -382,16 +470,44 @@ function Viewer(viewport, gltf, info, rooms, loadPlan) {
     }
   };
   canvas.addEventListener('touchend', this.onTouchEnd);
+  this.setupWalk(canvas, center, box);
   this.onResize = function () { self.resize(); };
   window.addEventListener('resize', this.onResize);
 
-  this.buildBar();
+  this.planOnly = !!planOnly;
+  if (planOnly) {
+    this.planRoot = this.root;
+    this.setupPlan();
+    this.layer = 'plan';
+    this.applyLayer();
+  }
   this.apply();
   this.resize();
+  if (shared && shared.stand) {
+    this.stand.set(shared.stand[0], shared.stand[1], shared.stand[2]);
+    this.yaw = shared.yaw;
+    this.pitch = shared.pitch;
+    this.fov = shared.fov;
+    this.hasStand = true;
+    this.setNav(shared.nav || 'orbit');
+  } else if (shared && shared.orbit) {
+    this.camera.position.fromArray(shared.orbit.position);
+    this.controls.target.fromArray(shared.orbit.target);
+    this.atHome = false;
+    this.controls.update();
+  }
+  this.buildBar();
+  this.buildWalkButton();
+  if (!planOnly && this.loadPlan) {
+    this.planLoad = this.loadPlan();
+    this.planLoad.then(function (gltf) { self.setupHide(gltf); }, function () { self.planLoad = null; });
+  }
   var loop = function () {
     self.frameId = requestAnimationFrame(loop);
     self.controls.update();
+    self.updateWalk();
     self.updatePlanWalls();
+    self.updateHide();
     self.renderer.render(self.scene, self.camera);
     self.placeLabels();
   };
@@ -401,26 +517,6 @@ function Viewer(viewport, gltf, info, rooms, loadPlan) {
 Viewer.prototype.buildBar = function () {
   var self = this;
   clearNode(this.bar);
-  if (this.loadPlan) {
-    ['scan', 'plan'].forEach(function (layer) {
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      var shown = self.layer === layer;
-      btn.className = 'tour-model-btn' + (shown ? ' is-active' : '');
-      btn.textContent = layer === 'plan' && self.planLoading ? t('model_plan_loading') : t('model_layer_' + layer);
-      btn.disabled = layer === 'plan' && self.planLoading;
-      btn.setAttribute('aria-pressed', shown ? 'true' : 'false');
-      btn.setAttribute('data-model-layer', layer);
-      btn.addEventListener('click', function () { self.setLayer(layer); });
-      self.bar.appendChild(btn);
-    });
-    if (this.planError) {
-      var failed = document.createElement('span');
-      failed.className = 'tour-model-note';
-      failed.textContent = t('model_plan_failed', { reason: this.planError });
-      this.bar.appendChild(failed);
-    }
-  }
   (this.layer === 'scan' ? MODES : []).forEach(function (mode) {
     var btn = document.createElement('button');
     btn.type = 'button';
@@ -435,20 +531,7 @@ Viewer.prototype.buildBar = function () {
     });
     self.bar.appendChild(btn);
   });
-  if (this.layer === 'scan' && this.parts.some(function (part) { return part.classId === CEILING_CLASS; })) {
-    var ceiling = document.createElement('button');
-    ceiling.type = 'button';
-    ceiling.className = 'tour-model-btn' + (this.showCeiling ? ' is-active' : '');
-    ceiling.textContent = t('model_ceiling');
-    ceiling.setAttribute('aria-pressed', this.showCeiling ? 'true' : 'false');
-    ceiling.setAttribute('data-model-mode', 'ceiling');
-    ceiling.addEventListener('click', function () {
-      self.showCeiling = !self.showCeiling;
-      self.apply();
-      self.buildBar();
-    });
-    this.bar.appendChild(ceiling);
-  }
+  this.syncCeilingButton();
   if (this.labels.length > 0) {
     var names = document.createElement('button');
     names.type = 'button';
@@ -470,41 +553,6 @@ Viewer.prototype.buildBar = function () {
   reset.setAttribute('data-model-mode', 'reset');
   reset.addEventListener('click', function () { self.resetView(); });
   this.bar.appendChild(reset);
-};
-
-Viewer.prototype.setLayer = function (layer) {
-  var self = this;
-  if (layer === this.layer || this.planLoading) {
-    return;
-  }
-  if (layer === 'plan' && !this.planRoot) {
-    this.planLoading = true;
-    this.planError = null;
-    this.buildBar();
-    this.loadPlan().then(function (gltf) {
-      self.planLoading = false;
-      if (self.disposed) {
-        return;
-      }
-      self.planRoot = gltf.scene;
-      self.scene.add(self.planRoot);
-      self.setupPlan();
-      self.layer = 'plan';
-      self.applyLayer();
-      self.buildBar();
-    }, function (err) {
-      self.planLoading = false;
-      if (self.disposed) {
-        return;
-      }
-      self.planError = err && err.message ? err.message : 'unknown error';
-      self.buildBar();
-    });
-    return;
-  }
-  this.layer = layer;
-  this.applyLayer();
-  this.buildBar();
 };
 
 Viewer.prototype.applyLayer = function () {
@@ -578,6 +626,61 @@ Viewer.prototype.showPathPoint = function (index, label) {
   label.textContent = t('model_path_label', { n: count, total: path.total });
 };
 
+Viewer.prototype.setupHide = function (gltf) {
+  var slabs = [];
+  gltf.scene.updateMatrixWorld(true);
+  var point = new THREE.Vector3();
+  gltf.scene.traverse(function (object) {
+    var data = object.userData || {};
+    if (!object.isMesh || !data.wall || !data.inward || !data.mid || slabs.length >= HIDE_SLOTS) {
+      return;
+    }
+    var ix = data.inward[0];
+    var iz = data.inward[1];
+    var dx = -iz;
+    var dz = ix;
+    var position = object.geometry.getAttribute('position');
+    var box = { u0: Infinity, u1: -Infinity, n0: Infinity, n1: -Infinity, y0: Infinity, y1: -Infinity };
+    for (var i = 0; i < position.count; i++) {
+      point.fromBufferAttribute(position, i).applyMatrix4(object.matrixWorld);
+      var u = point.x * dx + point.z * dz;
+      var n = point.x * ix + point.z * iz;
+      box.u0 = Math.min(box.u0, u);
+      box.u1 = Math.max(box.u1, u);
+      box.n0 = Math.min(box.n0, n);
+      box.n1 = Math.max(box.n1, n);
+      box.y0 = Math.min(box.y0, point.y);
+      box.y1 = Math.max(box.y1, point.y);
+    }
+    if (!isFinite(box.u0)) {
+      return;
+    }
+    slabs.push({ mid: data.mid, inward: data.inward, dx: dx, dz: dz, box: box });
+  });
+  var a = this.hideUniforms.uHideA.value;
+  var b = this.hideUniforms.uHideB.value;
+  var c = this.hideUniforms.uHideC.value;
+  slabs.forEach(function (slab, slot) {
+    a[slot].set(slab.dx, slab.dz, slab.box.u0, slab.box.u1);
+    b[slot].set(slab.inward[0], slab.inward[1], slab.box.n0 - HIDE_OUTSIDE_M, slab.box.n1 + HIDE_DEPTH_M);
+    c[slot].set(0, slab.box.y0 - 0.05, slab.box.y1 + HIDE_HEIGHT_M);
+  });
+  this.hideSlabs = slabs;
+};
+
+Viewer.prototype.updateHide = function () {
+  if (this.hideSlabs.length === 0) {
+    return;
+  }
+  var camera = this.camera.position;
+  var c = this.hideUniforms.uHideC.value;
+  var on = this.layer === 'scan';
+  this.hideSlabs.forEach(function (slab, slot) {
+    var outside = (camera.x - slab.mid[0]) * slab.inward[0] + (camera.z - slab.mid[1]) * slab.inward[1] < -0.05;
+    c[slot].x = on && outside ? 1 : 0;
+  });
+};
+
 Viewer.prototype.updatePlanWalls = function () {
   if (this.layer !== 'plan' || this.planWalls.length === 0) {
     return;
@@ -601,6 +704,9 @@ Viewer.prototype.updatePlanWalls = function () {
 Viewer.prototype.apply = function () {
   var self = this;
   this.scene.background = new THREE.Color(this.layer === 'plan' ? PLAN_BACKGROUND : this.mode === 'mesh' ? 0x000000 : 0xededed);
+  if (this.planOnly) {
+    return;
+  }
   this.parts.forEach(function (part) {
     part.mesh.material = self.mode === 'photo' ? part.photo : self.mode === 'clay' ? self.clay : self.wire;
     part.mesh.visible = part.classId !== CEILING_CLASS || self.showCeiling || self.mode === 'mesh';
@@ -608,6 +714,9 @@ Viewer.prototype.apply = function () {
 };
 
 Viewer.prototype.focusAt = function (clientX, clientY) {
+  if (this.nav === 'walk') {
+    return;
+  }
   var rect = this.renderer.domElement.getBoundingClientRect();
   var pointer = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
   this.raycaster.setFromCamera(pointer, this.camera);
@@ -620,6 +729,13 @@ Viewer.prototype.focusAt = function (clientX, clientY) {
   this.controls.target.copy(hits[0].point);
   this.camera.position.copy(hits[0].point).add(offset.multiplyScalar(0.6));
   this.controls.update();
+  if (hits[0].face && this.hitNormal(hits[0]).y >= FLOOR_NORMAL_Y) {
+    this.stand.copy(hits[0].point);
+    this.hasStand = true;
+    this.marker.visible = true;
+    this.marker.position.copy(this.stand);
+    this.save();
+  }
 };
 
 Viewer.prototype.checkOcclusion = function () {
@@ -683,7 +799,485 @@ Viewer.prototype.placeLabels = function () {
   });
 };
 
+Viewer.prototype.activeRoot = function () {
+  return this.layer === 'plan' && this.planRoot ? this.planRoot : this.root;
+};
+
+Viewer.prototype.pick = function (clientX, clientY) {
+  var rect = this.renderer.domElement.getBoundingClientRect();
+  var pointer = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+  this.raycaster.setFromCamera(pointer, this.camera);
+  var hits = this.raycaster.intersectObject(this.activeRoot(), true).filter(function (hit) { return hit.object.visible && hit.face; });
+  return hits.length > 0 ? hits[0] : null;
+};
+
+Viewer.prototype.hitNormal = function (hit) {
+  return hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+};
+
+Viewer.prototype.visibleHits = function () {
+  return this.raycaster.intersectObject(this.activeRoot(), true).filter(function (each) { return each.object.visible && each.face; });
+};
+
+Viewer.prototype.makePickMaterial = function (fragment) {
+  return new THREE.ShaderMaterial({ vertexShader: PICK_VERTEX, fragmentShader: fragment, uniforms: { uFar: { value: this.camera.far } }, side: THREE.DoubleSide });
+};
+
+Viewer.prototype.renderPick = function (camera, withNormal) {
+  var renderer = this.renderer;
+  var scene = this.scene;
+  var shownReticle = this.reticle.visible;
+  var shownMarker = this.marker.visible;
+  var background = scene.background;
+  var clear = renderer.getClearColor(new THREE.Color());
+  var clearAlpha = renderer.getClearAlpha();
+  var target = this.pickTarget;
+  var read = function (material) {
+    var bytes = new Uint8Array(4);
+    scene.overrideMaterial = material;
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+    renderer.readRenderTargetPixels(target, 0, 0, 1, 1, bytes);
+    return bytes;
+  };
+  this.reticle.visible = false;
+  this.marker.visible = false;
+  scene.background = null;
+  renderer.setClearColor(0xffffff, 1);
+  var side = this.layer === 'plan' ? THREE.DoubleSide : THREE.FrontSide;
+  this.pickDepth.side = side;
+  this.pickNormal.side = side;
+  this.pickDepth.uniforms.uFar.value = camera.far;
+  var depthBytes = read(this.pickDepth);
+  var normalBytes = withNormal ? read(this.pickNormal) : null;
+  scene.overrideMaterial = null;
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(clear, clearAlpha);
+  scene.background = background;
+  this.reticle.visible = shownReticle;
+  this.marker.visible = shownMarker;
+  var value = depthBytes[0] / 255 + depthBytes[1] / 65025 + depthBytes[2] / 16581375 + depthBytes[3] / 4228250625;
+  if (value >= 0.985) {
+    return null;
+  }
+  var normal = null;
+  if (normalBytes) {
+    normal = new THREE.Vector3(normalBytes[0] / 255 * 2 - 1, normalBytes[1] / 255 * 2 - 1, normalBytes[2] / 255 * 2 - 1).normalize();
+    normal.transformDirection(camera.matrixWorld);
+  }
+  return { distance: value * camera.far, normal: normal };
+};
+
+Viewer.prototype.gpuPick = function (clientX, clientY) {
+  var rect = this.renderer.domElement.getBoundingClientRect();
+  var px = clientX - rect.left;
+  var py = clientY - rect.top;
+  if (px < 0 || py < 0 || px >= rect.width || py >= rect.height) {
+    return null;
+  }
+  this.raycaster.setFromCamera(new THREE.Vector2((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1), this.camera);
+  var origin = this.raycaster.ray.origin.clone();
+  var direction = this.raycaster.ray.direction.clone();
+  this.camera.setViewOffset(rect.width, rect.height, Math.floor(px), Math.floor(py), 1, 1);
+  var result = this.renderPick(this.camera, true);
+  this.camera.clearViewOffset();
+  if (!result) {
+    return null;
+  }
+  return { point: origin.addScaledVector(direction, result.distance), normal: result.normal, distance: result.distance };
+};
+
+Viewer.prototype.gpuRay = function (origin, direction, far, withNormal) {
+  if (!this.rayCamera) {
+    this.rayCamera = new THREE.PerspectiveCamera(0.5, 1, 0.02, this.camera.far);
+  }
+  var camera = this.rayCamera;
+  camera.position.copy(origin);
+  camera.up.set(0, 1, 0);
+  if (Math.abs(direction.y) > 0.99) {
+    camera.up.set(0, 0, -1);
+  }
+  camera.lookAt(origin.clone().add(direction));
+  camera.updateMatrixWorld(true);
+  var result = this.renderPick(camera, withNormal);
+  if (!result || result.distance > far) {
+    return null;
+  }
+  return { point: origin.clone().addScaledVector(direction, result.distance), normal: result.normal, distance: result.distance };
+};
+
+Viewer.prototype.surfaceAt = function (clientX, clientY, withStand) {
+  var hit = this.gpuPick(clientX, clientY);
+  if (!hit || hit.distance > WALK_REACH_M * 2) {
+    return null;
+  }
+  var stand = null;
+  if (withStand) {
+    var level = hit.normal.y >= FLOOR_NORMAL_Y && Math.abs(hit.point.y - this.stand.y) <= STAND_STEP_M;
+    stand = level ? hit.point.clone() : this.floorNear(hit.point);
+  }
+  return { point: hit.point, normal: hit.normal, stand: stand };
+};
+
+Viewer.prototype.floorNear = function (point) {
+  var toward = this.camera.position.clone().sub(point);
+  toward.y = 0;
+  if (toward.lengthSq() > 1e-6) {
+    toward.normalize();
+  }
+  var origin = point.clone().addScaledVector(toward, 0.7);
+  origin.y = point.y + 0.3;
+  var hit = this.gpuRay(origin, new THREE.Vector3(0, -1, 0), 4, true);
+  return hit && hit.normal.y >= FLOOR_NORMAL_Y ? hit.point : null;
+};
+
+Viewer.prototype.clearance = function (floorPoint) {
+  var pos = new THREE.Vector3(floorPoint.x, floorPoint.y + WALK_EYE_M, floorPoint.z);
+  var dir = new THREE.Vector3();
+  for (var pass = 0; pass < 2; pass++) {
+    var moved = false;
+    for (var i = 0; i < 8; i++) {
+      var angle = i * Math.PI / 4;
+      dir.set(Math.cos(angle), 0, Math.sin(angle));
+      var hit = this.gpuRay(pos, dir, WALK_GAP_M, false);
+      if (hit && hit.distance < WALK_GAP_M) {
+        pos.addScaledVector(dir, -(WALK_GAP_M - hit.distance));
+        moved = true;
+      }
+    }
+    if (!moved) {
+      break;
+    }
+  }
+  return new THREE.Vector3(pos.x, floorPoint.y, pos.z);
+};
+
+Viewer.prototype.defaultStand = function (center, box) {
+  var probes = [[0, 0], [0.5, 0], [-0.5, 0], [0, 0.5], [0, -0.5]];
+  var size = box.getSize(new THREE.Vector3());
+  for (var i = 0; i < probes.length; i++) {
+    var origin = new THREE.Vector3(center.x + probes[i][0] * size.x * 0.3, box.max.y + 1, center.z + probes[i][1] * size.z * 0.3);
+    var hit = this.gpuRay(origin, new THREE.Vector3(0, -1, 0), this.camera.far, true);
+    if (hit && hit.normal.y >= FLOOR_NORMAL_Y) {
+      return hit.point;
+    }
+  }
+  return new THREE.Vector3(center.x, box.min.y, center.z);
+};
+
+Viewer.prototype.makeReticle = function () {
+  var group = new THREE.Group();
+  var inner = new THREE.Mesh(new THREE.RingGeometry(0.15, 0.2, 48), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthTest: false, side: THREE.DoubleSide }));
+  var outer = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.235, 48), new THREE.MeshBasicMaterial({ color: 0x1b1b2b, transparent: true, opacity: 0.55, depthTest: false, side: THREE.DoubleSide }));
+  var dot = new THREE.Mesh(new THREE.CircleGeometry(0.04, 20), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, side: THREE.DoubleSide }));
+  [inner, outer, dot].forEach(function (mesh) {
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.renderOrder = 11;
+    group.add(mesh);
+  });
+  group.visible = false;
+  return group;
+};
+
+Viewer.prototype.makeMarker = function () {
+  var group = new THREE.Group();
+  var material = new THREE.MeshBasicMaterial({ color: 0x6b5bff, depthTest: false, transparent: true, opacity: 0.95 });
+  var ring = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.26, 40), material);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.02;
+  var post = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, WALK_EYE_M, 8), material);
+  post.position.y = WALK_EYE_M / 2;
+  var head = new THREE.Mesh(new THREE.SphereGeometry(0.1, 16, 12), material);
+  head.position.y = WALK_EYE_M;
+  var cone = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.3, 14), material);
+  cone.rotation.x = -Math.PI / 2;
+  cone.position.set(0, WALK_EYE_M, -0.26);
+  [ring, post, head, cone].forEach(function (mesh) {
+    mesh.renderOrder = 12;
+    group.add(mesh);
+  });
+  group.visible = false;
+  return group;
+};
+
+Viewer.prototype.setupWalk = function (canvas, center, box) {
+  var self = this;
+  this.nav = 'orbit';
+  this.stand = new THREE.Vector3();
+  this.hasStand = false;
+  this.yaw = 0;
+  this.pitch = 0;
+  this.fov = WALK_FOV_DEFAULT;
+  this.glide = null;
+  this.pointers = new Map();
+  this.pinchDistance = 0;
+  this.reticle = this.makeReticle();
+  this.marker = this.makeMarker();
+  this.scene.add(this.reticle);
+  this.scene.add(this.marker);
+  this.reticleHideAt = 0;
+  this.hoverAt = null;
+  this.pickTarget = new THREE.WebGLRenderTarget(1, 1);
+  this.pickDepth = this.makePickMaterial(PICK_DEPTH_FRAGMENT);
+  this.pickNormal = this.makePickMaterial(PICK_NORMAL_FRAGMENT);
+  this.standSeed = { center: center, box: box };
+  var down = function (event) {
+    if (self.nav !== 'walk') {
+      return;
+    }
+    canvas.setPointerCapture(event.pointerId);
+    self.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, sx: event.clientX, sy: event.clientY, at: performance.now(), moved: false });
+    if (self.pointers.size === 2) {
+      self.pinchDistance = self.pointerSpan();
+    }
+  };
+  var move = function (event) {
+    if (self.nav !== 'walk') {
+      return;
+    }
+    var pointer = self.pointers.get(event.pointerId);
+    if (!pointer) {
+      if (event.pointerType === 'mouse') {
+        self.hoverAt = { x: event.clientX, y: event.clientY };
+      }
+      return;
+    }
+    var dx = event.clientX - pointer.x;
+    var dy = event.clientY - pointer.y;
+    pointer.x = event.clientX;
+    pointer.y = event.clientY;
+    if (Math.hypot(pointer.x - pointer.sx, pointer.y - pointer.sy) > WALK_TAP_PX) {
+      pointer.moved = true;
+    }
+    if (self.pointers.size >= 2) {
+      var span = self.pointerSpan();
+      if (self.pinchDistance > 0 && span > 0) {
+        self.setFov(self.fov * Math.pow(self.pinchDistance / span, ZOOM_SPEED));
+      }
+      self.pinchDistance = span;
+      self.reticle.visible = false;
+      return;
+    }
+    if (pointer.moved) {
+      var scale = (self.fov * Math.PI / 180) / Math.max(canvas.clientHeight, 1);
+      self.yaw += dx * scale * WALK_YAW_GAIN;
+      self.pitch = Math.max(-1.45, Math.min(1.45, self.pitch + dy * scale * WALK_PITCH_GAIN));
+      self.reticle.visible = false;
+      self.save();
+    }
+  };
+  var up = function (event) {
+    var pointer = self.pointers.get(event.pointerId);
+    if (!pointer) {
+      return;
+    }
+    var alone = self.pointers.size === 1;
+    self.pointers.delete(event.pointerId);
+    self.pinchDistance = 0;
+    if (alone && !pointer.moved && performance.now() - pointer.at < WALK_TAP_MS && event.type === 'pointerup') {
+      var surface = self.surfaceAt(event.clientX, event.clientY, true);
+      if (surface) {
+        self.showReticle(surface, 700);
+        if (surface.stand) {
+          self.teleport(surface.stand);
+        }
+      }
+    }
+  };
+  var wheel = function (event) {
+    if (self.nav !== 'walk') {
+      return;
+    }
+    event.preventDefault();
+    self.setFov(self.fov * Math.exp(event.deltaY * 0.0015 * ZOOM_SPEED));
+  };
+  var leave = function () {
+    self.hoverAt = null;
+    self.reticle.visible = false;
+  };
+  canvas.addEventListener('pointerdown', down);
+  canvas.addEventListener('pointermove', move);
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+  canvas.addEventListener('pointerleave', leave);
+  canvas.addEventListener('wheel', wheel, { passive: false });
+  this.walkListeners = { down: down, move: move, up: up, wheel: wheel, leave: leave };
+};
+
+Viewer.prototype.buildWalkButton = function () {
+  var self = this;
+  var icon =window.TourStands && window.TourStands.icons ? window.TourStands.icons.walk : '';
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tour-stand-tool is-round tour-model-walk';
+  btn.innerHTML = icon;
+  btn.setAttribute('aria-label', t('model_nav_walk'));
+  btn.setAttribute('data-tip', t('model_nav_walk'));
+  btn.setAttribute('data-model-nav', 'walk');
+  btn.addEventListener('click', function () { self.setNav(self.nav === 'walk' ? 'orbit' : 'walk'); });
+  this.stage.appendChild(btn);
+  this.walkButton = btn;
+  this.syncWalkButton();
+};
+
+Viewer.prototype.hasCeiling = function () {
+  return this.parts.some(function (part) { return part.classId === CEILING_CLASS; });
+};
+
+Viewer.prototype.syncCeilingButton = function () {
+  if (this.planOnly || !this.stage) {
+    return;
+  }
+  var self = this;
+  if (!this.ceilingButton) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tour-stand-tool is-round tour-model-ceiling';
+    btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18"/><path d="M12 4v3"/><path d="M6 18l2-11h8l2 11z"/></svg>';
+    btn.setAttribute('data-model-mode', 'ceiling');
+    btn.addEventListener('click', function () {
+      self.showCeiling = !self.showCeiling;
+      self.apply();
+      self.syncCeilingButton();
+    });
+    this.stage.appendChild(btn);
+    this.ceilingButton = btn;
+  }
+  var available = this.layer === 'scan' && this.hasCeiling();
+  this.ceilingButton.hidden = !available;
+  this.ceilingButton.classList.toggle('is-active', this.showCeiling);
+  this.ceilingButton.setAttribute('aria-pressed', this.showCeiling ? 'true' : 'false');
+  this.ceilingButton.setAttribute('aria-label', t('model_ceiling'));
+  this.ceilingButton.setAttribute('data-tip', t('model_ceiling'));
+};
+
+Viewer.prototype.syncWalkButton = function () {
+  if (!this.walkButton) {
+    return;
+  }
+  var walking = this.nav === 'walk';
+  this.walkButton.classList.toggle('is-active', walking);
+  this.walkButton.setAttribute('aria-pressed', walking ? 'true' : 'false');
+  this.walkButton.setAttribute('aria-label', t(walking ? 'model_nav_orbit' : 'model_nav_walk'));
+  this.walkButton.setAttribute('data-tip', t(walking ? 'model_nav_orbit' : 'model_nav_walk'));
+};
+
+Viewer.prototype.pointerSpan = function () {
+  var list = Array.from(this.pointers.values());
+  return list.length < 2 ? 0 : Math.hypot(list[0].x - list[1].x, list[0].y - list[1].y);
+};
+
+Viewer.prototype.setFov = function (value) {
+  this.fov = Math.max(WALK_FOV_MIN, Math.min(WALK_FOV_MAX, value));
+  this.save();
+};
+
+Viewer.prototype.showReticle = function (surface, holdMs) {
+  if (!surface) {
+    this.reticle.visible = false;
+    return;
+  }
+  var distance = this.camera.position.distanceTo(surface.point);
+  var scale = Math.max(0.7, Math.min(2.6, distance * 0.22));
+  this.reticle.position.copy(surface.point).addScaledVector(surface.normal, 0.012);
+  this.reticle.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), surface.normal);
+  this.reticle.scale.set(scale, scale, scale);
+  this.reticle.visible = true;
+  this.reticleHideAt = holdMs > 0 ? performance.now() + holdMs : 0;
+};
+
+Viewer.prototype.teleport = function (point) {
+  this.glide = { from: this.stand.clone(), to: this.clearance(point), start: performance.now() };
+};
+
+Viewer.prototype.save = function () {
+  if (!this.hasStand) {
+    return;
+  }
+  shared = { stand: [this.stand.x, this.stand.y, this.stand.z], yaw: this.yaw, pitch: this.pitch, fov: this.fov, nav: this.nav };
+};
+
+Viewer.prototype.setNav = function (nav) {
+  if (nav === 'walk' && !this.hasStand) {
+    var seed = this.standSeed;
+    this.stand.copy(this.clearance(this.defaultStand(seed.center, seed.box)));
+    var forward = this.controls.target.clone().sub(this.camera.position);
+    this.yaw = Math.atan2(-forward.x, -forward.z);
+    this.pitch = -0.1;
+    this.hasStand = true;
+  }
+  this.nav = nav;
+  this.syncWalkButton();
+  this.glide = null;
+  this.reticle.visible = false;
+  if (nav === 'walk') {
+    this.controls.enabled = false;
+    this.marker.visible = false;
+    this.camera.fov = this.fov;
+    this.camera.updateProjectionMatrix();
+    this.applyWalkPose();
+  } else {
+    this.controls.enabled = true;
+    this.camera.fov = 50;
+    this.camera.updateProjectionMatrix();
+    if (this.hasStand) {
+      this.marker.visible = true;
+      this.marker.position.copy(this.stand);
+      this.marker.rotation.y = this.yaw;
+      var target = this.stand.clone();
+      target.y += 1;
+      var back = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+      this.atHome = false;
+      this.controls.target.copy(target);
+      this.camera.position.copy(target).addScaledVector(back, ORBIT_BACK_M);
+      this.camera.position.y += ORBIT_UP_M;
+      this.controls.update();
+    }
+  }
+  this.save();
+};
+
+Viewer.prototype.applyWalkPose = function () {
+  this.camera.position.set(this.stand.x, this.stand.y + WALK_EYE_M, this.stand.z);
+  this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+};
+
+Viewer.prototype.updateWalk = function () {
+  if (this.hoverAt && this.nav === 'walk' && this.pointers.size === 0) {
+    var spot = this.hoverAt;
+    this.hoverAt = null;
+    this.showReticle(this.surfaceAt(spot.x, spot.y, false), 0);
+  }
+  if (this.reticle.visible && this.reticleHideAt > 0 && performance.now() > this.reticleHideAt) {
+    this.reticle.visible = false;
+  }
+  if (this.reticle.visible) {
+    var pulse = 1 + Math.sin(performance.now() / 260) * 0.05;
+    this.reticle.children.forEach(function (mesh) { mesh.scale.set(pulse, pulse, pulse); });
+  }
+  if (this.nav !== 'walk') {
+    return;
+  }
+  if (this.glide) {
+    var k = Math.min(1, (performance.now() - this.glide.start) / WALK_GLIDE_MS);
+    var eased = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    this.stand.copy(this.glide.from).lerp(this.glide.to, eased);
+    if (k >= 1) {
+      this.glide = null;
+      this.save();
+    }
+  }
+  if (Math.abs(this.camera.fov - this.fov) > 0.01) {
+    this.camera.fov = this.fov;
+    this.camera.updateProjectionMatrix();
+  }
+  this.applyWalkPose();
+};
+
 Viewer.prototype.resetView = function () {
+  if (this.nav === 'walk') {
+    this.setNav('orbit');
+  }
   this.atHome = true;
   this.camera.position.copy(this.home.position);
   this.controls.target.copy(this.home.target);
@@ -707,6 +1301,17 @@ Viewer.prototype.resize = function () {
 
 Viewer.prototype.dispose = function () {
   this.disposed = true;
+  if (!this.hasStand && !this.atHome) {
+    shared = { orbit: { position: this.camera.position.toArray(), target: this.controls.target.toArray() } };
+  }
+  var canvasNode = this.renderer.domElement;
+  var listeners = this.walkListeners;
+  canvasNode.removeEventListener('pointerdown', listeners.down);
+  canvasNode.removeEventListener('pointermove', listeners.move);
+  canvasNode.removeEventListener('pointerup', listeners.up);
+  canvasNode.removeEventListener('pointercancel', listeners.up);
+  canvasNode.removeEventListener('pointerleave', listeners.leave);
+  canvasNode.removeEventListener('wheel', listeners.wheel);
   cancelAnimationFrame(this.frameId);
   window.removeEventListener('resize', this.onResize);
   this.renderer.domElement.removeEventListener('dblclick', this.onDoubleClick);
@@ -810,6 +1415,35 @@ function render(viewport, model, buildUrl, rooms) {
     });
 }
 
+function renderPlan(viewport, planUrl, buildUrl, rooms) {
+  stop();
+  if (typeof planUrl !== 'string' || !planUrl) {
+    status(viewport, t('model_unavailable'), false);
+    return;
+  }
+  var loading = status(viewport, t('model_plan_loading'), false);
+  var token = {};
+  active = { dispose: function () { token.cancelled = true; } };
+  download(buildUrl(planUrl), loading, token)
+    .then(function (buffer) {
+      return new Promise(function (resolve, reject) {
+        new GLTFLoader().parse(buffer, '', resolve, reject);
+      });
+    })
+    .then(function (gltf) {
+      if (token.cancelled) {
+        return;
+      }
+      active = new Viewer(viewport, gltf, '', rooms, null, true);
+    })
+    .catch(function (err) {
+      if (token.cancelled) {
+        return;
+      }
+      status(viewport, t('model_plan_failed', { reason: err && err.message ? err.message : 'unknown error' }), true);
+    });
+}
+
 function download(url, loading, token) {
   return fetch(url, { credentials: 'omit' })
     .then(function (res) {
@@ -843,5 +1477,5 @@ function download(url, loading, token) {
     });
 }
 
-window.TourModel = { render: render, stop: stop };
+window.TourModel = { render: render, renderPlan: renderPlan, stop: stop };
 window.dispatchEvent(new Event('tourmodelready'));

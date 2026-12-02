@@ -1,4 +1,6 @@
 import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components, dijkstra
 from scipy.spatial import cKDTree
 
 import plane_fill
@@ -31,6 +33,23 @@ FURNITURE = ("table", "chair", "sofa", "bed", "storage", "television", "refriger
 FURNITURE_MARGIN = 0.1
 STRUCTURE_REACH = 0.06
 STRUCTURE_FACING = 0.85
+PIECE_MIN_AREA = 0.3
+SPUR_ROUNDS = 6
+OUTWARD_REACH = 0.35
+OPEN_ROUNDS = 3
+FRINGE_ERODE = 10
+FRINGE_GROW = 10
+FRINGE_RADIUS = 0.25
+FRINGE_MIN_HEIGHT = 1.0
+OPEN_REACH = 0.6
+CUT_ROUNDS = 90
+CUT_LAMBDA = 0.5
+CUT_MU = -0.53
+CUT_MAX_MOVE = 0.4
+CUT_MIN_HEIGHT = 0.5
+OUTWARD_FACING = 0.5
+WALL_CLASS = 1
+SPUR_MIN_NEIGHBOURS = 2
 
 
 def floor_level(boxes):
@@ -61,6 +80,164 @@ def face_normals(vertices, faces):
     corners = vertices[faces]
     cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     return cross / np.maximum(np.linalg.norm(cross, axis=1), 1e-12)[:, None]
+
+
+def point_in_polygon(points, polygon):
+    x, z = points[:, 0], points[:, 1]
+    inside = np.zeros(len(points), dtype=bool)
+    count = len(polygon)
+    for i in range(count):
+        ax, az = polygon[i]
+        bx, bz = polygon[(i + 1) % count]
+        crosses = (az > z) != (bz > z)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            at = (bx - ax) * (z - az) / (bz - az) + ax
+        inside ^= crosses & (x < at)
+    return inside
+
+
+def outward_wall_faces(vertices, faces, classes, boxes, reach=OUTWARD_REACH, facing=OUTWARD_FACING):
+    result = np.zeros(len(faces), dtype=bool)
+    polygons = []
+    for box in boxes:
+        corners = box.get("corners") or []
+        if box.get("kind") == "floor" and len(corners) >= 3:
+            polygons.append(np.array(corners, dtype=np.float64)[:, [0, 2]])
+    if not polygons or len(faces) == 0:
+        return result
+    normals = face_normals(vertices, faces)
+    centres = vertices[faces].mean(axis=1)
+    candidate = (classes == WALL_CLASS) & (np.abs(normals[:, 1]) < VERTICAL_NY)
+    if not candidate.any():
+        return result
+    points = centres[candidate][:, [0, 2]]
+    flat = normals[candidate][:, [0, 2]]
+    length = np.maximum(np.linalg.norm(flat, axis=1), 1e-9)
+    flat = flat / length[:, None]
+    best = np.full(len(points), np.inf)
+    outward = np.zeros(len(points), dtype=bool)
+    for polygon in polygons:
+        count = len(polygon)
+        for i in range(count):
+            a, b = polygon[i], polygon[(i + 1) % count]
+            edge = b - a
+            size = float(np.linalg.norm(edge))
+            if size < 1e-6:
+                continue
+            tangent = edge / size
+            normal = np.array([-tangent[1], tangent[0]])
+            middle = (a + b) / 2
+            if not point_in_polygon((middle + normal * 0.05)[None, :], polygon)[0]:
+                normal = -normal
+            along = np.clip((points - a) @ tangent, 0, size)
+            nearest = a + np.outer(along, tangent)
+            distance = np.linalg.norm(points - nearest, axis=1)
+            closer = distance < best
+            best[closer] = distance[closer]
+            outward[closer] = (flat[closer] @ normal) < -facing
+    result[np.nonzero(candidate)[0]] = (best < reach) & outward
+    return result
+
+
+def piece_area_keep(vertices, faces, src, dst, minimum=PIECE_MIN_AREA):
+    count = len(faces)
+    if count == 0:
+        return np.ones(0, dtype=bool)
+    graph = coo_matrix((np.ones(len(src)), (src, dst)), shape=(count, count))
+    _, label = connected_components(graph, directed=False)
+    corners = vertices[faces]
+    area = 0.5 * np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+    total = np.bincount(label, weights=area)
+    return total[label] >= minimum
+
+
+def spur_keep(count, src, dst, rounds=SPUR_ROUNDS, minimum=SPUR_MIN_NEIGHBOURS):
+    keep = np.ones(count, dtype=bool)
+    for _ in range(rounds):
+        live = keep[src] & keep[dst]
+        neighbours = np.bincount(src[live], minlength=count)
+        thin = keep & (neighbours < minimum)
+        if not thin.any():
+            break
+        keep &= ~thin
+    return keep
+
+
+def opening_keep(count, src, dst, rounds=OPEN_ROUNDS, grow=None, protect=None):
+    grow = rounds if grow is None else grow
+    live = np.ones(count, dtype=bool)
+    for _ in range(rounds):
+        both = live[src] & live[dst]
+        neighbours = np.bincount(src[both], minlength=count)
+        live &= (neighbours >= 3) | (protect if protect is not None else False)
+    grown = live.copy()
+    for _ in range(grow):
+        grown |= np.bincount(src[grown[dst]], minlength=count) > 0
+    if protect is not None:
+        grown |= protect
+    return grown
+
+
+def opening_by_distance(centres, src, dst, radius=FRINGE_RADIUS, protect=None):
+    count = len(centres)
+    if count == 0:
+        return np.ones(0, dtype=bool)
+    weight = np.linalg.norm(centres[src] - centres[dst], axis=1) + 1e-9
+    graph = coo_matrix((weight, (src, dst)), shape=(count, count)).tocsr()
+    neighbours = np.bincount(src, minlength=count)
+    edge = np.nonzero(neighbours < 3)[0]
+    if len(edge) == 0:
+        return np.ones(count, dtype=bool)
+    inside = dijkstra(graph, directed=False, indices=edge, min_only=True, limit=radius * 1.5)
+    inside = np.where(np.isfinite(inside), inside, np.inf)
+    core = inside >= radius
+    if protect is not None:
+        core |= protect
+    if not core.any():
+        return protect.copy() if protect is not None else np.zeros(count, dtype=bool)
+    reach = dijkstra(graph, directed=False, indices=np.nonzero(core)[0], min_only=True, limit=radius * 1.5)
+    keep = np.isfinite(reach) & (reach <= radius * 1.05)
+    keep |= core
+    if protect is not None:
+        keep |= protect
+    return keep
+
+
+def near_points(centres, points, reach=OPEN_REACH):
+    if len(points) == 0 or len(centres) == 0:
+        return np.zeros(len(centres), dtype=bool)
+    distance, _ = cKDTree(points).query(centres, distance_upper_bound=reach)
+    return np.isfinite(distance)
+
+
+def smooth_cut(vertices, faces, movable, rounds=CUT_ROUNDS, lam=CUT_LAMBDA, mu=CUT_MU, max_move=CUT_MAX_MOVE):
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    unique, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+    border = unique[counts == 1]
+    if len(border) == 0:
+        return vertices, {"cut_points_smoothed": 0, "cut_max_move": 0.0, "cut_mean_move": 0.0}
+    degree = np.bincount(border.reshape(-1), minlength=len(vertices))
+    moving_flag = (degree >= 2) & movable
+    usable = border[moving_flag[border[:, 0]] | moving_flag[border[:, 1]]]
+    moving = np.nonzero(moving_flag)[0]
+    if len(moving) == 0 or len(usable) == 0:
+        return vertices, {"cut_points_smoothed": 0, "cut_max_move": 0.0, "cut_mean_move": 0.0}
+    smoothed = vertices.copy()
+    for step in range(rounds * 2):
+        factor = lam if step % 2 == 0 else mu
+        total = np.zeros_like(smoothed)
+        np.add.at(total, usable[:, 0], smoothed[usable[:, 1]])
+        np.add.at(total, usable[:, 1], smoothed[usable[:, 0]])
+        count = np.zeros(len(vertices))
+        np.add.at(count, usable[:, 0], 1)
+        np.add.at(count, usable[:, 1], 1)
+        target = total[moving] / np.maximum(count[moving], 1)[:, None]
+        smoothed[moving] += factor * (target - smoothed[moving])
+        offset = smoothed[moving] - vertices[moving]
+        length = np.linalg.norm(offset, axis=1, keepdims=True)
+        smoothed[moving] = vertices[moving] + offset * np.minimum(1.0, max_move / np.maximum(length, 1e-12))
+    moved = np.linalg.norm(smoothed[moving] - vertices[moving], axis=1)
+    return smoothed, {"cut_points_smoothed": int(len(moving)), "cut_max_move": round(float(moved.max()), 3), "cut_mean_move": round(float(moved.mean()), 3)}
 
 
 def neighbour_votes(flags, src, dst, count):

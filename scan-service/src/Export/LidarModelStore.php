@@ -92,6 +92,25 @@ final class LidarModelStore
         return ['ok' => true, 'meta' => $meta];
     }
 
+    public function importModelFile(string $sessionId, string $path, array $info): array
+    {
+        if (!is_file($path)) {
+            return ['ok' => false, 'status' => 404, 'code' => 'no_model_file', 'message' => 'The built 3D model file is missing.'];
+        }
+        $total = (int) filesize($path);
+        if ($total <= 0 || $total > self::MAX_BYTES) {
+            return ['ok' => false, 'status' => 413, 'code' => 'lidar_model_too_large', 'message' => 'The 3D model must be between 1 byte and ' . intdiv(self::MAX_BYTES, 1024 * 1024) . ' MB.'];
+        }
+        $dir = $this->dir($sessionId);
+        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
+            return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not create storage for the 3D model.'];
+        }
+        if (!copy($path, $dir . '/' . self::PART)) {
+            return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not copy the 3D model.'];
+        }
+        return $this->complete($sessionId, $total, (string) hash_file('sha256', $path), $info);
+    }
+
     public function savePlan(string $sessionId, string $bytes): array
     {
         if ($this->modelPath($sessionId) === null) {

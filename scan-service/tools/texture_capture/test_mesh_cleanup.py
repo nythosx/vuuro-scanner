@@ -194,5 +194,37 @@ class MeshCleanupTests(unittest.TestCase):
         self.assertEqual(len(set(strong.tolist())), 1)
 
 
+class FragmentTests(unittest.TestCase):
+    def test_small_piece_is_dropped_by_area(self):
+        big_v, big_f = grid(10, 10, np.array([0.0, 0.0, 0.0]), np.array([0.2, 0.0, 0.0]), np.array([0.0, 0.0, 0.2]))
+        small_v, small_f = grid(1, 1, np.array([5.0, 0.0, 0.0]), np.array([0.2, 0.0, 0.0]), np.array([0.0, 0.0, 0.2]))
+        vertices = np.vstack([big_v, small_v])
+        faces = np.vstack([big_f, small_f + len(big_v)])
+        src, dst = tc.edge_neighbours(faces)
+        keep = mc.piece_area_keep(vertices, faces, src, dst)
+        self.assertTrue(keep[:len(big_f)].all())
+        self.assertFalse(keep[len(big_f):].any())
+
+    def test_spur_strip_is_peeled_but_the_body_stays(self):
+        body_v, body_f = grid(10, 10, np.array([0.0, 0.0, 0.0]), np.array([0.2, 0.0, 0.0]), np.array([0.0, 0.0, 0.2]))
+        strip_v, strip_f = grid(4, 1, np.array([2.0, 0.0, 0.0]), np.array([0.0, 0.0, -0.2]), np.array([0.2, 0.0, 0.0]))
+        vertices = np.vstack([body_v, strip_v])
+        faces = np.vstack([body_f, strip_f + len(body_v)])
+        src, dst = tc.edge_neighbours(faces)
+        keep = mc.spur_keep(len(faces), src, dst)
+        self.assertTrue(keep[:len(body_f)].sum() > len(body_f) * 0.8)
+
+    def test_outward_wall_face_is_found_and_the_inward_one_kept(self):
+        box = {"kind": "floor", "corners": [[0, 0, 0], [4, 0, 0], [4, 0, 4], [0, 0, 4]]}
+        vertices = np.array([[0.05, 0, 1], [0.05, 0, 2], [0.05, 1, 1], [0.05, 1, 2]], dtype=np.float64)
+        inward = np.array([[0, 1, 3], [0, 3, 2]])
+        flipped = inward[:, ::-1].copy()
+        classes = np.ones(2, dtype=np.int64)
+        first = mc.outward_wall_faces(vertices, inward, classes, [box])
+        second = mc.outward_wall_faces(vertices, flipped, classes, [box])
+        self.assertTrue(first.all() != second.all())
+        self.assertFalse(first.any() and second.any())
+
+
 if __name__ == "__main__":
     unittest.main()

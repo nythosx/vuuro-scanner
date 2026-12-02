@@ -591,6 +591,7 @@ extension MultiRoomCaptureCoordinator: RoomCaptureSessionDelegate {
             self.isRunning = false
             let wasReloc = self.wasRelocalized
             self.wasRelocalized = false
+            self.lidarRecorder.recordSessionEnd(error: error)
             do {
                 let room = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
                 self.lidarRecorder.recordRoom(room)

@@ -63,5 +63,17 @@ class CeilingLineTests(unittest.TestCase):
         self.assertEqual(report["ceiling_strays_moved"], 0)
 
 
+    def test_flat_faces_just_under_the_ceiling_are_found(self):
+        cv, cf = ceiling_faces(2.5)
+        low = np.array([[1.0, 2.0, 1.0], [1.5, 2.0, 1.0], [1.0, 2.0, 1.5]])
+        high = np.array([[1.0, 2.45, 1.0], [1.5, 2.45, 1.0], [1.0, 2.45, 1.5]])
+        vertices = np.vstack([cv, low, high])
+        a = len(cv)
+        faces = np.vstack([cf, [[a, a + 1, a + 2]], [[a + 3, a + 4, a + 5]]])
+        mask = ceiling_line.above_ceiling_faces(vertices, faces, cf)
+        self.assertFalse(mask[len(cf)])
+        self.assertTrue(mask[len(cf) + 1])
+
+
 if __name__ == "__main__":
     unittest.main()

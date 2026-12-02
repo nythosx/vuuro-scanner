@@ -11,6 +11,7 @@
     hasPhotos: false,
     hasDollhouse: false,
     hasModel: false,
+    hasPlan: false,
     roomsWithPhotos: [],
     roomSequenceIndex: 0,
     isEmbed: false,
@@ -27,8 +28,23 @@
 
   var els = {};
 
+  function setupBackLink() {
+    var link = document.getElementById('tour-back');
+    if (!link) return;
+    var fromHome = false;
+    try {
+      fromHome = window.self === window.top && window.sessionStorage.getItem('vuuroFromHome') === '1';
+    } catch (err) {
+      fromHome = false;
+    }
+    if (!fromHome) return;
+    link.textContent = '← ' + window.TourStrings.t('back_home');
+    link.hidden = false;
+  }
+
   function boot() {
     els.viewport = document.getElementById('tour-viewport');
+    setupBackLink();
     els.toolbar = document.getElementById('tour-toolbar');
     els.minimap = document.getElementById('tour-minimap');
     els.info = document.getElementById('tour-info');
@@ -196,14 +212,16 @@
     state.data = {
       rooms: rawRooms,
       dollhouse_glb_url: data.dollhouse_glb_url || null,
+      plan_image_url: typeof data.plan_image_url === 'string' && data.plan_image_url ? data.plan_image_url : null,
       lidar_model: data.lidar_model && typeof data.lidar_model.url === 'string' ? data.lidar_model : null
     };
     state.features = data.features && typeof data.features === 'object' ? data.features : null;
     state.walkthroughMode = readWalkthroughMode();
     state.roomsWithPhotos = computeRoomsWithPhotos(rawRooms);
     state.hasPhotos = state.roomsWithPhotos.length > 0;
-    state.hasDollhouse = !!state.data.dollhouse_glb_url;
     state.hasModel = !!state.data.lidar_model;
+    state.hasPlan = !!(state.data.lidar_model && typeof state.data.lidar_model.plan_url === 'string');
+    state.hasDollhouse = !!state.data.dollhouse_glb_url || state.hasPlan;
     state.mode = 'plan';
     state.roomIndex = 0;
     state.photoIndex = 0;
@@ -636,6 +654,20 @@
     els.viewport.appendChild(card);
   }
 
+  function renderPlanModel() {
+    var planUrl = state.data.lidar_model.plan_url;
+    if (window.TourModel) {
+      window.TourModel.renderPlan(els.viewport, planUrl, withToken, state.data.rooms);
+      return;
+    }
+    setStatus(window.TourStrings.t('loading_3d'), false);
+    window.addEventListener('tourmodelready', function () {
+      if (state.mode === 'dollhouse') {
+        window.TourModel.renderPlan(els.viewport, planUrl, withToken, state.data.rooms);
+      }
+    }, { once: true });
+  }
+
   function renderModel() {
     if (state.isEmbed && !state.modelStarted) {
       renderModelStart();
@@ -805,12 +837,12 @@
     }
     if (state.mode === 'stand') {
       showHint(window.TourStandStrings.t('hint_stand'));
-    } else if (state.mode === 'dollhouse' && walkthroughEnabled()) {
+    } else if (state.mode === 'dollhouse' && !state.hasPlan && walkthroughEnabled()) {
       showHint(window.TourStandStrings.t('hint_dollhouse_walk'));
     } else if (state.mode === 'plan' && walkthroughEnabled()) {
       showHint(window.TourStandStrings.t('hint_plan_walk'));
     } else {
-      var hintKey = state.mode === 'photos' ? 'hint_photos' : state.mode === 'dollhouse' ? 'hint_dollhouse' : state.mode === 'model' ? 'hint_model' : 'hint_plan';
+      var hintKey = state.mode === 'photos' ? 'hint_photos' : state.mode === 'dollhouse' ? (state.hasPlan ? 'hint_model' : 'hint_dollhouse') : state.mode === 'model' ? 'hint_model' : 'hint_plan';
       showHint(window.TourStrings.t(hintKey));
     }
     els.minimap.hidden = state.mode !== 'photos';
@@ -845,7 +877,31 @@
     }
   }
 
+  function renderPlanImage(onFailed) {
+    clearNode(els.viewport);
+    var frame = document.createElement('div');
+    frame.className = 'tour-plan-image';
+    var image = document.createElement('img');
+    image.alt = window.TourStrings.t('plan_image_alt');
+    image.decoding = 'async';
+    image.addEventListener('error', onFailed);
+    image.addEventListener('click', function () {
+      frame.classList.toggle('is-zoomed');
+    });
+    image.src = withToken(state.data.plan_image_url);
+    frame.appendChild(image);
+    els.viewport.appendChild(frame);
+  }
+
   function renderPlan() {
+    if (state.data.plan_image_url) {
+      renderPlanImage(renderDrawnPlan);
+      return;
+    }
+    renderDrawnPlan();
+  }
+
+  function renderDrawnPlan() {
     var drew = window.TourPlan.renderPlan(els.viewport, state.data.rooms, openRoom, openPhoto, openStand);
     if (!drew) {
       setStatus(window.TourStrings.t('no_rooms'), false);
@@ -985,6 +1041,10 @@
   }
 
   function renderDollhouse() {
+    if (state.hasPlan) {
+      renderPlanModel();
+      return;
+    }
     window.TourDollhouse.render(els.viewport, state.data.dollhouse_glb_url, state.data.rooms, backToPlan, openPhoto, withToken, {
       onStandTap: walkthroughEnabled() ? openStand : null
     });

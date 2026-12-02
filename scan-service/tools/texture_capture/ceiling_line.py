@@ -9,6 +9,8 @@ LIFT_BAND = 0.3
 LIFT_GAP = 0.02
 WALL_NY = 0.5
 SMOOTH = 3
+HIGH_MARGIN = 0.15
+BEYOND_MARGIN = 0.02
 
 
 def ceiling_field(points):
@@ -42,6 +44,24 @@ def boundary_vertices(faces):
     edges = np.sort(edges, axis=1)
     unique, counts = np.unique(edges, axis=0, return_counts=True)
     return np.unique(unique[counts == 1])
+
+
+def above_ceiling_faces(vertices, faces, ceiling_faces, margin=HIGH_MARGIN):
+    if len(faces) == 0 or len(ceiling_faces) == 0:
+        return np.zeros(len(faces), dtype=bool)
+    height = ceiling_field(vertices[np.unique(ceiling_faces)])
+    if height is None:
+        return np.zeros(len(faces), dtype=bool)
+    corners = vertices[faces]
+    cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    normals = cross / np.maximum(np.linalg.norm(cross, axis=1), 1e-12)[:, None]
+    centre = corners.mean(axis=1)
+    top = height(centre[:, 0], centre[:, 2])
+    flat = np.abs(normals[:, 1]) >= WALL_NY
+    known = ~np.isnan(top)
+    corner_top = np.stack([height(corners[:, i, 0], corners[:, i, 2]) for i in range(3)], axis=1)
+    beyond = np.all(corners[:, :, 1] > np.where(np.isnan(corner_top), np.inf, corner_top) + BEYOND_MARGIN, axis=1)
+    return (flat & known & (centre[:, 1] > top - margin)) | beyond
 
 
 def trim(vertices, faces, ceiling_faces):
