@@ -93,7 +93,7 @@ enum WebTourModelOwners {
     }
 
     static func keepReason(sessionId: String, capture: String, captureRooms: Int, planRooms: Int, defaults: UserDefaults = .standard) -> String? {
-        if let owner = capture(for: sessionId, defaults: defaults), owner != capture {
+        if let owner = Self.capture(for: sessionId, defaults: defaults), owner != capture {
             return "The web tour keeps the 3D model of an earlier capture of this scan. Open View 3D mesh, Photo, and tap Send to replace it."
         }
         if planRooms > max(captureRooms, 1) {
