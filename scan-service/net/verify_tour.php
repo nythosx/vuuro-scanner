@@ -52,6 +52,15 @@ check('payload has a rooms array with one room', is_array($tourBody['rooms'] ?? 
 check('rooms[0].room_id matches the captured room', ($tourBody['rooms'][0]['room_id'] ?? null) === $roomId);
 check('rooms[0].photos is empty when none uploaded', ($tourBody['rooms'][0]['photos'] ?? null) === []);
 check('rooms[0] carries the outline for the 3D viewer', is_array($tourBody['rooms'][0]['outline_m'] ?? null) && count($tourBody['rooms'][0]['outline_m']) >= 3);
+$tourOpenings = $tourBody['rooms'][0]['openings'] ?? null;
+$tourCategories = is_array($tourOpenings) ? array_column($tourOpenings, 'category') : [];
+sort($tourCategories);
+check('rooms[0] carries the door and the window for the drawn plan', $tourCategories === ['door', 'window'], json_encode($tourOpenings));
+check('each opening has a position and a width', is_array($tourOpenings) && $tourOpenings !== [] && array_reduce($tourOpenings, static fn (bool $ok, array $o): bool => $ok && count($o['position_m'] ?? []) === 2 && (is_float($o['width_m'] ?? null) || ($o['width_m'] ?? 0) === null), true), json_encode($tourOpenings));
+$expectedType = is_string($floorPlan['rooms'][0]['room_type']['confirmed'] ?? null) ? $floorPlan['rooms'][0]['room_type']['confirmed'] : null;
+check('rooms[0] room_type is the confirmed room type of the plan', array_key_exists('room_type', $tourBody['rooms'][0] ?? []) && $tourBody['rooms'][0]['room_type'] === $expectedType, json_encode([$tourBody['rooms'][0]['room_type'] ?? 'missing', $expectedType]));
+check('rooms[0] names its plan group (floor and scan batch)', is_string($tourBody['rooms'][0]['plan_group'] ?? null) && str_contains((string) $tourBody['rooms'][0]['plan_group'], '|'), json_encode($tourBody['rooms'][0]['plan_group'] ?? null));
+check('rooms[0] carries the plan_pose key', array_key_exists('plan_pose', $tourBody['rooms'][0] ?? []));
 
 echo "\n== tour.json accepts ?token= as well as the header ==\n";
 [$queryStatus, $queryBody] = net_http_json('GET', "$baseUrl/scan-sessions/$sessionId/tour.json?token=" . rawurlencode($accessToken));
@@ -87,6 +96,12 @@ check('GET /tour/{id} returns HTTP 200', $shellStatus === 200, "got HTTP $shellS
 check('GET /tour/{id} is served as text/html', stripos($shellContentType, 'text/html') !== false, "content-type was: $shellContentType");
 check('GET /tour/{id} returns the viewer shell (references /tour/tour.js)', str_contains($shellBody, '/tour/tour.js'));
 check('GET /tour/{id} has a Vuuro Scan header', str_contains($shellBody, 'Vuuro Scan'));
+$tourJsHash = substr((string) md5_file(__DIR__ . '/../public/tour/tour.js'), 0, 12);
+check('the shell loads tour.js with its content version', str_contains($shellBody, '/tour/tour.js?v=' . $tourJsHash));
+check('the shell loads tour.css with a version', preg_match('#/tour/tour\.css\?v=[0-9a-f]{12}"#', $shellBody) === 1);
+check('the shell has no script or style without a version', preg_match('#(src|href)="/tour/[^"?]+\.(js|css)"#', $shellBody) === 0);
+[$versionedStatus, , $versionedBody] = net_http_raw('GET', "$baseUrl/tour/tour.js?v=$tourJsHash", null, null);
+check('the versioned tour.js is served', $versionedStatus === 200 && strlen($versionedBody) > 200, "got HTTP $versionedStatus");
 
 echo "\n== Static tour assets ==\n";
 [$jsStatus, $jsContentType, $jsBody] = net_http_raw('GET', "$baseUrl/tour/tour.js", null, null);

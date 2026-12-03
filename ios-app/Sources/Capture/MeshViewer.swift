@@ -41,9 +41,11 @@ struct MeshViewer: View {
     @State private var usableCache: PoseResetRealigner.Outcome?
     @State private var sentModelURL: URL?
     @State private var orbitCamera = DollhouseCamera()
+    @State private var wallHider = FacingWallHider()
     @State private var fillingHoles = false
     @State private var fillProgress: Double = 0
     @State private var holeFillNote: String?
+    @State private var waitingFor: String?
 
     enum Mode: String, CaseIterable, Identifiable {
         case clay = "Clay"
@@ -64,7 +66,8 @@ struct MeshViewer: View {
                     boundsMax: built.boundsMax,
                     background: mode == .wireframe ? .black : UIColor(white: 0.93, alpha: 1),
                     interactive: frameIndex == nil,
-                    camera: orbitCamera
+                    camera: orbitCamera,
+                    wallHider: wallHider
                 )
                 .ignoresSafeArea(edges: .bottom)
                 .overlay(alignment: .topTrailing) {
@@ -99,6 +102,11 @@ struct MeshViewer: View {
                 }
                 .frame(width: 260)
                 .accessibilityIdentifier("meshViewer.holeFillProgress")
+            } else if let waitingFor {
+                ProgressView("Waiting for \(waitingFor) to finish")
+                    .padding()
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityIdentifier("meshViewer.waitingForBuild")
             } else if isLoading {
                 ProgressView("Loading mesh")
             } else if texturing {
@@ -198,7 +206,10 @@ struct MeshViewer: View {
                 .accessibilityIdentifier("meshViewer.sendToWeb")
             }
         }
-        .onChange(of: mode) { _, _ in
+        .onChange(of: mode) { old, new in
+            if old == .photo, new != .photo {
+                releasePhoto()
+            }
             applyMode()
         }
         .onChange(of: showFilledFloor) { _, _ in
@@ -418,9 +429,41 @@ struct MeshViewer: View {
     private func applyMode() {
         guard let built else { return }
         MeshSceneBuilder.apply(mode, showCeiling: showCeiling, showFilledFloor: showFilledFloor, parts: built.parts)
+        wallHider.setEnabled(mode == .photo && built.parts.contains { $0.photo != nil })
+        wallHider.update(camera: built.cameraNode.simdWorldPosition)
     }
 
     static let modeMinimumMemoryBytes = 500 * 1_048_576
+
+    static let textureLowMemoryNote = "The phone is low on memory, so Texture cannot color the mesh now. Close other apps, then close and open the mesh again."
+    static let photoViewName = "View 3D mesh (Photo)"
+    static let sendName = "Send to web tour"
+    static let holeFillName = "View 3D mesh"
+
+    private func releasePhoto() {
+        photoMonitor?.cancel()
+        guard let built, photoTextured || photoBuild != nil else { return }
+        for part in built.parts {
+            part.photo = nil
+        }
+        wallHider.clear()
+        photoTextured = false
+        photoBuild = nil
+        photoNote = nil
+    }
+
+    private func waitForLock(_ name: String) async -> UUID? {
+        do {
+            let id = try await HeavyBuildLock.shared.acquire(name) { holder in
+                waitingFor = holder
+            }
+            waitingFor = nil
+            return id
+        } catch {
+            waitingFor = nil
+            return nil
+        }
+    }
 
     static func lowMemoryForMode(available: Int) -> Bool {
         available > 0 && available < modeMinimumMemoryBytes
@@ -432,9 +475,9 @@ struct MeshViewer: View {
             textureNote = "This capture has no frame photos to color the mesh with."
             return
         }
-        if photoTextured, Self.lowMemoryForMode(available: Int(os_proc_available_memory())) {
-            textureNote = "The phone is low on memory because the Photo view is still loaded. Close and open the mesh again, then try Texture."
-            mode = .clay
+        if Self.lowMemoryForMode(available: Int(os_proc_available_memory())) {
+            textureNote = Self.textureLowMemoryNote
+            DiagnosticsLog.shared.record("Texture not built: the phone is low on memory", category: .error)
             return
         }
         texturing = true
@@ -483,6 +526,14 @@ struct MeshViewer: View {
             photoNote = "This capture has no frame photos for a photo texture."
             return
         }
+        guard let lockId = await waitForLock(Self.photoViewName) else { return }
+        defer { HeavyBuildLock.shared.release(lockId) }
+        guard mode == .photo, !photoTextured else { return }
+        if let block = HeavyBuildGuard.current() {
+            photoNote = HeavyBuildGuard.refusal(block, step: "The Photo model")
+            DiagnosticsLog.shared.record("Photo texture not started: \(block.text)", category: .error)
+            return
+        }
         texturing = true
         let monitor = MeshPhotoTexturer.Monitor()
         photoMonitor = monitor
@@ -519,13 +570,19 @@ struct MeshViewer: View {
         photoStopping = false
         switch result {
         case .success(let output):
+            guard !Task.isCancelled, mode == .photo else {
+                logPhotoBuild(.cancelled, started: started, monitor: monitor, stages: monitor.stages, triangles: built.triangles, photosUsed: 0)
+                return
+            }
             let sceneStarted = Date()
             if usable.dropped > 0 {
                 DiagnosticsLog.shared.record("Photo texture: \(usable.dropped) frames from before a position reset were left out", category: .state)
             }
             var cache: [Int: SCNMaterial] = [:]
+            let slabs = FacingWallHide.slabs(from: DepthMeshFusion.loadBoxes(captureURL: captureURL).boxes)
+            var hidden: [(slab: FacingWallHide.Slab, node: SCNNode)] = []
             for (part, partOutput) in zip(built.parts, output.parts) where partOutput.vertexCount > 0 {
-                part.photo = MeshSceneBuilder.photoGeometry(partOutput) { group in
+                let photo = MeshSceneBuilder.photoGeometry(partOutput, transform: part.transform, slabs: slabs) { group in
                     let key = (group.slot + 1) * 256 + Int(group.classId)
                     if let cached = cache[key] { return cached }
                     let image: CGImage? = output.images.indices.contains(group.slot) ? output.images[group.slot] : nil
@@ -533,7 +590,15 @@ struct MeshViewer: View {
                     cache[key] = material
                     return material
                 }
+                part.photo = photo.main
+                for wall in photo.walls {
+                    let node = SCNNode(geometry: wall.geometry)
+                    node.isHidden = true
+                    part.node.addChildNode(node)
+                    hidden.append((slabs[wall.slab], node))
+                }
             }
+            wallHider.set(hidden)
             photoTextured = true
             photoBuild = output
             let seconds = Int(Date().timeIntervalSince(started).rounded())
@@ -652,7 +717,7 @@ struct MeshViewer: View {
         sendError = nil
         sentModelURL = nil
         guard let output = photoBuild else {
-            sendError = "Open Photo first. The web tour gets the Photo model."
+            sendError = "Open Photo first and send from there. The web tour gets the Photo model."
             return
         }
         let sessionId: String
@@ -680,12 +745,24 @@ struct MeshViewer: View {
             DiagnosticsLog.shared.record("Web 3D model: the RoomPlan boxes of this capture could not be read, so it has no room labels", category: .error)
         }
         let rooms = LidarModelGlb.roomMarks(from: loadedBoxes.boxes)
+        if let block = HeavyBuildGuard.current() {
+            sendError = HeavyBuildGuard.refusal(block, step: "Send to web tour")
+            DiagnosticsLog.shared.record("Web 3D model not sent: \(block.text)", category: .error)
+            return
+        }
+        guard let lockId = HeavyBuildLock.shared.tryAcquire(Self.sendName) else {
+            sendError = "Wait until \(HeavyBuildLock.shared.holder?.name ?? "the other 3D build") is done, then tap Send again."
+            return
+        }
         sending = true
         sendProgress = 0
         Task { @MainActor in
-            defer { sending = false }
+            defer {
+                sending = false
+                HeavyBuildLock.shared.release(lockId)
+            }
             let encoded = await Task.detached(priority: .userInitiated) {
-                LidarModelGlb.encode(parts: parts, images: images, startView: startView, rooms: rooms)
+                LidarModelGlb.encode(parts: parts, images: images, startView: startView, rooms: rooms, removeFragments: true)
             }.value
             let model: LidarModelGlb.Encoded
             switch encoded {
@@ -701,6 +778,7 @@ struct MeshViewer: View {
                 let info = try await client.uploadLidarModel(sessionId: sessionId, accessToken: token, glb: model.data, triangles: model.triangles, photos: model.photos, capture: capture) { fraction in
                     sendProgress = fraction
                 }
+                WebTourModelOwners.set(capture, for: sessionId)
                 sendNote = Self.sentNote(bytes: info.bytes, triangles: model.triangles, photos: model.photos)
                 sentModelURL = client.webTourModelURL(sessionId: sessionId, accessToken: token)
                 DiagnosticsLog.shared.record("Web 3D model sent for scan \(sessionId): \(info.bytes) bytes, \(model.triangles) triangles", category: .state)
@@ -760,6 +838,13 @@ struct MeshViewer: View {
             return "capture.json could not be read"
         }
         guard MeshHoleFill.needsRun(captureURL: url, manifest: manifest) else { return nil }
+        guard let lockId = await waitForLock(Self.holeFillName) else { return nil }
+        defer { HeavyBuildLock.shared.release(lockId) }
+        guard MeshHoleFill.needsRun(captureURL: url, manifest: manifest) else { return nil }
+        if let block = HeavyBuildGuard.current() {
+            DiagnosticsLog.shared.record("Mesh holes not filled: \(block.text)", category: .error)
+            return "\(block.text), so it was skipped this time. Close and open the mesh again to try."
+        }
         fillingHoles = true
         fillProgress = 0
         let work = Task.detached(priority: .userInitiated) {
@@ -993,13 +1078,20 @@ struct MeshSceneView: UIViewRepresentable {
     let background: UIColor
     let interactive: Bool
     var camera: DollhouseCamera? = nil
+    var wallHider: FacingWallHider? = nil
 
-    final class Coordinator {
+    final class Coordinator: NSObject, SCNSceneRendererDelegate {
         let camera: DollhouseCamera
         var lastSize: CGSize = .zero
+        var wallHider: FacingWallHider?
 
         init(camera: DollhouseCamera?) {
             self.camera = camera ?? DollhouseCamera()
+        }
+
+        func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+            guard let wallHider, let point = renderer.pointOfView else { return }
+            wallHider.update(camera: point.presentation.simdWorldPosition)
         }
     }
 
@@ -1015,6 +1107,8 @@ struct MeshSceneView: UIViewRepresentable {
         view.autoenablesDefaultLighting = true
         view.antialiasingMode = .multisampling4X
         view.backgroundColor = background
+        context.coordinator.wallHider = wallHider
+        view.delegate = context.coordinator
         var framing = DollhouseScene(meshes: [], boundsMin: boundsMin, boundsMax: boundsMax, roomCount: 1, floorSections: [], usedEstimatedHeight: false)
         framing.defaultYaw = MeshSceneBuilder.orbitYaw
         context.coordinator.camera.followsNodePose = true
@@ -1025,6 +1119,9 @@ struct MeshSceneView: UIViewRepresentable {
 
     func updateUIView(_ view: SCNView, context: Context) {
         view.backgroundColor = background
+        if context.coordinator.wallHider !== wallHider {
+            context.coordinator.wallHider = wallHider
+        }
         if view.pointOfView !== cameraNode {
             view.pointOfView = cameraNode
         }
@@ -1258,7 +1355,7 @@ enum MeshSceneBuilder {
                     material.diffuse.contents = UIColor(white: 0.82, alpha: 1)
                 }
             }
-            for material in part.photo?.materials ?? [] {
+            for material in (part.photo?.materials ?? []) + part.node.childNodes.flatMap({ $0.geometry?.materials ?? [] }) {
                 let classId = UInt8(material.name ?? "") ?? 0
                 let hidden = (!showCeiling && classId == ceilingClass) || (!showFilledFloor && classId == filledFloorClass)
                 material.colorBufferWriteMask = hidden ? [] : .all
@@ -1267,24 +1364,38 @@ enum MeshSceneBuilder {
         }
     }
 
-    static func photoGeometry(_ output: MeshPhotoTexturer.PartOutput, material: (MeshPhotoTexturer.Group) -> SCNMaterial) -> SCNGeometry {
+    struct PhotoGeometry {
+        let main: SCNGeometry
+        let walls: [(slab: Int, geometry: SCNGeometry)]
+    }
+
+    static func photoGeometry(_ output: MeshPhotoTexturer.PartOutput, transform: simd_float4x4 = matrix_identity_float4x4, slabs: [FacingWallHide.Slab] = [], material: (MeshPhotoTexturer.Group) -> SCNMaterial) -> PhotoGeometry {
         let vertex = SCNGeometrySource(data: output.positions, semantic: .vertex, vectorCount: output.vertexCount, usesFloatComponents: true, componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 0, dataStride: 12)
         let uv = SCNGeometrySource(data: output.uvs, semantic: .texcoord, vectorCount: output.vertexCount, usesFloatComponents: true, componentsPerVector: 2, bytesPerComponent: 4, dataOffset: 0, dataStride: 8)
-        var elements: [SCNGeometryElement] = []
-        var materials: [SCNMaterial] = []
-        for group in output.groups where group.count >= 3 {
-            let indices = (group.start..<(group.start + group.count)).map { UInt32($0) }
-            let data = indices.withUnsafeBufferPointer { Data(buffer: $0) }
-            elements.append(SCNGeometryElement(data: data, primitiveType: .triangles, primitiveCount: group.count / 3, bytesPerIndex: 4))
-            materials.append(material(group))
-        }
         var sources = [vertex, uv]
         if output.colors.count == output.vertexCount * 12 {
             sources.append(SCNGeometrySource(data: output.colors, semantic: .color, vectorCount: output.vertexCount, usesFloatComponents: true, componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 0, dataStride: 12))
         }
-        let geometry = SCNGeometry(sources: sources, elements: elements)
-        geometry.materials = materials
-        return geometry
+        let groups = output.groups.filter { $0.count >= 3 }
+        let materials = groups.map(material)
+        let split: FacingWallHide.Split
+        if slabs.isEmpty {
+            split = FacingWallHide.Split(main: groups.map { group in (group.start..<(group.start + group.count)).map { UInt32($0) } }, slabs: [:])
+        } else {
+            var positions = [Float](repeating: 0, count: output.positions.count / 4)
+            _ = positions.withUnsafeMutableBytes { output.positions.copyBytes(to: $0) }
+            split = FacingWallHide.split(positions: positions, groups: groups, vertexCount: output.vertexCount, transform: transform, slabs: slabs)
+        }
+        let main = FacingWallHide.geometry(sources: sources, lists: split.main, materials: materials) ?? {
+            let empty = SCNGeometry(sources: sources, elements: [])
+            empty.materials = []
+            return empty
+        }()
+        let walls = split.slabs.keys.sorted().compactMap { slab -> (slab: Int, geometry: SCNGeometry)? in
+            guard let lists = split.slabs[slab], let geometry = FacingWallHide.geometry(sources: sources, lists: lists, materials: materials) else { return nil }
+            return (slab, geometry)
+        }
+        return PhotoGeometry(main: main, walls: walls)
     }
 
     static func photoMaterial(classId: UInt8, image: CGImage?) -> SCNMaterial {

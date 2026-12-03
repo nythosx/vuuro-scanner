@@ -330,6 +330,30 @@ final class ScanSessionRepository
         ]);
     }
 
+    public function logAdminAction(string $action, array $session, string $clientIp): void
+    {
+        $stmt = $this->db->prepare(
+            'INSERT INTO admin_log (action, scan_session_id, property_id, unit_id, organisation_id, client_ip, occurred_at) VALUES (:action, :session_id, :property_id, :unit_id, :organisation_id, :client_ip, :occurred_at)'
+        );
+        $stmt->execute([
+            'action' => $action,
+            'session_id' => (string) ($session['id'] ?? ''),
+            'property_id' => (string) ($session['property_id'] ?? ''),
+            'unit_id' => (string) ($session['unit_id'] ?? ''),
+            'organisation_id' => (string) ($session['organisation_id'] ?? ''),
+            'client_ip' => $clientIp,
+            'occurred_at' => gmdate('c'),
+        ]);
+    }
+
+    public function adminLog(int $limit = 200): array
+    {
+        $stmt = $this->db->prepare('SELECT action, scan_session_id, property_id, unit_id, organisation_id, client_ip, occurred_at FROM admin_log ORDER BY id DESC LIMIT :limit');
+        $stmt->bindValue(':limit', max(1, min(1000, $limit)), \PDO::PARAM_INT);
+        $stmt->execute();
+        return $stmt->fetchAll(\PDO::FETCH_ASSOC);
+    }
+
     public function accessLog(string $sessionId): array
     {
         $stmt = $this->db->prepare(

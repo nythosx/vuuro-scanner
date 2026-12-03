@@ -302,7 +302,7 @@ final class HomeAggregatorTests: XCTestCase {
         """
         let rooms = try JSONDecoder().decode([FloorPlan.Room].self, from: Data(json.utf8))
         let sections = RoomFloorSection.sections(for: rooms)
-        XCTAssertEqual(sections.map(\.title), ["Zolder", "1e verdieping", "Begane grond", "Floor not set"])
+        XCTAssertEqual(sections.map(\.title), ["Zolder", "1e verdieping", "Begane grond", vuuroLocalized("Floor not set")])
         XCTAssertEqual(sections[2].rooms.map(\.roomId), ["g1", "g2"])
         XCTAssertEqual(sections[3].rooms.map(\.roomId), ["n1"])
     }

@@ -6,6 +6,11 @@ import { OrbitControls } from './vendor/three/OrbitControls.js';
 var CEILING_CLASS = 3;
 var CEILING_TINT = 0xa8a59f;
 var WALL_CLASS = 1;
+var FLOOR_CLASS = 2;
+var CAP_CELL_M = 0.2;
+var CAP_CLOSE_CELLS = 2;
+var CAP_BEHIND_M = 0.03;
+var CAP_MAX_CELLS = 400000;
 var OCCLUSION_IDLE_MS = 250;
 var OCCLUSION_SLOW_MS = 60;
 var OCCLUSION_GAP_M = 0.15;
@@ -57,6 +62,7 @@ var PICK_NORMAL_FRAGMENT = [
 ].join(String.fromCharCode(10));
 var active = null;
 var shared = null;
+var ENTER_LOOK_STEPS = 16;
 
 function t(key, params) {
   return window.TourStrings ? window.TourStrings.t(key, params) : key;
@@ -121,6 +127,196 @@ function patchHide(material, uniforms) {
   };
   material.customProgramCacheKey = function () { return 'wallhide' + HIDE_SLOTS; };
   material.needsUpdate = true;
+}
+
+function buildCeilingCap(parts) {
+  var floorCells = {};
+  var ceilingTop = {};
+  var minX = Infinity;
+  var minZ = Infinity;
+  var maxX = -Infinity;
+  var maxZ = -Infinity;
+  var point = new THREE.Vector3();
+  var any = false;
+  parts.forEach(function (part) {
+    if (part.classId !== FLOOR_CLASS && part.classId !== CEILING_CLASS) {
+      return;
+    }
+    part.mesh.updateWorldMatrix(true, false);
+    var position = part.mesh.geometry.getAttribute('position');
+    var index = part.mesh.geometry.index;
+    var count = index ? index.count : position.count;
+    for (var k = 0; k + 2 < count; k += 3) {
+      var cx = 0;
+      var cy = 0;
+      var cz = 0;
+      var top = -Infinity;
+      for (var c = 0; c < 3; c++) {
+        point.fromBufferAttribute(position, index ? index.getX(k + c) : k + c).applyMatrix4(part.mesh.matrixWorld);
+        cx += point.x / 3;
+        cy += point.y / 3;
+        cz += point.z / 3;
+        top = Math.max(top, point.y);
+      }
+      if (!isFinite(cx) || !isFinite(cz)) {
+        continue;
+      }
+      var key = Math.floor(cx / CAP_CELL_M) + ',' + Math.floor(cz / CAP_CELL_M);
+      if (part.classId === FLOOR_CLASS) {
+        floorCells[key] = true;
+      } else {
+        ceilingTop[key] = Math.max(ceilingTop[key] === undefined ? -Infinity : ceilingTop[key], top);
+        any = true;
+      }
+      minX = Math.min(minX, cx);
+      minZ = Math.min(minZ, cz);
+      maxX = Math.max(maxX, cx);
+      maxZ = Math.max(maxZ, cz);
+    }
+  });
+  if (!any) {
+    return null;
+  }
+  var pad = CAP_CLOSE_CELLS + 1;
+  var i0 = Math.floor(minX / CAP_CELL_M) - pad;
+  var j0 = Math.floor(minZ / CAP_CELL_M) - pad;
+  var w = Math.floor(maxX / CAP_CELL_M) + pad - i0 + 1;
+  var h = Math.floor(maxZ / CAP_CELL_M) + pad - j0 + 1;
+  if (w * h > CAP_MAX_CELLS) {
+    return null;
+  }
+  var inside = new Uint8Array(w * h);
+  var height = new Float32Array(w * h).fill(NaN);
+  Object.keys(floorCells).concat(Object.keys(ceilingTop)).forEach(function (key) {
+    var ij = key.split(',');
+    var at = (Number(ij[1]) - j0) * w + (Number(ij[0]) - i0);
+    inside[at] = 1;
+    if (ceilingTop[key] !== undefined) {
+      height[at] = ceilingTop[key];
+    }
+  });
+  inside = closeCells(inside, w, h, CAP_CLOSE_CELLS);
+  fillEnclosed(inside, w, h);
+  spreadHeights(inside, height, w, h);
+
+  var vertexHeight = function (vi, vj) {
+    var sum = 0;
+    var n = 0;
+    for (var dj = -1; dj <= 0; dj++) {
+      for (var di = -1; di <= 0; di++) {
+        var ci = vi + di;
+        var cj = vj + dj;
+        if (ci >= 0 && cj >= 0 && ci < w && cj < h && inside[cj * w + ci] && isFinite(height[cj * w + ci])) {
+          sum += height[cj * w + ci];
+          n++;
+        }
+      }
+    }
+    return n ? sum / n + CAP_BEHIND_M : NaN;
+  };
+  var positions = [];
+  for (var j = 0; j < h; j++) {
+    for (var i = 0; i < w; i++) {
+      if (!inside[j * w + i]) {
+        continue;
+      }
+      var corners = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]].map(function (v) {
+        return [(v[0] + i0) * CAP_CELL_M, vertexHeight(v[0], v[1]), (v[1] + j0) * CAP_CELL_M];
+      });
+      if (!corners.every(function (v) { return isFinite(v[1]); })) {
+        continue;
+      }
+      [0, 1, 2, 0, 2, 3].forEach(function (c) {
+        positions.push(corners[c][0], corners[c][1], corners[c][2]);
+      });
+    }
+  }
+  if (positions.length === 0) {
+    return null;
+  }
+  var geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.computeVertexNormals();
+  var tint = new THREE.MeshLambertMaterial({ color: CEILING_TINT, side: THREE.DoubleSide });
+  var cap = new THREE.Mesh(geometry, tint);
+  cap.userData.tint = tint;
+  return cap;
+}
+
+function closeCells(cells, w, h, radius) {
+  var grow = function (source, value) {
+    var out = new Uint8Array(source.length);
+    for (var j = 0; j < h; j++) {
+      for (var i = 0; i < w; i++) {
+        var hit = !value;
+        for (var dj = -radius; dj <= radius && hit !== value; dj++) {
+          for (var di = -radius; di <= radius; di++) {
+            var ci = i + di;
+            var cj = j + dj;
+            var on = ci >= 0 && cj >= 0 && ci < w && cj < h ? source[cj * w + ci] === 1 : false;
+            if (on === value) {
+              hit = value;
+              break;
+            }
+          }
+        }
+        out[j * w + i] = hit ? 1 : 0;
+      }
+    }
+    return out;
+  };
+  return grow(grow(cells, true), false);
+}
+
+function fillEnclosed(cells, w, h) {
+  var outside = new Uint8Array(cells.length);
+  var queue = [];
+  for (var i = 0; i < w; i++) {
+    queue.push(i, (h - 1) * w + i);
+  }
+  for (var j = 0; j < h; j++) {
+    queue.push(j * w, j * w + w - 1);
+  }
+  while (queue.length) {
+    var at = queue.pop();
+    if (outside[at] || cells[at]) {
+      continue;
+    }
+    outside[at] = 1;
+    var x = at % w;
+    var y = (at - x) / w;
+    if (x > 0) queue.push(at - 1);
+    if (x < w - 1) queue.push(at + 1);
+    if (y > 0) queue.push(at - w);
+    if (y < h - 1) queue.push(at + w);
+  }
+  for (var k = 0; k < cells.length; k++) {
+    if (!outside[k]) {
+      cells[k] = 1;
+    }
+  }
+}
+
+function spreadHeights(cells, height, w, h) {
+  var queue = [];
+  for (var k = 0; k < cells.length; k++) {
+    if (cells[k] && isFinite(height[k])) {
+      queue.push(k);
+    }
+  }
+  for (var head = 0; head < queue.length; head++) {
+    var at = queue[head];
+    var x = at % w;
+    var y = (at - x) / w;
+    var next = [x > 0 ? at - 1 : -1, x < w - 1 ? at + 1 : -1, y > 0 ? at - w : -1, y < h - 1 ? at + w : -1];
+    for (var n = 0; n < 4; n++) {
+      var to = next[n];
+      if (to >= 0 && cells[to] && !isFinite(height[to])) {
+        height[to] = height[at];
+        queue.push(to);
+      }
+    }
+  }
 }
 
 function prepare(root) {
@@ -286,7 +482,7 @@ function matchRoomLabels(marks, rooms) {
     usedMarks[pair.mark] = true;
     usedRooms[pair.room] = true;
     var center = marks[pair.mark].center;
-    labels.push({ text: String(rooms[pair.room].label), position: new THREE.Vector3(center[0], center[1] + LABEL_LIFT_M, center[2]) });
+    labels.push({ room: pair.room, center: center, text: String(rooms[pair.room].label), position: new THREE.Vector3(center[0], center[1] + LABEL_LIFT_M, center[2]) });
   });
   return labels;
 }
@@ -341,7 +537,7 @@ function framingBox(parts, root) {
   return kept.isEmpty() ? full : kept;
 }
 
-function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly) {
+function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
   var self = this;
   this.viewport = viewport;
   this.mode = 'photo';
@@ -389,6 +585,11 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly) {
   this.root = gltf.scene;
   this.scene.add(this.root);
   this.parts = prepare(this.root);
+  this.ceilingCap = planOnly ? null : buildCeilingCap(this.parts);
+  if (this.ceilingCap) {
+    this.ceilingCap.visible = false;
+    this.scene.add(this.ceilingCap);
+  }
   this.clay = new THREE.MeshLambertMaterial({ color: 0xd1d1d1, side: THREE.DoubleSide });
   this.wire = new THREE.MeshBasicMaterial({ color: 0x7373ff, wireframe: true });
   this.hideSlabs = [];
@@ -433,7 +634,8 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly) {
     this.homeFollowsAspect = false;
     this.controls.maxDistance = Math.max(this.controls.maxDistance, this.homeOffset.length() * 3);
   }
-  this.labels = matchRoomLabels(extras.rooms, rooms).map(function (label) {
+  var matched = matchRoomLabels(extras.rooms, rooms);
+  this.labels = matched.map(function (label) {
     var node = document.createElement('span');
     node.className = 'tour-model-label';
     node.textContent = label.text;
@@ -498,6 +700,9 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly) {
   }
   this.buildBar();
   this.buildWalkButton();
+  if (options && typeof options.enterRoom === 'number') {
+    this.enterRoom(options.enterRoom, matched, Array.isArray(rooms) ? rooms.length : 0);
+  }
   if (!planOnly && this.loadPlan) {
     this.planLoad = this.loadPlan();
     this.planLoad.then(function (gltf) { self.setupHide(gltf); }, function () { self.planLoad = null; });
@@ -531,7 +736,6 @@ Viewer.prototype.buildBar = function () {
     });
     self.bar.appendChild(btn);
   });
-  this.syncCeilingButton();
   if (this.labels.length > 0) {
     var names = document.createElement('button');
     names.type = 'button';
@@ -711,6 +915,10 @@ Viewer.prototype.apply = function () {
     part.mesh.material = self.mode === 'photo' ? part.photo : self.mode === 'clay' ? self.clay : self.wire;
     part.mesh.visible = part.classId !== CEILING_CLASS || self.showCeiling || self.mode === 'mesh';
   });
+  if (this.ceilingCap) {
+    this.ceilingCap.visible = this.showCeiling && this.mode !== 'mesh';
+    this.ceilingCap.material = this.mode === 'clay' ? this.clay : this.ceilingCap.userData.tint;
+  }
 };
 
 Viewer.prototype.focusAt = function (clientX, clientY) {
@@ -840,6 +1048,10 @@ Viewer.prototype.renderPick = function (camera, withNormal) {
     renderer.readRenderTargetPixels(target, 0, 0, 1, 1, bytes);
     return bytes;
   };
+  var shownCap = this.ceilingCap ? this.ceilingCap.visible : false;
+  if (this.ceilingCap) {
+    this.ceilingCap.visible = false;
+  }
   this.reticle.visible = false;
   this.marker.visible = false;
   scene.background = null;
@@ -856,6 +1068,9 @@ Viewer.prototype.renderPick = function (camera, withNormal) {
   scene.background = background;
   this.reticle.visible = shownReticle;
   this.marker.visible = shownMarker;
+  if (this.ceilingCap) {
+    this.ceilingCap.visible = shownCap;
+  }
   var value = depthBytes[0] / 255 + depthBytes[1] / 65025 + depthBytes[2] / 16581375 + depthBytes[3] / 4228250625;
   if (value >= 0.985) {
     return null;
@@ -1120,37 +1335,6 @@ Viewer.prototype.buildWalkButton = function () {
   this.syncWalkButton();
 };
 
-Viewer.prototype.hasCeiling = function () {
-  return this.parts.some(function (part) { return part.classId === CEILING_CLASS; });
-};
-
-Viewer.prototype.syncCeilingButton = function () {
-  if (this.planOnly || !this.stage) {
-    return;
-  }
-  var self = this;
-  if (!this.ceilingButton) {
-    var btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'tour-stand-tool is-round tour-model-ceiling';
-    btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18"/><path d="M12 4v3"/><path d="M6 18l2-11h8l2 11z"/></svg>';
-    btn.setAttribute('data-model-mode', 'ceiling');
-    btn.addEventListener('click', function () {
-      self.showCeiling = !self.showCeiling;
-      self.apply();
-      self.syncCeilingButton();
-    });
-    this.stage.appendChild(btn);
-    this.ceilingButton = btn;
-  }
-  var available = this.layer === 'scan' && this.hasCeiling();
-  this.ceilingButton.hidden = !available;
-  this.ceilingButton.classList.toggle('is-active', this.showCeiling);
-  this.ceilingButton.setAttribute('aria-pressed', this.showCeiling ? 'true' : 'false');
-  this.ceilingButton.setAttribute('aria-label', t('model_ceiling'));
-  this.ceilingButton.setAttribute('data-tip', t('model_ceiling'));
-};
-
 Viewer.prototype.syncWalkButton = function () {
   if (!this.walkButton) {
     return;
@@ -1207,6 +1391,8 @@ Viewer.prototype.setNav = function (nav) {
     this.hasStand = true;
   }
   this.nav = nav;
+  this.showCeiling = nav === 'walk';
+  this.apply();
   this.syncWalkButton();
   this.glide = null;
   this.reticle.visible = false;
@@ -1235,6 +1421,40 @@ Viewer.prototype.setNav = function (nav) {
     }
   }
   this.save();
+};
+
+Viewer.prototype.enterRoom = function (roomIndex, matched, roomCount) {
+  var mark = null;
+  for (var i = 0; i < matched.length; i++) {
+    if (matched[i].room === roomIndex) {
+      mark = matched[i].center;
+      break;
+    }
+  }
+  if (!mark && roomCount !== 1) {
+    return;
+  }
+  var seed = this.standSeed;
+  var center = mark ? new THREE.Vector3(mark[0], mark[1], mark[2]) : seed.center;
+  this.stand.copy(this.clearance(this.defaultStand(center, seed.box)));
+  var eye = new THREE.Vector3(this.stand.x, this.stand.y + WALK_EYE_M, this.stand.z);
+  var dir = new THREE.Vector3();
+  var bestYaw = 0;
+  var bestRoom = -1;
+  for (var k = 0; k < ENTER_LOOK_STEPS; k++) {
+    var yaw = k * Math.PI * 2 / ENTER_LOOK_STEPS;
+    dir.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+    var hit = this.gpuRay(eye, dir, this.camera.far, false);
+    var room = hit ? hit.distance : this.camera.far;
+    if (room > bestRoom) {
+      bestRoom = room;
+      bestYaw = yaw;
+    }
+  }
+  this.yaw = bestYaw;
+  this.pitch = -0.1;
+  this.hasStand = true;
+  this.setNav('walk');
 };
 
 Viewer.prototype.applyWalkPose = function () {
@@ -1360,7 +1580,7 @@ function caption(model) {
   return parts.join(' · ');
 }
 
-function render(viewport, model, buildUrl, rooms) {
+function render(viewport, model, buildUrl, rooms, options) {
   stop();
   if (!model || !model.url) {
     status(viewport, t('model_unavailable'), false);
@@ -1405,7 +1625,7 @@ function render(viewport, model, buildUrl, rooms) {
       }
       fitTextures(gltf.scene, textureBudget());
       var planLoader = typeof model.plan_url === 'string' ? function () { return load(buildUrl(model.plan_url), null); } : null;
-      active = new Viewer(viewport, gltf, caption(model), rooms, planLoader);
+      active = new Viewer(viewport, gltf, caption(model), rooms, planLoader, false, options);
     })
     .catch(function (err) {
       if (token.cancelled) {

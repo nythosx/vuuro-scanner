@@ -451,24 +451,27 @@ final class LidarCaptureRecorder {
         appObservers.removeAll()
     }
 
-    func markMoment() {
+    @discardableResult
+    func markMoment() -> Bool {
         recordAppEvent("marked by tester")
     }
 
     func recordSessionEnd(error: Error?) {
         guard let error else { return }
         let nsError = error as NSError
-        recordAppEvent("room session ended by error \(nsError.domain) \(nsError.code): \(String(describing: error))")
+        recordAppEvent("room session ended by error \(nsError.domain) \(nsError.code): \(String(describing: error))", whileRecording: false)
     }
 
-    private func recordAppEvent(_ label: String) {
-        guard pollTask != nil, manifest != nil else { return }
+    @discardableResult
+    private func recordAppEvent(_ label: String, whileRecording: Bool = true) -> Bool {
+        guard !whileRecording || pollTask != nil, directory != nil, manifest != nil else { return false }
         let elapsed = startedAt.map { Date().timeIntervalSince($0) } ?? 0
         var events = manifest?.appEvents ?? []
-        guard events.count < Self.maxAppEvents else { return }
+        guard events.count < Self.maxAppEvents else { return false }
         events.append(String(format: "%.1f s: %@ (room %ld)", elapsed, label, manifest?.roomRuns ?? 0))
         manifest?.appEvents = events
         DiagnosticsLog.shared.record("LiDAR recorder: \(label) at \(String(format: "%.1f", elapsed)) s", category: .state)
+        return persistManifest()
     }
 
     private func stopPolling() {
@@ -931,8 +934,9 @@ final class LidarCaptureRecorder {
         DiagnosticsLog.shared.record("LiDAR capture linked to scan \(sessionId)", category: .state)
     }
 
-    private func persistManifest(touch: Bool = true) {
-        guard let directory, var manifest else { return }
+    @discardableResult
+    private func persistManifest(touch: Bool = true) -> Bool {
+        guard let directory, var manifest else { return false }
         if touch {
             manifest.updatedAt = ISO8601DateFormatter().string(from: Date())
             if let startedAt { manifest.durationS = Date().timeIntervalSince(startedAt) }
@@ -943,8 +947,10 @@ final class LidarCaptureRecorder {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(manifest).write(to: url, options: .atomic)
+            return true
         } catch {
             DiagnosticsLog.shared.record("LiDAR manifest write failed: \(error.localizedDescription)", category: .error)
+            return false
         }
     }
 

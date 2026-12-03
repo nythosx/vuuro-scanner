@@ -140,6 +140,24 @@ check('production with a real app key answers /health', $okStatus === 200, "got 
 check('production refuses a scan without the key', $prodNoKey === 401, "got HTTP $prodNoKey");
 [$prodWithKey] = net_http_json_ex('POST', "http://127.0.0.1:$bootPort/scan-sessions", app_key_identity('prod-key'), null, ['X-Scan-App-Key' => $prodKey]);
 check('production starts a scan with the key', $prodWithKey === 201, "got HTTP $prodWithKey");
+$bootAdminKey = 'net-boot-admin-key-0123456789abcdef';
+foreach ([['GET', '/admin/api/builds', ''], ['GET', '/admin/api/builds', 'guess'], ['GET', '/admin/api/builds', $bootAdminKey], ['GET', '/admin/api/builds/config', $bootAdminKey], ['POST', '/admin/api/builds', 'guess'], ['POST', '/admin/api/builds/' . str_repeat('a', 32) . '/attach', $bootAdminKey]] as [$buildMethod, $buildPath, $buildKey]) {
+    [$buildStatus] = net_http_json_ex($buildMethod, "http://127.0.0.1:$bootPort$buildPath", $buildMethod === 'POST' ? [] : null, null, $buildKey === '' ? [] : ['X-Admin-Api-Key' => $buildKey]);
+    check("production answers $buildMethod $buildPath with 404" . ($buildKey === '' ? ' without a key' : ($buildKey === 'guess' ? ' for a key guess' : ' even with the admin key')), $buildStatus === 404, "got HTTP $buildStatus");
+}
+$guessStatuses = [];
+for ($i = 0; $i < 25; $i++) {
+    [$guessStatuses[]] = net_http_json_ex('GET', "http://127.0.0.1:$bootPort/admin/api/builds", null, null, ['X-Admin-Api-Key' => "guess-$i"]);
+}
+check('production gives no 401 on the builds route to tell a guess apart', array_unique($guessStatuses) === [404], json_encode(array_values(array_unique($guessStatuses))));
+stop_server($server);
+$server = boot_server($bootPort, ['SCAN_SERVICE_APP_KEY' => $prodKey, 'SCAN_SERVICE_ADMIN_API_KEY' => 'short-admin-key-0123456789abcd']);
+[$shortAdminStatus] = net_http_json('GET', "http://127.0.0.1:$bootPort/health");
+check('production with an admin key under 32 characters fails every request', $shortAdminStatus === 500, "got HTTP $shortAdminStatus");
+stop_server($server);
+$server = boot_server($bootPort, ['SCAN_SERVICE_APP_KEY' => $prodKey, 'SCAN_SERVICE_ADMIN_API_KEY' => str_repeat(' ', 40)]);
+[$blankAdminStatus] = net_http_json('GET', "http://127.0.0.1:$bootPort/health");
+check('production with a blank admin key fails every request', $blankAdminStatus === 500, "got HTTP $blankAdminStatus");
 stop_server($server);
 
 echo "\n== Local dev without an app key keeps working ==\n";

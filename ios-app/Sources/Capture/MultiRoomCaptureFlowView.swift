@@ -757,8 +757,7 @@ struct MultiRoomCaptureFlowView: View {
                 ScanHowToChip { showHowToScan = true }
                     .accessibilityIdentifier("multiCapture.howToScan")
                 ScanMarkChip {
-                    coordinator.lidarRecorder.markMoment()
-                    VuuroToast.shared.show(vuuroLocalized("Moment marked"))
+                    VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved"))
                 }
                 .accessibilityIdentifier("multiCapture.markMoment")
                 Spacer()
@@ -1146,6 +1145,7 @@ struct MultiRoomCaptureFlowView: View {
                 DiagnosticsLog.shared.record("Could not refresh the plan after uploading tour photos for \(session.id): \(error.localizedDescription)", category: .error)
             }
         }
+        WebTourAutoPublisher.shared.publish(captureURL: coordinator.lidarRecorder.directory, planRooms: plan.rooms.count)
         onFinished(session, plan)
     }
 
@@ -1395,7 +1395,6 @@ struct MultiRoomCaptureFlowView: View {
             roomsByFloor: CachedFloorSummary.buckets(from: floorPlan.rooms)
         )
         WalkthroughStore.clear()
-        WebTourAutoPublisher.shared.publish(captureURL: coordinator.lidarRecorder.directory)
         return (session, floorPlan)
     }
 

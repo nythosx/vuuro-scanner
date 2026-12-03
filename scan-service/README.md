@@ -47,7 +47,8 @@ Note: the default key is intentionally weak for local testing, and only works
 because `SCAN_SERVICE_ENV` defaults to `development`. `docker-compose.prod.yml`
 sets `SCAN_SERVICE_ENV=production`, which makes the app refuse to boot at all
 (hard `RuntimeException`, not a silent fallback) if `SCAN_SERVICE_ADMIN_API_KEY`
-or `SCAN_SERVICE_EXPORT_SECRET` is missing or still set to its default value —
+is missing or shorter than 32 characters, or `SCAN_SERVICE_EXPORT_SECRET` is
+missing or still set to its default value —
 see "Known limits". For anything shared with anyone else, copy `.env.example`
 to `.env` and set both secrets regardless.
 
@@ -228,7 +229,10 @@ Purge runs opportunistically on every tenth session creation and on demand via `
   `change-me-local-dev-signing` defaults so local setup works with zero config.
   `docker-compose.prod.yml` sets `SCAN_SERVICE_ENV=production`, and in that mode the
   app throws at boot (every request 500s until fixed) if `SCAN_SERVICE_ADMIN_API_KEY`
-  or `SCAN_SERVICE_EXPORT_SECRET` is unset or still equal to its default value.
+  is unset or shorter than 32 characters, or `SCAN_SERVICE_EXPORT_SECRET` is unset or
+  still equal to its default value. In production `/admin/api/builds` always answers
+  404, and an admin Delete scan is written to `admin_log` before the scan's rows
+  (including its access log) are removed; `GET /admin/admin-log` reads it.
 - **Body-size enforcement order**: `post_max_size` must stay set *above*
   `MAX_REQUEST_BODY_BYTES` (8MB). If they're equal, PHP's own SAPI-level check fires
   first, emitting a raw startup Warning that bypasses `set_exception_handler` (a

@@ -122,6 +122,17 @@ CREATE TABLE IF NOT EXISTS app_settings_log (
     after_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS admin_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL,
+    scan_session_id TEXT NOT NULL,
+    property_id TEXT NOT NULL,
+    unit_id TEXT NOT NULL,
+    organisation_id TEXT NOT NULL,
+    client_ip TEXT NOT NULL,
+    occurred_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS photo_360 (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL,

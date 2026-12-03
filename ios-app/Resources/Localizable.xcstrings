@@ -10113,6 +10113,22 @@
                 }
             }
         },
+        "Moment not saved": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Moment not saved. Try again."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Moment niet opgeslagen. Probeer het opnieuw."
+                    }
+                }
+            }
+        },
         "Show ceiling": {
             "localizations": {
                 "en": {

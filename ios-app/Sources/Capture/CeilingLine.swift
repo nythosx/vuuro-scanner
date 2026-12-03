@@ -8,6 +8,11 @@ enum CeilingLine {
     static let liftBandM: Float = 0.3
     static let liftGapM: Float = 0.02
     static let wallNormalY: Float = 0.5
+    static let storeyBinM: Float = 0.1
+    static let storeyGapM: Float = 1.5
+    static let storeyMarginM: Float = 0.1
+    static let storeyMinShare = 0.05
+    static let storeyMinPoints = 50
 
     struct Report: Equatable {
         var straysMoved = 0
@@ -29,6 +34,64 @@ enum CeilingLine {
             let value = heights[gx * nz + gz]
             return value.isNaN ? nil : value
         }
+    }
+
+    struct Levels {
+        let floors: [Float]
+        let fields: [Field?]
+
+        func storey(y: Float) -> Int {
+            var index = 0
+            for (at, floor) in floors.enumerated() where at > 0 && y >= floor - CeilingLine.storeyMarginM {
+                index = at
+            }
+            return index
+        }
+
+        func height(x: Float, y: Float, z: Float) -> Float? {
+            guard y.isFinite, !fields.isEmpty else { return nil }
+            let index = storey(y: y)
+            guard fields.indices.contains(index), let field = fields[index] else { return nil }
+            return field.height(x: x, z: z)
+        }
+    }
+
+    static func storeyFloors(floorHeights: [Float]) -> [Float] {
+        let heights = floorHeights.filter { $0.isFinite }
+        guard !heights.isEmpty else { return [] }
+        var bins: [Int: (count: Int, low: Float)] = [:]
+        for y in heights {
+            let bin = Int((y / storeyBinM).rounded(.down))
+            let entry = bins[bin] ?? (0, y)
+            bins[bin] = (entry.count + 1, min(entry.low, y))
+        }
+        let needed = max(storeyMinPoints, Int((Double(heights.count) * storeyMinShare).rounded(.up)))
+        let strong = bins.filter { $0.value.count >= needed }.sorted { $0.key < $1.key }
+        var floors: [Float] = []
+        var last: Float?
+        for (_, entry) in strong {
+            let y = entry.low
+            if let last, y - last < storeyGapM { continue }
+            floors.append(y)
+            last = y
+        }
+        return floors
+    }
+
+    static func levels(ceilingPoints points: [SIMD3<Float>], floorHeights: [Float]) -> Levels? {
+        let floors = storeyFloors(floorHeights: floorHeights)
+        guard floors.count > 1 else {
+            guard let single = field(ceilingPoints: points) else { return nil }
+            return Levels(floors: floors, fields: [single])
+        }
+        let split = Levels(floors: floors, fields: Array(repeating: nil, count: floors.count))
+        var groups = [[SIMD3<Float>]](repeating: [], count: floors.count)
+        for point in points where point.y.isFinite {
+            groups[split.storey(y: point.y)].append(point)
+        }
+        let fields = groups.map { field(ceilingPoints: $0) }
+        guard fields.contains(where: { $0 != nil }) else { return nil }
+        return Levels(floors: floors, fields: fields)
     }
 
     static func field(ceilingPoints points: [SIMD3<Float>]) -> Field? {
@@ -114,6 +177,10 @@ enum CeilingLine {
     }
 
     static func trim(world: inout [Float], indices: [UInt32], field: Field) -> Report {
+        trim(world: &world, indices: indices, levels: Levels(floors: [], fields: [field]))
+    }
+
+    static func trim(world: inout [Float], indices: [UInt32], levels: Levels) -> Report {
         var report = Report()
         let vertexCount = world.count / 3
         guard vertexCount > 0, indices.count >= 3 else { return report }
@@ -152,7 +219,7 @@ enum CeilingLine {
         }
         for id in 0..<count where used[id] {
             let first = members[id][0]
-            top[id] = field.height(x: world[first * 3], z: world[first * 3 + 2])
+            top[id] = levels.height(x: world[first * 3], y: y[id], z: world[first * 3 + 2])
             if let ceiling = top[id], y[id] > ceiling + strayM {
                 y[id] = ceiling
                 report.straysMoved += 1
@@ -164,8 +231,8 @@ enum CeilingLine {
             return SIMD3<Float>(world[first * 3], y[id], world[first * 3 + 2])
         }
         var wallVertex = [Bool](repeating: false, count: count)
-        var edgeCounts: [UInt64: Int] = [:]
-        edgeCounts.reserveCapacity(indices.count)
+        var edgeKeys: [UInt64] = []
+        edgeKeys.reserveCapacity(indices.count)
         func edgeKey(_ a: Int, _ b: Int) -> UInt64 {
             let low = UInt64(min(a, b))
             let high = UInt64(max(a, b))
@@ -189,12 +256,12 @@ enum CeilingLine {
                 wallVertex[ib] = true
                 wallVertex[ic] = true
             }
-            edgeCounts[edgeKey(ia, ib), default: 0] += 1
-            edgeCounts[edgeKey(ib, ic), default: 0] += 1
-            edgeCounts[edgeKey(ic, ia), default: 0] += 1
+            edgeKeys.append(edgeKey(ia, ib))
+            edgeKeys.append(edgeKey(ib, ic))
+            edgeKeys.append(edgeKey(ic, ia))
         }
         var edge = [Bool](repeating: false, count: count)
-        for (key, times) in edgeCounts where times == 1 {
+        for key in singleEdges(&edgeKeys) {
             edge[Int(key >> 32)] = true
             edge[Int(key & 0xFFFF_FFFF)] = true
         }
@@ -212,6 +279,23 @@ enum CeilingLine {
             }
         }
         return report
+    }
+
+    static func singleEdges(_ keys: inout [UInt64]) -> [UInt64] {
+        keys.sort()
+        var single: [UInt64] = []
+        var at = 0
+        while at < keys.count {
+            var next = at + 1
+            while next < keys.count && keys[next] == keys[at] {
+                next += 1
+            }
+            if next - at == 1 {
+                single.append(keys[at])
+            }
+            at = next
+        }
+        return single
     }
 
     private static func simd_cross3(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> SIMD3<Float> {

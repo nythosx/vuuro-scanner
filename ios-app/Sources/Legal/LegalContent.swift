@@ -53,7 +53,7 @@ enum LegalDocument {
     static let privacyPolicy: [LegalSection] = [
         LegalSection(
             heading: "1. What we collect",
-            body: "When you use Vuuro Scan, the app collects: the property, unit, and organisation identifiers you enter; room geometry captured by RoomPlan (walls, floors, openings, and object positions); any photos and notes you attach; the approximate device location at the time of a scan, if you allow it (this is optional — declining it only skips the location, the scan still works); and technical data needed to operate the session, such as your access token and diagnostic logs stored on your own device."
+            body: "When you use Vuuro Scan, the app collects: the property, unit, and organisation identifiers you enter; room geometry captured by RoomPlan (walls, floors, openings, and object positions); any photos and notes you attach; the device location (latitude, longitude and accuracy as reported by the phone) at the time of a scan, if you allow it (this is optional — declining it only skips the location, the scan still works); and technical data needed to operate the session, such as your access token and diagnostic logs stored on your own device."
         ),
         LegalSection(
             heading: "2. How it's used",

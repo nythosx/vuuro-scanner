@@ -4,21 +4,64 @@
   var NS = 'http://www.w3.org/2000/svg';
   var GAP_M = 0.4;
   var MIN_VIEWPORT = 240;
-  var VIEWPORT_PADDING = 16;
-  var PADDING = 24;
   var MARKER_RADIUS_PX = 7;
   var CLUSTER_RADIUS_PX = 11;
   var CLUSTER_DISTANCE_PX = 26;
   var HIT_RADIUS_PX = 22;
   var STAND_RADIUS_PX = 12;
-  var FLOOR_ROW_PX = 48;
-  var TOTAL_PX = 30;
-  var AREA_LINE_PX = 16;
   var selectedFloor = null;
   var ROTATE_GAIN = 1.2;
   var MIN_DIMENSION_EDGE_PX = 36;
-  var DIMENSION_INSET_PX = 11;
   var COLLINEAR_DEG = 4;
+  var DIM_GUTTER_PX = 70;
+  var TITLE_PX = 66;
+  var TOP_RESERVE_PX = 84;
+  var TOP_RESERVE_FLOORS_PX = 96;
+  var BOTTOM_RESERVE_PX = 52;
+  var SIDE_RESERVE_PX = 8;
+  var SEAM_OVERLAP_M = 0.015;
+  var TOTAL_ROW_PX = 22;
+  var LABEL_GRID = 24;
+  var LABEL_CLEAR_M = 1.2;
+  var LABEL_DOOR_CLEAR_M = 1.3;
+  var GRID_PX = 20;
+  var EXTERIOR_WALL_M = 0.2;
+  var INTERIOR_WALL_M = 0.1;
+  var SHARED_WALL_GAP_M = 0.35;
+  var SHARED_MIN_OVERLAP_M = 0.2;
+  var SHARED_MIN_SHARE = 0.5;
+  var OPENING_WALL_DISTANCE_M = 0.6;
+  var OPENING_SAME_M = 0.4;
+  var DOOR_LEAF_M = 0.8;
+  var WINDOW_WIDTH_M = 1.0;
+  var OPENING_WIDTH_M = 0.7;
+  var DIMENSION_AXIS_DEG = 8;
+  var DIMENSION_MERGE_M = 0.25;
+  var DIMENSION_MIN_SPAN_M = 0.3;
+  var DIMENSION_OFFSET_PX = 14;
+  var FILLS = { living: '#f2d3a8', bed: '#f7c98f', wet: '#c8dcef', circ: '#fbe3c7', utility: '#cfcfcf' };
+  var UNTYPED_FILLS = ['#fbe3c7', '#dcd6cc', '#e6dcef', '#dfe8d2'];
+  var TYPE_GROUPS = {
+    living_room: 'living', dining_room: 'living', office: 'living',
+    bedroom: 'bed', guest_room: 'bed',
+    kitchen: 'wet', bathroom: 'wet', laundry_room: 'wet',
+    hallway: 'circ', walk_in_closet: 'circ',
+    garage: 'utility', storage_room: 'utility', basement: 'utility', attic: 'utility', balcony: 'utility'
+  };
+
+  function planPose(room) {
+    var pose = room && room.plan_pose;
+    if (!pose || !Array.isArray(pose.origin_m) || pose.origin_m.length < 2) {
+      return null;
+    }
+    var ox = Number(pose.origin_m[0]);
+    var oz = Number(pose.origin_m[1]);
+    var rotation = Number(pose.rotation_rad);
+    if (!isFinite(ox) || !isFinite(oz) || !isFinite(rotation)) {
+      return null;
+    }
+    return { ox: ox, oz: oz, cos: Math.cos(rotation), sin: Math.sin(rotation) };
+  }
 
   function placedRooms(rooms) {
     var placed = [];
@@ -44,7 +87,13 @@
       var minLocalX = Math.min.apply(null, xs);
       var width = Math.max.apply(null, xs) - minLocalX;
       var ox, oz;
-      if (allHaveOrigin) {
+      var pose = planPose(room);
+      var origin = room.structure_origin_m;
+      var hasOrigin = Array.isArray(origin) && origin.length === 2 && isFinite(Number(origin[0])) && isFinite(Number(origin[1]));
+      if (pose) {
+        ox = pose.ox;
+        oz = pose.oz;
+      } else if (hasOrigin && (allHaveOrigin || typeof room.plan_group === 'string')) {
         ox = Number(room.structure_origin_m[0]) || 0;
         oz = Number(room.structure_origin_m[1]) || 0;
       } else {
@@ -52,10 +101,21 @@
         oz = 0;
         cursorX += width + GAP_M;
       }
-      var points = outline.map(function (p) {
-        return [Number(p[0]) + ox, Number(p[1]) + oz];
-      });
-      placed.push({ index: i, room: room, points: points, ox: ox, oz: oz });
+      var place = pose
+        ? (function (pose) {
+          return function (p) {
+            var x = Number(p[0]);
+            var z = Number(p[1]);
+            return [x * pose.cos - z * pose.sin + pose.ox, x * pose.sin + z * pose.cos + pose.oz];
+          };
+        })(pose)
+        : (function (ox, oz) {
+          return function (p) {
+            return [Number(p[0]) + ox, Number(p[1]) + oz];
+          };
+        })(ox, oz);
+      var points = outline.map(place);
+      placed.push({ index: i, room: room, points: points, ox: ox, oz: oz, place: place });
     }
     return placed;
   }
@@ -76,6 +136,24 @@
     return { minX: minX, minZ: minZ, maxX: maxX, maxZ: maxZ };
   }
 
+  function hasPlan(rooms) {
+    return placedRooms(rooms).length > 0;
+  }
+
+  function totalText(placed, floors) {
+    var floorM2 = placed.reduce(function (sum, item) { return sum + roomAreaM2(item); }, 0);
+    if (floors.length <= 1) {
+      return floorM2 > 0 ? window.TourStrings.t('plan_total') + ' ' + formatArea(floorM2) : '';
+    }
+    var propertyM2 = floors.reduce(function (sum, group) { return sum + group.areaM2; }, 0);
+    if (propertyM2 <= 0) {
+      return '';
+    }
+    var name = selectedFloorLabel(floors);
+    return window.TourStrings.t('plan_total_floor').replace('{floor}', name) + ' ' + formatArea(floorM2)
+      + ' · ' + window.TourStrings.t('plan_total_property') + ' ' + formatArea(propertyM2);
+  }
+
   function renderPlan(viewport, rooms, onRoomTap, onPhotoTap, onStandTap) {
     var placed = placedRooms(rooms);
     if (placed.length === 0) {
@@ -94,33 +172,26 @@
 
     var svg = document.createElementNS(NS, 'svg');
     svg.classList.add('tour-plan-svg');
-    svg.setAttribute('role', 'img');
+    svg.setAttribute('role', 'group');
     svg.setAttribute('aria-label', window.TourStrings.t('plan_aria'));
     viewport.appendChild(svg);
-
-    var totalM2 = placed.reduce(function (sum, item) { return sum + roomAreaM2(item); }, 0);
-    var totalCaption = null;
-    if (totalM2 > 0) {
-      totalCaption = document.createElement('div');
-      totalCaption.className = 'tour-plan-total';
-      totalCaption.textContent = window.TourStrings.t('plan_total') + ' ' + formatArea(totalM2);
-      viewport.appendChild(totalCaption);
-    }
 
     if (floors.length > 1) {
       floorRow = buildFloorRow(floors, function (key) {
         selectedFloor = key;
         if (svg.parentNode) svg.parentNode.removeChild(svg);
-        if (totalCaption && totalCaption.parentNode) totalCaption.parentNode.removeChild(totalCaption);
         if (floorRow.parentNode) floorRow.parentNode.removeChild(floorRow);
         renderPlan(viewport, rooms, onRoomTap, onPhotoTap, onStandTap);
       });
       viewport.appendChild(floorRow);
     }
 
-    var rect = viewport.getBoundingClientRect();
-    var availableW = Math.max(MIN_VIEWPORT, rect.width - VIEWPORT_PADDING);
-    var availableH = Math.max(MIN_VIEWPORT, rect.height - VIEWPORT_PADDING - (floorRow ? FLOOR_ROW_PX * 2 : 0) - (totalCaption ? TOTAL_PX : 0));
+    var canvasW = Math.max(MIN_VIEWPORT, viewport.clientWidth || viewport.getBoundingClientRect().width);
+    var canvasH = Math.max(MIN_VIEWPORT, viewport.clientHeight || viewport.getBoundingClientRect().height);
+    var topReserve = floorRow ? TOP_RESERVE_FLOORS_PX : TOP_RESERVE_PX;
+    var edge = DIM_GUTTER_PX;
+    var areaW = canvasW - SIDE_RESERVE_PX * 2;
+    var areaH = canvasH - topReserve - BOTTOM_RESERVE_PX - TITLE_PX;
 
     var align = alignmentAngle(placed);
     var alignCos = Math.cos(align);
@@ -133,37 +204,56 @@
     }));
     var planW = Math.max(bounds.maxX - bounds.minX, 0.1);
     var planH = Math.max(bounds.maxZ - bounds.minZ, 0.1);
-    var fit = fitPlan(planW, planH, availableW - PADDING * 2, availableH - PADDING * 2);
+    var fit = fitPlan(planW, planH, Math.max(areaW - edge * 2, 60), Math.max(areaH - edge * 2, 60));
     var scale = fit.scale;
-    var canvasW = (fit.rotated ? planH : planW) * scale + PADDING * 2;
-    var canvasH = (fit.rotated ? planW : planH) * scale + PADDING * 2;
+    var drawW = (fit.rotated ? planH : planW) * scale;
+    var drawH = (fit.rotated ? planW : planH) * scale;
+    var offsetX = (canvasW - drawW) / 2;
+    var offsetY = topReserve + edge + Math.max(0, (areaH - edge * 2 - drawH) / 2);
 
-    svg.setAttribute('width', canvasW);
-    svg.setAttribute('height', canvasH);
-    svg.setAttribute('viewBox', '0 0 ' + canvasW + ' ' + canvasH);
+    svg.setAttribute('width', canvasW.toFixed(0));
+    svg.setAttribute('height', canvasH.toFixed(0));
+    svg.setAttribute('viewBox', '0 0 ' + canvasW.toFixed(1) + ' ' + canvasH.toFixed(1));
 
-    function toPx(raw) {
-      var point = aligned(raw);
+    function alignedToPx(point) {
       if (fit.rotated) {
         return [
-          (bounds.maxZ - point[1]) * scale + PADDING,
-          (point[0] - bounds.minX) * scale + PADDING
+          (bounds.maxZ - point[1]) * scale + offsetX,
+          (point[0] - bounds.minX) * scale + offsetY
         ];
       }
       return [
-        (point[0] - bounds.minX) * scale + PADDING,
-        (point[1] - bounds.minZ) * scale + PADDING
+        (point[0] - bounds.minX) * scale + offsetX,
+        (point[1] - bounds.minZ) * scale + offsetY
       ];
     }
-
-    placed.forEach(function (item) {
-      var points = item.points.map(function (p) {
+    function toPx(raw) {
+      return alignedToPx(aligned(raw));
+    }
+    function pointsAttr(list) {
+      return list.map(function (p) {
         var q = toPx(p);
         return q[0].toFixed(1) + ',' + q[1].toFixed(1);
       }).join(' ');
+    }
 
-      var poly = document.createElementNS(NS, 'polygon');
-      poly.setAttribute('points', points);
+    svg.appendChild(planDefs());
+    var paper = svgNode('rect', { x: 0, y: 0, width: canvasW.toFixed(1), height: canvasH.toFixed(1), fill: 'url(#tour-plan-grid)' });
+    paper.classList.add('tour-plan-paper');
+    svg.appendChild(paper);
+
+    var shared = sharedEdges(placed);
+    var fills = svgNode('g', {});
+    var walls = svgNode('g', { filter: 'url(#tour-plan-wall-shadow)' });
+    walls.classList.add('tour-plan-walls');
+    var openEdges = svgNode('g', {});
+    var openingsGroup = svgNode('g', {});
+    openingsGroup.classList.add('tour-plan-openings');
+    var labels = svgNode('g', {});
+    labels.classList.add('tour-plan-labels');
+
+    placed.forEach(function (item) {
+      var poly = svgNode('polygon', { points: pointsAttr(item.points), fill: roomFill(item.room) });
       poly.classList.add('tour-plan-room');
       if (item.room.overlap === true) {
         poly.classList.add('tour-plan-room-overlap');
@@ -171,7 +261,6 @@
       poly.setAttribute('tabindex', '0');
       poly.setAttribute('role', 'button');
       poly.setAttribute('aria-label', item.room.label || '');
-
       (function (roomIndex) {
         poly.addEventListener('click', function () {
           onRoomTap(roomIndex);
@@ -183,39 +272,68 @@
           }
         });
       })(item.index);
+      fills.appendChild(poly);
 
-      svg.appendChild(poly);
-      renderDimensions(svg, item.points.map(toPx), item.points);
+      drawRoomWalls(walls, openEdges, item, shared, toPx, scale);
 
-      var cx = 0;
-      var cy = 0;
-      item.points.forEach(function (p) {
-        cx += p[0];
-        cy += p[1];
-      });
-      var centroid = toPx([cx / item.points.length, cy / item.points.length]);
-
-      var text = document.createElementNS(NS, 'text');
-      text.setAttribute('x', centroid[0].toFixed(1));
-      text.setAttribute('y', centroid[1].toFixed(1));
-      text.setAttribute('text-anchor', 'middle');
-      text.setAttribute('dominant-baseline', 'middle');
-      text.classList.add('tour-plan-label');
-      text.textContent = item.room.label || '';
-      svg.appendChild(text);
-
+      var centre = labelPoint(item);
+      var at = toPx(centre);
       var area = roomAreaM2(item);
+      var factor = Math.max(0.7, Math.min(1.2, scale / 50));
+      var nameSize = (area > 0 && area < 4 ? 11 : 16) * factor;
+      var areaSize = (area > 0 && area < 4 ? 10 : 12) * factor;
+      var name = svgNode('text', { x: at[0].toFixed(1), y: (at[1] + nameSize * 0.35 - (area > 0 ? areaSize / 2 : 0)).toFixed(1), 'text-anchor': 'middle', 'font-size': nameSize.toFixed(1) });
+      name.classList.add('tour-plan-label');
+      name.textContent = item.room.label || '';
+      labels.appendChild(name);
       if (area > 0) {
-        var areaText = document.createElementNS(NS, 'text');
-        areaText.setAttribute('x', centroid[0].toFixed(1));
-        areaText.setAttribute('y', (centroid[1] + AREA_LINE_PX).toFixed(1));
-        areaText.setAttribute('text-anchor', 'middle');
-        areaText.setAttribute('dominant-baseline', 'middle');
+        var areaText = svgNode('text', { x: at[0].toFixed(1), y: (at[1] + nameSize * 0.35 + areaSize / 2 + 3).toFixed(1), 'text-anchor': 'middle', 'font-size': areaSize.toFixed(1) });
         areaText.classList.add('tour-plan-area');
         areaText.textContent = formatArea(area);
-        svg.appendChild(areaText);
+        labels.appendChild(areaText);
       }
     });
+
+    var drawnOpenings = [];
+    placed.forEach(function (item) {
+      var openings = Array.isArray(item.room.openings) ? item.room.openings : [];
+      openings.forEach(function (opening) {
+        var placedOpening = placeOpening(item, opening, shared, drawnOpenings);
+        if (placedOpening) {
+          drawOpening(openingsGroup, placedOpening, toPx, pointsAttr, scale);
+        }
+      });
+    });
+
+    svg.appendChild(fills);
+    svg.appendChild(walls);
+    svg.appendChild(openEdges);
+    svg.appendChild(openingsGroup);
+    svg.appendChild(labels);
+    svg.appendChild(dimensionChains(placed, shared, aligned, alignedToPx, bounds, scale));
+
+    var titleTop = offsetY + drawH + edge;
+    var heading = floors.length > 1 ? selectedFloorLabel(floors) : floorName(placed[0].room);
+    var subtitleY = titleTop + (heading ? 40 : 22);
+    if (heading) {
+      var title = svgNode('text', { x: (canvasW / 2).toFixed(1), y: (titleTop + 22).toFixed(1), 'text-anchor': 'middle' });
+      title.classList.add('tour-plan-title');
+      title.textContent = heading;
+      svg.appendChild(title);
+    }
+    var total = totalText(placed, floors);
+    if (total) {
+      var subtitle = svgNode('text', { x: (canvasW / 2).toFixed(1), y: subtitleY.toFixed(1), 'text-anchor': 'middle' });
+      subtitle.classList.add('tour-plan-total');
+      subtitle.textContent = total;
+      subtitle.setAttribute('font-size', fittedFont(12, canvasW, total.length, 0.55).toFixed(1));
+      svg.appendChild(subtitle);
+    }
+    var footer = svgNode('text', { x: (canvasW / 2).toFixed(1), y: (titleTop + TITLE_PX - 6).toFixed(1), 'text-anchor': 'middle' });
+    footer.classList.add('tour-plan-footer');
+    footer.textContent = window.TourStrings.t('plan_footer');
+    footer.setAttribute('font-size', fittedFont(9, canvasW, footer.textContent.length, 0.5).toFixed(1));
+    svg.appendChild(footer);
 
     var standPhotoIds = {};
     if (typeof onStandTap === 'function') {
@@ -226,6 +344,502 @@
     }
 
     return true;
+  }
+
+  function fittedFont(size, width, characters, glyphRatio) {
+    return Math.max(5, Math.min(size, (width - 16) / Math.max(1, characters * glyphRatio)));
+  }
+
+  function svgNode(name, attributes) {
+    var node = document.createElementNS(NS, name);
+    Object.keys(attributes).forEach(function (key) {
+      node.setAttribute(key, String(attributes[key]));
+    });
+    return node;
+  }
+
+  function planDefs() {
+    var defs = svgNode('defs', {});
+    var pattern = svgNode('pattern', { id: 'tour-plan-grid', width: GRID_PX, height: GRID_PX, patternUnits: 'userSpaceOnUse' });
+    pattern.appendChild(svgNode('rect', { x: 0, y: 0, width: GRID_PX, height: GRID_PX, fill: '#ffffff' }));
+    pattern.appendChild(svgNode('path', { d: 'M ' + GRID_PX + ' 0 L 0 0 0 ' + GRID_PX, fill: 'none', stroke: '#e4e4e4', 'stroke-width': 0.6 }));
+    defs.appendChild(pattern);
+    var filter = svgNode('filter', { id: 'tour-plan-wall-shadow', x: '-5%', y: '-5%', width: '115%', height: '115%' });
+    filter.appendChild(svgNode('feDropShadow', { dx: 1, dy: 2, stdDeviation: 1.5, 'flood-color': '#000000', 'flood-opacity': 0.25 }));
+    defs.appendChild(filter);
+    [['tour-plan-arrow-start', 'M 7 0.5 L 0.5 3.5 L 7 6.5'], ['tour-plan-arrow-end', 'M 0 0.5 L 6.5 3.5 L 0 6.5']].forEach(function (marker, index) {
+      var node = svgNode('marker', { id: marker[0], markerWidth: 7, markerHeight: 7, refX: index === 0 ? 0.5 : 6.5, refY: 3.5, orient: 'auto', markerUnits: 'userSpaceOnUse' });
+      node.appendChild(svgNode('path', { d: marker[1], fill: 'none', stroke: '#111111', 'stroke-width': 0.9 }));
+      defs.appendChild(node);
+    });
+    return defs;
+  }
+
+  function roomFill(room) {
+    var type = typeof room.room_type === 'string' ? room.room_type : '';
+    var group = TYPE_GROUPS[type];
+    if (group) {
+      return FILLS[group];
+    }
+    var key = String(room.room_id || room.label || '');
+    if (key === '') {
+      return FILLS.circ;
+    }
+    var hash = 0;
+    for (var i = 0; i < key.length; i++) {
+      hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+    }
+    return UNTYPED_FILLS[hash % UNTYPED_FILLS.length];
+  }
+
+  function openEdgeSet(room, count) {
+    var set = {};
+    (Array.isArray(room.open_edges) ? room.open_edges : []).forEach(function (index) {
+      if (typeof index === 'number' && index >= 0 && index < count) {
+        set[index] = true;
+      }
+    });
+    return set;
+  }
+
+  function edgesOf(points) {
+    var list = [];
+    for (var i = 0; i < points.length; i++) {
+      var a = points[i];
+      var b = points[(i + 1) % points.length];
+      var length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (length < 1e-4) {
+        continue;
+      }
+      list.push({ index: i, a: a, b: b, length: length, u: [(b[0] - a[0]) / length, (b[1] - a[1]) / length] });
+    }
+    return list;
+  }
+
+  function signedArea(points) {
+    var sum = 0;
+    for (var i = 0; i < points.length; i++) {
+      var a = points[i];
+      var b = points[(i + 1) % points.length];
+      sum += a[0] * b[1] - b[0] * a[1];
+    }
+    return sum / 2;
+  }
+
+  function labelPoint(item) {
+    var points = item.points;
+    var centroid = areaCentroid(points);
+    if (points.length < 3) {
+      return centroid;
+    }
+    var avoid = (Array.isArray(item.room.openings) ? item.room.openings : []).filter(function (opening) {
+      return opening && Array.isArray(opening.position_m) && opening.position_m.length >= 2 && isFinite(opening.position_m[0]) && isFinite(opening.position_m[1]);
+    }).map(function (opening) {
+      return item.place([Number(opening.position_m[0]), Number(opening.position_m[1])]);
+    });
+    function scoreAt(p) {
+      var score = Math.min(edgeDistance(p, points), LABEL_CLEAR_M);
+      avoid.forEach(function (q) {
+        var d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+        if (d < LABEL_DOOR_CLEAR_M) {
+          score -= LABEL_DOOR_CLEAR_M - d;
+        }
+      });
+      return score - Math.hypot(p[0] - centroid[0], p[1] - centroid[1]) * 0.05;
+    }
+    var best = insidePolygon(centroid, points) ? centroid : null;
+    var bestScore = best ? scoreAt(centroid) : -Infinity;
+    var box = boundsOf([{ points: points }]);
+    for (var i = 0; i <= LABEL_GRID; i++) {
+      for (var j = 0; j <= LABEL_GRID; j++) {
+        var p = [box.minX + (box.maxX - box.minX) * i / LABEL_GRID, box.minZ + (box.maxZ - box.minZ) * j / LABEL_GRID];
+        if (!insidePolygon(p, points)) {
+          continue;
+        }
+        var score = scoreAt(p);
+        if (score > bestScore) {
+          bestScore = score;
+          best = p;
+        }
+      }
+    }
+    return best || centroid;
+  }
+
+  function insidePolygon(p, points) {
+    var inside = false;
+    for (var i = 0, j = points.length - 1; i < points.length; j = i++) {
+      var a = points[i];
+      var b = points[j];
+      if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  function edgeDistance(p, points) {
+    var best = Infinity;
+    for (var i = 0; i < points.length; i++) {
+      var a = points[i];
+      var b = points[(i + 1) % points.length];
+      var dx = b[0] - a[0];
+      var dz = b[1] - a[1];
+      var len = dx * dx + dz * dz;
+      var t = len > 0 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / len)) : 0;
+      best = Math.min(best, Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dz));
+    }
+    return best;
+  }
+
+  function areaCentroid(points) {
+    var area = signedArea(points);
+    if (Math.abs(area) < 1e-6) {
+      var sx = 0;
+      var sz = 0;
+      points.forEach(function (p) { sx += p[0]; sz += p[1]; });
+      return [sx / points.length, sz / points.length];
+    }
+    var cx = 0;
+    var cz = 0;
+    for (var i = 0; i < points.length; i++) {
+      var a = points[i];
+      var b = points[(i + 1) % points.length];
+      var cross = a[0] * b[1] - b[0] * a[1];
+      cx += (a[0] + b[0]) * cross;
+      cz += (a[1] + b[1]) * cross;
+    }
+    return [cx / (6 * area), cz / (6 * area)];
+  }
+
+  function sharedEdges(placed) {
+    var shared = {};
+    var parallel = Math.sin(COLLINEAR_DEG * Math.PI / 180);
+    var edgeLists = placed.map(function (item) { return edgesOf(item.points); });
+    placed.forEach(function (item, i) {
+      edgeLists[i].forEach(function (wall) {
+        for (var j = 0; j < placed.length; j++) {
+          if (j === i) continue;
+          for (var k = 0; k < edgeLists[j].length; k++) {
+            var other = edgeLists[j][k];
+            if (Math.abs(wall.u[0] * other.u[1] - wall.u[1] * other.u[0]) > parallel) continue;
+            var n = [-wall.u[1], wall.u[0]];
+            var da = (other.a[0] - wall.a[0]) * n[0] + (other.a[1] - wall.a[1]) * n[1];
+            var db = (other.b[0] - wall.a[0]) * n[0] + (other.b[1] - wall.a[1]) * n[1];
+            if (Math.abs(da) > SHARED_WALL_GAP_M || Math.abs(db) > SHARED_WALL_GAP_M) continue;
+            var ta = (other.a[0] - wall.a[0]) * wall.u[0] + (other.a[1] - wall.a[1]) * wall.u[1];
+            var tb = (other.b[0] - wall.a[0]) * wall.u[0] + (other.b[1] - wall.a[1]) * wall.u[1];
+            var overlap = Math.min(wall.length, Math.max(ta, tb)) - Math.max(0, Math.min(ta, tb));
+            if (overlap >= Math.max(SHARED_MIN_OVERLAP_M, wall.length * SHARED_MIN_SHARE)) {
+              shared[item.index + ':' + wall.index] = Math.max(Math.abs(da), Math.abs(db));
+              return;
+            }
+          }
+        }
+      });
+    });
+    return shared;
+  }
+
+  function wallThicknessM(shared, roomIndex, edgeIndex) {
+    return isShared(shared, roomIndex, edgeIndex) ? INTERIOR_WALL_M : EXTERIOR_WALL_M;
+  }
+
+  function isShared(shared, roomIndex, edgeIndex) {
+    return Object.prototype.hasOwnProperty.call(shared, roomIndex + ':' + edgeIndex);
+  }
+
+  function seamOuterM(shared, roomIndex, edgeIndex) {
+    var gap = isShared(shared, roomIndex, edgeIndex) ? Number(shared[roomIndex + ':' + edgeIndex]) : 0;
+    var half = wallThicknessM(shared, roomIndex, edgeIndex) / 2;
+    return gap > 0 ? Math.max(half, gap / 2 + SEAM_OVERLAP_M) : half;
+  }
+
+  function edgeRuns(edges, test) {
+    var runs = [];
+    var current = null;
+    edges.forEach(function (edge, k) {
+      if (!test(edge)) {
+        current = null;
+        return;
+      }
+      if (current && k > 0 && test(edges[k - 1])) {
+        current.points.push(edge.b);
+        return;
+      }
+      current = { points: [edge.a, edge.b], closed: false };
+      runs.push(current);
+    });
+    if (runs.length > 0 && edges.length > 0 && edges.every(test)) {
+      runs[0].points.pop();
+      runs[0].closed = true;
+      return runs;
+    }
+    if (runs.length > 1 && test(edges[0]) && test(edges[edges.length - 1])) {
+      var last = runs.pop();
+      runs[0].points = last.points.concat(runs[0].points.slice(1));
+    }
+    return runs;
+  }
+
+  function drawRoomWalls(walls, openEdges, item, shared, toPx, scale) {
+    var open = openEdgeSet(item.room, item.points.length);
+    var edges = edgesOf(item.points);
+    var inwardSign = signedArea(item.points) >= 0 ? 1 : -1;
+    function pathAttr(points) {
+      return points.map(function (p) {
+        var q = toPx(p);
+        return q[0].toFixed(1) + ',' + q[1].toFixed(1);
+      }).join(' ');
+    }
+    function stroke(runs, widthM, cap) {
+      runs.forEach(function (run) {
+        var node = svgNode(run.closed ? 'polygon' : 'polyline', { points: pathAttr(run.points), 'stroke-width': (widthM * scale).toFixed(2), 'stroke-linecap': cap });
+        node.classList.add('tour-plan-wall-line');
+        walls.appendChild(node);
+      });
+    }
+    edges.forEach(function (edge) {
+      if (open[edge.index]) {
+        var a = toPx(edge.a);
+        var b = toPx(edge.b);
+        var dashed = svgNode('line', { x1: a[0].toFixed(1), y1: a[1].toFixed(1), x2: b[0].toFixed(1), y2: b[1].toFixed(1) });
+        dashed.classList.add('tour-plan-open-edge');
+        openEdges.appendChild(dashed);
+        return;
+      }
+      var outer = seamOuterM(shared, item.index, edge.index);
+      if (isShared(shared, item.index, edge.index) && outer > INTERIOR_WALL_M / 2) {
+        var out = [edge.u[1] * inwardSign, -edge.u[0] * inwardSign];
+        var seam = svgNode('polygon', { points: pathAttr([
+          edge.a,
+          edge.b,
+          [edge.b[0] + out[0] * outer, edge.b[1] + out[1] * outer],
+          [edge.a[0] + out[0] * outer, edge.a[1] + out[1] * outer]
+        ]) });
+        seam.classList.add('tour-plan-wall-fill');
+        walls.appendChild(seam);
+      }
+    });
+    stroke(edgeRuns(edges, function (edge) { return !open[edge.index]; }), INTERIOR_WALL_M, 'butt');
+    stroke(edgeRuns(edges, function (edge) { return !open[edge.index] && !isShared(shared, item.index, edge.index); }), EXTERIOR_WALL_M, 'square');
+  }
+
+  function placeOpening(item, opening, shared, drawn) {
+    var category = opening && opening.category;
+    var pos = opening && Array.isArray(opening.position_m) ? opening.position_m : null;
+    if (['door', 'window', 'opening'].indexOf(category) === -1 || !pos || pos.length < 2) {
+      return null;
+    }
+    var at = item.place(pos);
+    var px = at[0];
+    var pz = at[1];
+    if (!isFinite(px) || !isFinite(pz)) {
+      return null;
+    }
+    var best = null;
+    edgesOf(item.points).forEach(function (wall) {
+      var t = Math.max(0, Math.min(wall.length, (px - wall.a[0]) * wall.u[0] + (pz - wall.a[1]) * wall.u[1]));
+      var qx = wall.a[0] + wall.u[0] * t;
+      var qz = wall.a[1] + wall.u[1] * t;
+      var distance = Math.hypot(px - qx, pz - qz);
+      if (!best || distance < best.distance) {
+        best = { wall: wall, t: t, distance: distance, mid: [qx, qz] };
+      }
+    });
+    if (!best || best.distance > OPENING_WALL_DISTANCE_M) {
+      return null;
+    }
+    for (var i = 0; i < drawn.length; i++) {
+      if (drawn[i].category === category && Math.hypot(drawn[i].mid[0] - best.mid[0], drawn[i].mid[1] - best.mid[1]) < OPENING_SAME_M) {
+        return null;
+      }
+    }
+    var measured = Number(opening.width_m);
+    var width = isFinite(measured) && measured > 0
+      ? (category === 'door' ? Math.max(0.6, Math.min(1.2, measured)) : measured)
+      : (category === 'door' ? DOOR_LEAF_M : (category === 'window' ? WINDOW_WIDTH_M : OPENING_WIDTH_M));
+    width = Math.min(width, best.wall.length);
+    var inwardSign = signedArea(item.points) >= 0 ? 1 : -1;
+    var u = best.wall.u;
+    var result = {
+      category: category,
+      mid: best.mid,
+      u: u,
+      inward: [-u[1] * inwardSign, u[0] * inwardSign],
+      width: width,
+      wallHalf: wallThicknessM(shared, item.index, best.wall.index) / 2,
+      outerHalf: seamOuterM(shared, item.index, best.wall.index)
+    };
+    drawn.push(result);
+    return result;
+  }
+
+  function drawOpening(group, opening, toPx, pointsAttr, scale) {
+    var m = opening.mid;
+    var u = opening.u;
+    var n = opening.inward;
+    var half = opening.width / 2;
+    var inside = opening.wallHalf + 0.02;
+    var outside = Math.max(opening.wallHalf, opening.outerHalf) + 0.02;
+    function at(along, side) {
+      return [m[0] + u[0] * along + n[0] * side, m[1] + u[1] * along + n[1] * side];
+    }
+    var punch = svgNode('polygon', { points: pointsAttr([at(-half, -outside), at(half, -outside), at(half, inside), at(-half, inside)]) });
+    punch.classList.add('tour-plan-opening-punch');
+    group.appendChild(punch);
+    if (opening.category === 'door') {
+      var hinge = toPx(at(-half, 0));
+      var tip = toPx(at(half, 0));
+      var swing = toPx([m[0] - u[0] * half + n[0] * opening.width, m[1] - u[1] * half + n[1] * opening.width]);
+      var radius = opening.width * scale;
+      var cross = (tip[0] - hinge[0]) * (swing[1] - hinge[1]) - (tip[1] - hinge[1]) * (swing[0] - hinge[0]);
+      var leaf = svgNode('line', { x1: hinge[0].toFixed(1), y1: hinge[1].toFixed(1), x2: swing[0].toFixed(1), y2: swing[1].toFixed(1) });
+      leaf.classList.add('tour-plan-door');
+      group.appendChild(leaf);
+      var arc = svgNode('path', { d: 'M ' + tip[0].toFixed(1) + ' ' + tip[1].toFixed(1) + ' A ' + radius.toFixed(1) + ' ' + radius.toFixed(1) + ' 0 0 ' + (cross > 0 ? 1 : 0) + ' ' + swing[0].toFixed(1) + ' ' + swing[1].toFixed(1) });
+      arc.classList.add('tour-plan-door');
+      group.appendChild(arc);
+      drawJambs(group, [at(-half, 0), at(half, 0)], toPx);
+      return;
+    }
+    if (opening.category === 'window') {
+      [-opening.wallHalf / 2, opening.wallHalf / 2].forEach(function (side) {
+        var a = toPx(at(-half, side));
+        var b = toPx(at(half, side));
+        var pane = svgNode('line', { x1: a[0].toFixed(1), y1: a[1].toFixed(1), x2: b[0].toFixed(1), y2: b[1].toFixed(1) });
+        pane.classList.add('tour-plan-window');
+        group.appendChild(pane);
+      });
+      drawJambs(group, [at(-half, 0), at(half, 0)], toPx);
+      return;
+    }
+    drawJambs(group, [at(-half, 0), at(half, 0)], toPx);
+  }
+
+  function drawJambs(group, points, toPx) {
+    points.forEach(function (point) {
+      var p = toPx(point);
+      var jamb = svgNode('rect', { x: (p[0] - 1.5).toFixed(1), y: (p[1] - 1.5).toFixed(1), width: 3, height: 3 });
+      jamb.classList.add('tour-plan-jamb');
+      group.appendChild(jamb);
+    });
+  }
+
+  function dimensionChains(placed, shared, aligned, alignedToPx, bounds, scale) {
+    var offsetPx = EXTERIOR_WALL_M / 2 * scale + DIMENSION_OFFSET_PX;
+    var fontPx = 10 * Math.max(0.85, Math.min(1.3, scale / 60));
+    var group = svgNode('g', {});
+    group.classList.add('tour-plan-dims');
+    var sides = { minZ: [], maxZ: [], minX: [], maxX: [] };
+    var diagonals = [];
+    var axisTolerance = Math.tan(DIMENSION_AXIS_DEG * Math.PI / 180);
+    placed.forEach(function (item) {
+      var points = item.points.map(aligned);
+      var inwardSign = signedArea(points) >= 0 ? 1 : -1;
+      var open = openEdgeSet(item.room, item.points.length);
+      edgesOf(points).forEach(function (wall) {
+        if (open[wall.index] || isShared(shared, item.index, wall.index)) {
+          return;
+        }
+        var outward = [wall.u[1] * inwardSign, -wall.u[0] * inwardSign];
+        if (Math.abs(wall.u[1]) <= axisTolerance * Math.abs(wall.u[0])) {
+          sides[outward[1] < 0 ? 'minZ' : 'maxZ'].push([wall.a[0], wall.b[0]]);
+        } else if (Math.abs(wall.u[0]) <= axisTolerance * Math.abs(wall.u[1])) {
+          sides[outward[0] < 0 ? 'minX' : 'maxX'].push([wall.a[1], wall.b[1]]);
+        } else {
+          diagonals.push({ a: wall.a, b: wall.b, length: wall.length, outward: outward });
+        }
+      });
+    });
+
+    function draw(a, b, normal, distance, meters, totalLabel) {
+      var a1 = [a[0] + normal[0] * distance, a[1] + normal[1] * distance];
+      var b1 = [b[0] + normal[0] * distance, b[1] + normal[1] * distance];
+      if (Math.hypot(b1[0] - a1[0], b1[1] - a1[1]) < MIN_DIMENSION_EDGE_PX) {
+        return false;
+      }
+      var line = svgNode('line', { x1: a1[0].toFixed(1), y1: a1[1].toFixed(1), x2: b1[0].toFixed(1), y2: b1[1].toFixed(1), 'marker-start': 'url(#tour-plan-arrow-start)', 'marker-end': 'url(#tour-plan-arrow-end)' });
+      line.classList.add('tour-plan-dim-line');
+      group.appendChild(line);
+      var x = (a1[0] + b1[0]) / 2 + normal[0] * (fontPx * 0.9);
+      var y = (a1[1] + b1[1]) / 2 + normal[1] * (fontPx * 0.9);
+      var deg = Math.atan2(b1[1] - a1[1], b1[0] - a1[0]) * 180 / Math.PI;
+      if (deg > 90) deg -= 180;
+      if (deg <= -90) deg += 180;
+      var text = svgNode('text', { x: x.toFixed(1), y: y.toFixed(1), 'font-size': fontPx.toFixed(1), 'text-anchor': 'middle', 'dominant-baseline': 'middle', transform: 'rotate(' + deg.toFixed(1) + ' ' + x.toFixed(1) + ' ' + y.toFixed(1) + ')' });
+      text.classList.add('tour-plan-dim');
+      var value = formatMeters(meters);
+      if (totalLabel) {
+        var named = window.TourStrings.t(Math.abs(b1[0] - a1[0]) >= Math.abs(b1[1] - a1[1]) ? 'plan_total_width' : 'plan_total_depth') + ' ' + value;
+        if (named.length * fontPx * 0.6 + 16 <= Math.hypot(b1[0] - a1[0], b1[1] - a1[1])) {
+          value = named;
+        }
+        text.classList.add('tour-plan-dim-total');
+      }
+      text.textContent = value;
+      group.appendChild(text);
+      return true;
+    }
+
+    function pxNormal(from, direction) {
+      var base = alignedToPx(from);
+      var ahead = alignedToPx([from[0] + direction[0], from[1] + direction[1]]);
+      var length = Math.hypot(ahead[0] - base[0], ahead[1] - base[1]) || 1;
+      return [(ahead[0] - base[0]) / length, (ahead[1] - base[1]) / length];
+    }
+
+    var specs = [
+      { key: 'minZ', point: function (v) { return [v, bounds.minZ]; }, out: [0, -1] },
+      { key: 'maxZ', point: function (v) { return [v, bounds.maxZ]; }, out: [0, 1] },
+      { key: 'minX', point: function (v) { return [bounds.minX, v]; }, out: [-1, 0] },
+      { key: 'maxX', point: function (v) { return [bounds.maxX, v]; }, out: [1, 0] }
+    ];
+    specs.forEach(function (spec) {
+      var spans = sides[spec.key];
+      var breakpoints = mergeBreakpoints([].concat.apply([], spans));
+      if (breakpoints.length < 2) {
+        return;
+      }
+      var normal = pxNormal(spec.point(breakpoints[0]), spec.out);
+      var drawn = [];
+      for (var i = 0; i < breakpoints.length - 1; i++) {
+        var span = breakpoints[i + 1] - breakpoints[i];
+        var middle = (breakpoints[i] + breakpoints[i + 1]) / 2;
+        if (span < DIMENSION_MIN_SPAN_M || !spans.some(function (pair) { return middle > Math.min(pair[0], pair[1]) && middle < Math.max(pair[0], pair[1]); })) {
+          continue;
+        }
+        if (draw(alignedToPx(spec.point(breakpoints[i])), alignedToPx(spec.point(breakpoints[i + 1])), normal, offsetPx, span)) {
+          drawn.push(breakpoints[i], breakpoints[i + 1]);
+        }
+      }
+      var all = [].concat.apply([], spans);
+      var start = Math.min.apply(null, all);
+      var end = Math.max.apply(null, all);
+      if (drawn.length < 4 && (drawn.length === 0 || Math.abs((end - start) - (drawn[1] - drawn[0])) < DIMENSION_MERGE_M)) {
+        return;
+      }
+      draw(alignedToPx(spec.point(start)), alignedToPx(spec.point(end)), normal, offsetPx + TOTAL_ROW_PX, end - start, true);
+    });
+
+    diagonals.forEach(function (wall) {
+      if (wall.length < DIMENSION_MIN_SPAN_M) {
+        return;
+      }
+      draw(alignedToPx(wall.a), alignedToPx(wall.b), pxNormal(wall.a, wall.outward), offsetPx, wall.length);
+    });
+    return group;
+  }
+
+  function mergeBreakpoints(values) {
+    var sorted = values.filter(function (v) { return isFinite(v); }).sort(function (a, b) { return a - b; });
+    var merged = [];
+    sorted.forEach(function (v) {
+      if (merged.length === 0 || v - merged[merged.length - 1] > DIMENSION_MERGE_M) {
+        merged.push(v);
+      }
+    });
+    return merged;
   }
 
   function alignmentAngle(placed) {
@@ -248,8 +862,25 @@
     return Math.abs(offset) < 0.5 * Math.PI / 180 ? 0 : offset;
   }
 
-  function floorKey(room) {
+  function floorName(room) {
     return typeof room.floor === 'string' ? room.floor.trim() : '';
+  }
+
+  function floorKey(room) {
+    if (typeof room.plan_group === 'string' && room.plan_group !== '') {
+      return room.plan_group;
+    }
+    return floorName(room);
+  }
+
+  function selectedFloorLabel(floors) {
+    var group = floors.filter(function (g) { return g.key === selectedFloor; })[0];
+    return group ? floorLabel(group) : window.TourStrings.t('plan_floor_other');
+  }
+
+  function floorLabel(group) {
+    var name = group.name === '' ? window.TourStrings.t('plan_floor_other') : group.name;
+    return group.repeat > 1 ? name + ' (' + group.repeat + ')' : name;
   }
 
   function floorRank(name) {
@@ -274,9 +905,17 @@
       var existing = groups.filter(function (g) { return g.key === key; })[0];
       if (existing) {
         existing.rooms += 1;
+        existing.areaM2 += roomAreaM2(item);
         return;
       }
-      groups.push({ key: key, rank: floorRank(key), order: order, rooms: 1 });
+      var name = floorName(item.room);
+      groups.push({ key: key, name: name, rank: floorRank(name), order: order, rooms: 1, areaM2: roomAreaM2(item) });
+    });
+    var seen = {};
+    groups.forEach(function (group) {
+      var nameKey = group.name.toLowerCase();
+      seen[nameKey] = (seen[nameKey] || 0) + 1;
+      group.repeat = seen[nameKey];
     });
     groups.sort(function (a, b) {
       return a.rank - b.rank || a.order - b.order;
@@ -305,7 +944,7 @@
       chip.className = 'tour-plan-floor-chip' + (group.key === selectedFloor ? ' is-active' : '');
       chip.setAttribute('role', 'tab');
       chip.setAttribute('aria-selected', group.key === selectedFloor ? 'true' : 'false');
-      chip.textContent = group.key === '' ? window.TourStrings.t('plan_floor_other') : group.key;
+      chip.textContent = floorLabel(group);
       chip.addEventListener('click', function () {
         if (group.key !== selectedFloor) onPick(group.key);
       });
@@ -397,40 +1036,6 @@
     return d;
   }
 
-  function renderDimensions(svg, pointsPx, pointsM) {
-    var area = 0;
-    for (var i = 0; i < pointsPx.length; i++) {
-      var p = pointsPx[i];
-      var q = pointsPx[(i + 1) % pointsPx.length];
-      area += p[0] * q[1] - q[0] * p[1];
-    }
-    var inwardSign = area > 0 ? 1 : -1;
-    wallRuns(pointsPx, pointsM).forEach(function (run) {
-      var dx = run.b[0] - run.a[0];
-      var dy = run.b[1] - run.a[1];
-      var lengthPx = Math.hypot(dx, dy);
-      if (lengthPx < MIN_DIMENSION_EDGE_PX) {
-        return;
-      }
-      var nx = -dy / lengthPx * inwardSign;
-      var ny = dx / lengthPx * inwardSign;
-      var x = (run.a[0] + run.b[0]) / 2 + nx * DIMENSION_INSET_PX;
-      var y = (run.a[1] + run.b[1]) / 2 + ny * DIMENSION_INSET_PX;
-      var deg = run.angle * 180 / Math.PI;
-      if (deg > 90) deg -= 180;
-      if (deg <= -90) deg += 180;
-      var text = document.createElementNS(NS, 'text');
-      text.setAttribute('x', x.toFixed(1));
-      text.setAttribute('y', y.toFixed(1));
-      text.setAttribute('text-anchor', 'middle');
-      text.setAttribute('dominant-baseline', 'middle');
-      text.setAttribute('transform', 'rotate(' + deg.toFixed(1) + ' ' + x.toFixed(1) + ' ' + y.toFixed(1) + ')');
-      text.classList.add('tour-plan-dim');
-      text.textContent = formatMeters(run.lengthM);
-      svg.appendChild(text);
-    });
-  }
-
   function clusterMarkers(markers) {
     var clusters = [];
     markers.forEach(function (marker) {
@@ -505,8 +1110,9 @@
       var activePhoto = activePhotos[activePhotoIndex];
       var activePos = activePhoto && Array.isArray(activePhoto.position_m) ? activePhoto.position_m : null;
       if (activePos && activePos.length >= 2) {
-        var px = Number(activePos[0]) + active.ox;
-        var pz = Number(activePos[1]) + active.oz;
+        var activeAt = active.place(activePos);
+        var px = activeAt[0];
+        var pz = activeAt[1];
         if (isFinite(px) && isFinite(pz)) {
           cx = px;
           cz = pz;
@@ -550,7 +1156,7 @@
     placed.forEach(function (item) {
       capturedStands(item.room).forEach(function (stand, standIndex) {
         (stand.photo_ids || []).forEach(function (id) { covered[id] = true; });
-        var px = toPx([Number(stand.center_m[0]) + item.ox, Number(stand.center_m[1]) + item.oz]);
+        var px = toPx(item.place(stand.center_m));
         var label = window.TourStrings.t('plan_stand_spot', { number: standIndex + 1 });
         var node = document.createElementNS(NS, 'g');
         node.classList.add('tour-plan-stand');
@@ -616,8 +1222,9 @@
         if (!pos || pos.length < 2) {
           return;
         }
-        var wx = Number(pos[0]) + item.ox;
-        var wz = Number(pos[1]) + item.oz;
+        var world = item.place(pos);
+        var wx = world[0];
+        var wz = world[1];
         if (!isFinite(wx) || !isFinite(wz) || farOutside(pos, item.room)) {
           return;
         }
@@ -683,6 +1290,8 @@
 
   window.TourPlan = {
     renderPlan: renderPlan,
+    hasPlan: hasPlan,
+    totalText: totalText,
     placedRooms: placedRooms,
     boundsOf: boundsOf,
     fitPlan: fitPlan,

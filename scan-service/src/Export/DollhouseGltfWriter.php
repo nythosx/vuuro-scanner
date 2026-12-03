@@ -6,10 +6,11 @@ namespace VuuroScan\Export;
 
 final class DollhouseGltfWriter
 {
-    public const VERSION = 'glb-5';
+    public const VERSION = 'glb-6';
     private const WALL_THICKNESS_M = 0.10;
     private const WALL_THICKNESS_SCALE = 0.5;
     private const SEAM_OVERLAP_M = 0.015;
+    private const BATCH_GAP_M = 1.0;
     private const FLOOR_STACK_GAP_M = 0.6;
     private const DEFAULT_HEIGHT_M = 2.4;
     private const FLOOR_COLOR = [0.90, 0.86, 0.78, 1.0];
@@ -238,7 +239,7 @@ final class DollhouseGltfWriter
         }
         $byFloor = [];
         foreach ($candidates as $ci => $room) {
-            $byFloor[mb_strtolower(trim((string) ($room['floor'] ?? '')), 'UTF-8')][] = $ci;
+            $byFloor[self::groupKey($room)][] = $ci;
         }
         $flagged = [];
         foreach ($byFloor as $members) {
@@ -272,7 +273,7 @@ final class DollhouseGltfWriter
 
         $byFloor = [];
         foreach ($rooms as $i => $room) {
-            $byFloor[mb_strtolower(trim((string) ($room['floor'] ?? '')), 'UTF-8')][] = $i;
+            $byFloor[self::groupKey($room)][] = $i;
         }
         foreach ($byFloor as $indices) {
             $subset = [];
@@ -292,6 +293,11 @@ final class DollhouseGltfWriter
         return ['rooms' => $rooms, 'poses' => self::stackFloors($rooms, $poses), 'edgeTiers' => $edgeTiers];
     }
 
+    private static function groupKey(array $room): string
+    {
+        return mb_strtolower(trim((string) ($room['floor'] ?? '')), 'UTF-8') . '|' . FloorGroups::batchToken($room);
+    }
+
     private static function stackFloors(array $rooms, array $poses): array
     {
         $floors = [];
@@ -299,9 +305,13 @@ final class DollhouseGltfWriter
             $name = trim((string) ($room['floor'] ?? ''));
             $key = mb_strtolower($name, 'UTF-8');
             $floors[$key]['name'] = $name;
-            $floors[$key]['rooms'][] = $i;
+            $floors[$key]['batches'][FloorGroups::batchToken($room)][] = $i;
         }
-        if (count($floors) < 2) {
+        $batchCount = 0;
+        foreach ($floors as $floor) {
+            $batchCount += count($floor['batches']);
+        }
+        if ($batchCount < 2) {
             return $poses;
         }
         $order = array_keys($floors);
@@ -313,27 +323,33 @@ final class DollhouseGltfWriter
 
         $baseY = 0.0;
         foreach ($order as $key) {
-            $minX = INF;
-            $minZ = INF;
             $tallest = 0.0;
-            foreach ($floors[$key]['rooms'] as $i) {
-                foreach ($rooms[$i]['outline_m'] ?? [] as $p) {
-                    if (!is_array($p) || count($p) < 2) {
-                        continue;
+            $cursorX = 0.0;
+            foreach ($floors[$key]['batches'] as $members) {
+                $minX = INF;
+                $minZ = INF;
+                $maxX = -INF;
+                foreach ($members as $i) {
+                    foreach ($rooms[$i]['outline_m'] ?? [] as $p) {
+                        if (!is_array($p) || count($p) < 2) {
+                            continue;
+                        }
+                        [$wx, $wz] = RoomFusionSolver::transformPoint($poses[$i], (float) $p[0], (float) $p[1]);
+                        $minX = min($minX, $wx);
+                        $minZ = min($minZ, $wz);
+                        $maxX = max($maxX, $wx);
                     }
-                    [$wx, $wz] = RoomFusionSolver::transformPoint($poses[$i], (float) $p[0], (float) $p[1]);
-                    $minX = min($minX, $wx);
-                    $minZ = min($minZ, $wz);
+                    $height = $rooms[$i]['height_m'] ?? null;
+                    $tallest = max($tallest, is_numeric($height) && (float) $height > 0 ? (float) $height : self::DEFAULT_HEIGHT_M);
                 }
-                $height = $rooms[$i]['height_m'] ?? null;
-                $tallest = max($tallest, is_numeric($height) && (float) $height > 0 ? (float) $height : self::DEFAULT_HEIGHT_M);
-            }
-            $shiftX = is_finite($minX) ? $minX : 0.0;
-            $shiftZ = is_finite($minZ) ? $minZ : 0.0;
-            foreach ($floors[$key]['rooms'] as $i) {
-                $poses[$i]['originX'] -= $shiftX;
-                $poses[$i]['originZ'] -= $shiftZ;
-                $poses[$i]['baseY'] = $baseY;
+                $shiftX = (is_finite($minX) ? $minX : 0.0) - $cursorX;
+                $shiftZ = is_finite($minZ) ? $minZ : 0.0;
+                foreach ($members as $i) {
+                    $poses[$i]['originX'] -= $shiftX;
+                    $poses[$i]['originZ'] -= $shiftZ;
+                    $poses[$i]['baseY'] = $baseY;
+                }
+                $cursorX += (is_finite($maxX) && is_finite($minX) ? $maxX - $minX : 0.0) + self::BATCH_GAP_M;
             }
             $baseY += $tallest + self::FLOOR_STACK_GAP_M;
         }

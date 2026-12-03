@@ -30,13 +30,14 @@ set_exception_handler(static function (\Throwable $e): void {
 const DEFAULT_ADMIN_API_KEY = 'change-me-local-dev';
 const DEFAULT_EXPORT_SECRET = 'change-me-local-dev-signing';
 const MIN_PRODUCTION_APP_KEY_LENGTH = 24;
+const MIN_PRODUCTION_ADMIN_KEY_LENGTH = 32;
 
 $scanServiceEnv = getenv('SCAN_SERVICE_ENV') ?: 'development';
 if ($scanServiceEnv === 'production') {
     $adminKey = getenv('SCAN_SERVICE_ADMIN_API_KEY');
     $exportSecret = getenv('SCAN_SERVICE_EXPORT_SECRET');
-    if ($adminKey === false || $adminKey === '' || $adminKey === DEFAULT_ADMIN_API_KEY) {
-        throw new \RuntimeException('SCAN_SERVICE_ENV=production requires SCAN_SERVICE_ADMIN_API_KEY to be set to a real, non-default value.');
+    if (!is_string($adminKey) || $adminKey === DEFAULT_ADMIN_API_KEY || strlen(trim($adminKey)) < MIN_PRODUCTION_ADMIN_KEY_LENGTH) {
+        throw new \RuntimeException('SCAN_SERVICE_ENV=production requires SCAN_SERVICE_ADMIN_API_KEY to be set to a random value of at least ' . MIN_PRODUCTION_ADMIN_KEY_LENGTH . ' characters.');
     }
     if ($exportSecret === false || $exportSecret === '' || $exportSecret === DEFAULT_EXPORT_SECRET) {
         throw new \RuntimeException('SCAN_SERVICE_ENV=production requires SCAN_SERVICE_EXPORT_SECRET to be set to a real, non-default value.');
@@ -63,6 +64,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 $adminStaticPath = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 if ($adminStaticPath !== false && str_starts_with((string) $adminStaticPath, '/admin/api/builds')) {
+    if ($scanServiceEnv === 'production') {
+        http_response_code(404);
+        header('Content-Type: application/json');
+        echo json_encode(['error' => 'not_found', 'message' => 'Not found.']);
+        return;
+    }
     require_once __DIR__ . '/../src/local_build_api.php';
     if (localBuildApi($_SERVER['REQUEST_METHOD'], rtrim((string) $adminStaticPath, '/'))) {
         return;
@@ -96,7 +103,7 @@ if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticP
     echo 'Page not found.';
     return;
 }
-if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticPath !== false && !in_array(rtrim((string) $adminStaticPath, '/'), ['/admin/recent-identities', '/admin/settings', '/admin/settings/history'], true) && !str_starts_with((string) $adminStaticPath, '/admin/storage') && ($adminStaticPath === '/admin' || str_starts_with($adminStaticPath, '/admin/'))) {
+if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticPath !== false && !in_array(rtrim((string) $adminStaticPath, '/'), ['/admin/recent-identities', '/admin/settings', '/admin/settings/history', '/admin/admin-log'], true) && !str_starts_with((string) $adminStaticPath, '/admin/storage') && ($adminStaticPath === '/admin' || str_starts_with($adminStaticPath, '/admin/'))) {
     $relative = $adminStaticPath === '/admin' ? 'index.html' : ltrim(substr($adminStaticPath, strlen('/admin/')), '/');
     if ($relative === '') {
         $relative = 'index.html';
@@ -497,6 +504,62 @@ function isTrustedProxy(string $ip): bool
         }
     }
     return false;
+}
+
+function tourPlanLayout(array $rooms): array
+{
+    $byGroup = [];
+    $layout = [];
+    foreach ($rooms as $i => $room) {
+        $key = mb_strtolower(trim((string) ($room['floor'] ?? '')), 'UTF-8') . '|' . \VuuroScan\Export\FloorGroups::batchToken($room);
+        $byGroup[$key][] = $i;
+        $layout[$i] = ['group' => $key, 'pose' => null];
+    }
+    foreach ($byGroup as $indices) {
+        $subset = [];
+        foreach ($indices as $i) {
+            $room = $rooms[$i];
+            $origin = $room['structure_origin_m'] ?? null;
+            if (!is_array($origin) || count($origin) < 2 || !is_numeric($origin[0]) || !is_numeric($origin[1]) || !is_array($room['outline_m'] ?? null) || count($room['outline_m']) < 3) {
+                continue 2;
+            }
+            $room['structure_origin_m'] = [(float) $origin[0], (float) $origin[1]];
+            $subset[] = $room;
+        }
+        try {
+            $fusion = \VuuroScan\Export\RoomFusionSolver::solve($subset);
+        } catch (\Throwable $e) {
+            error_log('VuuroScan tour plan layout skipped: ' . $e->getMessage());
+            continue;
+        }
+        foreach ($indices as $k => $i) {
+            $pose = $fusion['poses'][$k] ?? null;
+            if (!is_array($pose) || !is_finite((float) $pose['originX']) || !is_finite((float) $pose['originZ']) || !is_finite((float) $pose['rotationRad'])) {
+                continue;
+            }
+            $layout[$i]['pose'] = ['origin_m' => [(float) $pose['originX'], (float) $pose['originZ']], 'rotation_rad' => (float) $pose['rotationRad']];
+        }
+    }
+    return $layout;
+}
+
+function tourOpenings(mixed $openings): array
+{
+    $result = [];
+    foreach (is_array($openings) ? $openings : [] as $opening) {
+        $category = is_array($opening) ? ($opening['category'] ?? null) : null;
+        $position = is_array($opening) ? ($opening['position_m'] ?? null) : null;
+        if (!in_array($category, ['door', 'window', 'opening'], true) || !is_array($position) || count($position) < 2 || !is_numeric($position[0]) || !is_numeric($position[1])) {
+            continue;
+        }
+        $width = $opening['width_m'] ?? null;
+        $result[] = [
+            'category' => $category,
+            'position_m' => [(float) $position[0], (float) $position[1]],
+            'width_m' => is_numeric($width) && (float) $width > 0 ? (float) $width : null,
+        ];
+    }
+    return $result;
 }
 
 function clientIp(): string
@@ -931,6 +994,22 @@ if ($method === 'POST') {
 }
 
 
+function versionTourAssets(string $html, string $tourDir): string
+{
+    return (string) preg_replace_callback(
+        '#(src|href)="/tour/([A-Za-z0-9_./-]+\.(?:js|css))"#',
+        static function (array $match) use ($tourDir): string {
+            $file = $tourDir . DIRECTORY_SEPARATOR . $match[2];
+            $hash = is_file($file) ? md5_file($file) : false;
+            if ($hash === false) {
+                return $match[0];
+            }
+            return $match[1] . '="/tour/' . $match[2] . '?v=' . substr($hash, 0, 12) . '"';
+        },
+        $html
+    );
+}
+
 if ($method === 'GET' && ($path === '/tour' || str_starts_with($path, '/tour/'))) {
     $tourDir = realpath(__DIR__ . '/tour');
     if ($tourDir === false || !is_dir($tourDir)) {
@@ -962,7 +1041,8 @@ if ($method === 'GET' && ($path === '/tour' || str_starts_with($path, '/tour/'))
             'wasm' => 'application/wasm',
         ];
         header('Content-Type: ' . ($mimeMap[$extension] ?? 'application/octet-stream'));
-        header('Cache-Control: public, max-age=300');
+        $versioned = isset($_GET['v']) && is_string($_GET['v']) && preg_match('/^[0-9a-f]{12}$/', $_GET['v']) === 1;
+        header('Cache-Control: ' . ($versioned ? 'public, max-age=31536000, immutable' : 'public, max-age=300'));
         if ($relative === 'vendor/three/basis/ktx2_worker.js') {
             header("Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self';");
         }
@@ -986,7 +1066,7 @@ if ($method === 'GET' && ($path === '/tour' || str_starts_with($path, '/tour/'))
     if (isset($_GET['lang']) && is_string($_GET['lang']) && ExportLanguage::isSupported($_GET['lang'])) {
         $tourLang = $_GET['lang'];
     }
-    $shellHtml = (string) @file_get_contents($indexFile);
+    $shellHtml = versionTourAssets((string) @file_get_contents($indexFile), $tourDir);
     $shellHtml = preg_replace(
         '#<body(\s[^>]*)?>#',
         '<body$1 data-tour-lang="' . htmlspecialchars($tourLang, ENT_QUOTES, 'UTF-8') . '">',
@@ -3204,11 +3284,12 @@ if ($method === 'DELETE' && preg_match('#^/scan-sessions/([^/]+)$#', $path, $m))
     }
 
     $deletedByAdmin = adminAuthorized();
-    $repo->deleteSession($session['id']);
-    deleteSessionPhotoDir($session['id']);
     if ($deletedByAdmin) {
+        $repo->logAdminAction('delete_scan', $session, clientIp());
         error_log('VuuroScan admin deleted scan ' . $session['id'] . ' (' . $session['property_id'] . ' / ' . $session['unit_id'] . ' / ' . $session['organisation_id'] . ') from ' . clientIp());
     }
+    $repo->deleteSession($session['id']);
+    deleteSessionPhotoDir($session['id']);
 
     respond(200, ['deleted' => true]);
     return;
@@ -3459,17 +3540,17 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/tour\.json$#', $pa
     foreach ($photos as $photo) {
         $photosByRoom[(string) $photo['room_id']][] = $photo;
     }
+    $planLayout = tourPlanLayout($floorPlan['rooms']);
     $overlapRoomIds = [];
-    $candidates = [];
-    $candidateIndex = [];
+    $candidatesByGroup = [];
     foreach ($floorPlan['rooms'] as $i => $candidate) {
         if (isset($candidate['structure_origin_m']) && is_array($candidate['structure_origin_m'])) {
-            $candidateIndex[] = $i;
-            $candidates[] = $candidate;
+            $candidatesByGroup[$planLayout[$i]['group'] ?? ''][$i] = $candidate;
         }
     }
-    if ($candidates !== []) {
-        foreach (\VuuroScan\Export\FusionOverlapDetector::detect($candidates) as $ci) {
+    foreach ($candidatesByGroup as $groupCandidates) {
+        $candidateIndex = array_keys($groupCandidates);
+        foreach (\VuuroScan\Export\FusionOverlapDetector::detect(array_values($groupCandidates)) as $ci) {
             $orig = $candidateIndex[$ci] ?? null;
             if ($orig !== null && isset($floorPlan['rooms'][$orig]['room_id'])) {
                 $overlapRoomIds[(string) $floorPlan['rooms'][$orig]['room_id']] = true;
@@ -3514,7 +3595,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/tour\.json$#', $pa
     }
 
     $rooms = [];
-    foreach ($floorPlan['rooms'] as $room) {
+    foreach ($floorPlan['rooms'] as $roomIndex => $room) {
         $rooms[] = [
             'room_id' => (string) $room['room_id'],
             'label' => (string) $room['label'],
@@ -3529,6 +3610,10 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/tour\.json$#', $pa
                 static fn ($edge): bool => is_int($edge) && $edge >= 0 && $edge < count($room['outline_m'])
             )),
             'overlap' => isset($overlapRoomIds[(string) $room['room_id']]),
+            'room_type' => is_array($room['room_type'] ?? null) && is_string($room['room_type']['confirmed'] ?? null) && trim($room['room_type']['confirmed']) !== '' ? trim($room['room_type']['confirmed']) : null,
+            'openings' => tourOpenings($room['openings'] ?? null),
+            'plan_group' => $planLayout[$roomIndex]['group'] ?? '',
+            'plan_pose' => $planLayout[$roomIndex]['pose'] ?? null,
             'photos' => $photosByRoom[(string) $room['room_id']] ?? [],
             'stands' => $standsResult['stands_by_room'][(string) $room['room_id']] ?? [],
         ];
@@ -3857,6 +3942,21 @@ if ($method === 'GET' && ($path === '/admin/storage' || preg_match('#^/admin/sto
         return;
     }
     respond(200, ['id' => $storageSession['id']] + sessionStorageBytes((string) $storageSession['id']));
+    return;
+}
+
+if ($method === 'GET' && $path === '/admin/admin-log') {
+    if (!adminAuthorized()) {
+        if (rateLimited($repo, clientIp() . ':denied_admin_auth:admin_log', 20, 300)) {
+            return;
+        }
+        respondError(401, 'invalid_or_missing_admin_api_key', 'This request needs a valid admin key. Include the X-Admin-Api-Key header.');
+        return;
+    }
+    if (rateLimited($repo, clientIp() . ':admin_log', 30, 300)) {
+        return;
+    }
+    respond(200, ['admin_log' => $repo->adminLog()]);
     return;
 }
 

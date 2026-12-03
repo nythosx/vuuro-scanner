@@ -112,5 +112,25 @@ check('the deleted scan is gone from the storage view', !$stillListed);
 [$appDeleteAgain] = net_http_json('DELETE', "$baseUrl/scan-sessions/$sessionId", null, $accessToken);
 check('deleting it again does not work', $appDeleteAgain === 401 || $appDeleteAgain === 404, "got HTTP $appDeleteAgain");
 
+echo "
+== The admin delete is logged on its own ==
+";
+[$logStatus, $logBody] = storage_call('GET', "$baseUrl/admin/admin-log", $adminKey);
+$logged = null;
+foreach ($logBody['admin_log'] ?? [] as $row) {
+    if (($row['scan_session_id'] ?? '') === $sessionId) {
+        $logged = $row;
+        break;
+    }
+}
+check('the admin log answers with the admin key', $logStatus === 200, "got HTTP $logStatus");
+check('the admin log keeps the delete after the scan rows are gone', ($logged['action'] ?? null) === 'delete_scan', json_encode($logged));
+check('the admin log keeps which scan it was', ($logged['property_id'] ?? null) === 'prop-net-storage' && ($logged['unit_id'] ?? null) === 'unit-net-storage', json_encode($logged));
+check('the admin log has the time', is_string($logged['occurred_at'] ?? null) && strtotime((string) $logged['occurred_at']) !== false, json_encode($logged));
+[$logNoKey] = storage_call('GET', "$baseUrl/admin/admin-log", '');
+check('the admin log needs the admin key', $logNoKey === 401, "got HTTP $logNoKey");
+[$logWrongKey] = storage_call('GET', "$baseUrl/admin/admin-log", 'wrong-admin-key');
+check('a wrong admin key cannot read the admin log', $logWrongKey === 401, "got HTTP $logWrongKey");
+
 echo "\n" . count($failures) . " failure(s) out of $checks check(s).\n";
 exit($failures === [] ? 0 : 1);

@@ -72,6 +72,7 @@ struct VuuroRootView: View {
         }
         .vuuroToastHost()
         .vuuroOfflineBannerHost()
+        .webTourBuildBannerHost()
     }
 }
 
@@ -661,8 +662,7 @@ private struct RoomCaptureFlowStep: View {
                 ScanHowToChip { showHowToScan = true }
                     .accessibilityIdentifier("capture.howToScan")
                 ScanMarkChip {
-                    coordinator.lidarRecorder.markMoment()
-                    VuuroToast.shared.show(vuuroLocalized("Moment marked"))
+                    VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved"))
                 }
                 .accessibilityIdentifier("capture.markMoment")
                 Spacer()
@@ -1048,7 +1048,7 @@ private struct RoomCaptureFlowStep: View {
                 roomsByFloor: CachedFloorSummary.buckets(from: floorPlan.rooms)
             )
             await uploadPhotosIfNeeded(session: session, floorPlan: floorPlan, export: export)
-            WebTourAutoPublisher.shared.publish(captureURL: coordinator.lidarRecorder.directory)
+            WebTourAutoPublisher.shared.publish(captureURL: coordinator.lidarRecorder.directory, planRooms: floorPlan.rooms.count)
             onRoomCaptured(session, floorPlan, false)
         } catch {
             uploadRejection = (AppError(site: .captureUpload, underlying: error), export, session, idempotencyKey, bodyJSON)
@@ -1090,7 +1090,7 @@ private struct RoomCaptureFlowStep: View {
                 roomsByFloor: CachedFloorSummary.buckets(from: floorPlan.rooms)
             )
             await uploadPhotosIfNeeded(session: session, floorPlan: floorPlan, export: export)
-            WebTourAutoPublisher.shared.publish(captureURL: coordinator.lidarRecorder.directory)
+            WebTourAutoPublisher.shared.publish(captureURL: coordinator.lidarRecorder.directory, planRooms: floorPlan.rooms.count)
             onRoomCaptured(session, floorPlan, false)
         } catch {
             uploadRejection = (AppError(site: .captureUpload, underlying: error), export, session, idempotencyKey, bodyJSON)

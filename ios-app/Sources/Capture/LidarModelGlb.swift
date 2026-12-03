@@ -8,6 +8,7 @@ import simd
 enum LidarModelGlb {
     static let skippedClasses: Set<UInt8> = [9]
     static let ceilingClass: UInt8 = 3
+    static let floorClass: UInt8 = 2
     static let jpegQuality: CGFloat = 0.9
     static let maxBytes = 120 * 1_048_576
     static let webPixelBudget = 52 * 1024 * 768
@@ -77,29 +78,147 @@ enum LidarModelGlb {
         }
     }
 
-    private static func buildCeilingField(_ parts: [Part]) -> CeilingLine.Field? {
+    private struct PositionKey: Hashable {
+        let x: UInt32
+        let y: UInt32
+        let z: UInt32
+    }
+
+    static func ceilingLevels(_ parts: [Part]) -> CeilingLine.Levels? {
         var points: [SIMD3<Float>] = []
+        var floorHeights: [Float] = []
         for part in parts {
             let positions = floats(part.output.positions)
             guard positions.count == part.output.vertexCount * 3 else { continue }
-            for group in part.output.groups where group.classId == ceilingClass && group.count >= 3 {
+            for group in part.output.groups where (group.classId == ceilingClass || group.classId == floorClass) && group.count >= 3 {
                 let end = min(group.start + group.count, part.output.vertexCount)
                 var vertex = group.start
                 while vertex < end {
                     let moved = part.transform * SIMD4<Float>(positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2], 1)
-                    points.append(SIMD3<Float>(moved.x, moved.y, moved.z))
+                    if group.classId == ceilingClass {
+                        points.append(SIMD3<Float>(moved.x, moved.y, moved.z))
+                    } else {
+                        floorHeights.append(moved.y)
+                    }
                     vertex += 1
                 }
             }
         }
-        return CeilingLine.field(ceilingPoints: points)
+        return CeilingLine.levels(ceilingPoints: points, floorHeights: floorHeights)
     }
 
-    static func encode(parts: [Part], images: [CGImage?], startView: StartView? = nil, rooms: [RoomMark] = []) -> Result<Encoded, Error> {
-        encode(parts: parts, photoCount: images.count, size: { slot in images[slot].map { ($0.width, $0.height) } }, image: { images[$0] }, startView: startView, rooms: rooms)
+    struct Cleanup {
+        var world: [Float]
+        var slots: [[Int32]]
+        var dropped: [[Bool]]
+        var ceiling = CeilingLine.Report()
+        var fragments = MeshFragmentFilter.Report()
+        var cut = CeilingCut.Report()
+
+        func position(part: Int, vertex: Int) -> SIMD3<Float>? {
+            guard slots.indices.contains(part), slots[part].indices.contains(vertex) else { return nil }
+            let slot = slots[part][vertex]
+            guard slot >= 0 else { return nil }
+            let at = Int(slot) * 3
+            return SIMD3<Float>(world[at], world[at + 1], world[at + 2])
+        }
+
+        func isDropped(part: Int, vertex: Int) -> Bool {
+            dropped.indices.contains(part) && dropped[part].indices.contains(vertex) && dropped[part][vertex]
+        }
     }
 
-    static func encode(parts: [Part], sources: [MeshPhotoTexturer.PhotoSource?], startView: StartView? = nil, rooms: [RoomMark] = []) -> Result<Encoded, Error> {
+    static func trimmedHeights(_ parts: [Part]) -> (heights: [[Float]], report: CeilingLine.Report)? {
+        guard ceilingLevels(parts) != nil, let cleaned = cleanup(parts, clean: false) else { return nil }
+        let heights = cleaned.slots.map { slot in
+            slot.map { $0 < 0 ? Float.nan : cleaned.world[Int($0) * 3 + 1] }
+        }
+        return (heights, cleaned.ceiling)
+    }
+
+    static func cleanup(_ parts: [Part], clean: Bool = true) -> Cleanup? {
+        let levels = ceilingLevels(parts)
+        var world: [Float] = []
+        var starts: [(part: Int, vertex: Int)] = []
+        var indices: [UInt32] = []
+        var slots: [[Int32]] = []
+        var weld: [PositionKey: Int32] = [:]
+        for (partIndex, part) in parts.enumerated() {
+            let positions = floats(part.output.positions)
+            var slot = [Int32](repeating: -1, count: part.output.vertexCount)
+            if positions.count == part.output.vertexCount * 3 {
+                for group in part.output.groups where !skippedClasses.contains(group.classId) && group.classId != ceilingClass && group.count >= 3 {
+                    let end = min(group.start + group.count - group.count % 3, part.output.vertexCount)
+                    var vertex = group.start
+                    while vertex < end {
+                        if (vertex - group.start) % 3 == 0 {
+                            starts.append((partIndex, vertex))
+                        }
+                        if slot[vertex] < 0 {
+                            let moved = part.transform * SIMD4<Float>(positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2], 1)
+                            let key = PositionKey(x: moved.x.bitPattern, y: moved.y.bitPattern, z: moved.z.bitPattern)
+                            if let existing = weld[key] {
+                                slot[vertex] = existing
+                            } else {
+                                let next = Int32(world.count / 3)
+                                weld[key] = next
+                                slot[vertex] = next
+                                world.append(contentsOf: [moved.x, moved.y, moved.z])
+                            }
+                        }
+                        indices.append(UInt32(slot[vertex]))
+                        vertex += 1
+                    }
+                }
+            }
+            slots.append(slot)
+        }
+        weld = [:]
+        guard !indices.isEmpty else { return nil }
+        let faceCount = indices.count / 3
+        var alive = [Bool](repeating: true, count: faceCount)
+        var cutReport = CeilingCut.Report()
+        var fragmentReport = MeshFragmentFilter.Report()
+        if clean {
+            if let levels {
+                let above = CeilingCut.aboveCeiling(world: world, triangles: indices, alive: alive, levels: levels)
+                for face in 0..<faceCount where above[face] {
+                    alive[face] = false
+                    cutReport.facesCut += 1
+                }
+            }
+            let filtered = MeshFragmentFilter.keep(world: world, triangles: indices, alive: alive)
+            fragmentReport = filtered.report
+            alive = filtered.keep
+        }
+        var ceilingReport = CeilingLine.Report()
+        if let levels {
+            var kept: [UInt32] = []
+            kept.reserveCapacity(indices.count)
+            for face in 0..<faceCount where alive[face] {
+                kept.append(contentsOf: indices[(face * 3)..<(face * 3 + 3)])
+            }
+            ceilingReport = CeilingLine.trim(world: &world, indices: kept, levels: levels)
+        }
+        if clean {
+            cutReport.pointsSmoothed = CeilingCut.smoothBorder(world: &world, triangles: indices, alive: alive, levels: levels)
+        }
+        var dropped = parts.map { [Bool](repeating: false, count: $0.output.vertexCount) }
+        for (face, start) in starts.enumerated() where face < faceCount && !alive[face] {
+            dropped[start.part][start.vertex] = true
+        }
+        var result = Cleanup(world: world, slots: slots, dropped: dropped)
+        result.ceiling = ceilingReport
+        result.fragments = fragmentReport
+        result.cut = cutReport
+        return result
+    }
+
+    static func encode(parts: [Part], images: [CGImage?], startView: StartView? = nil, rooms: [RoomMark] = [], removeFragments: Bool = false) -> Result<Encoded, Error> {
+        encode(parts: parts, photoCount: images.count, size: { slot in images[slot].map { ($0.width, $0.height) } }, image: { images[$0] }, startView: startView, rooms: rooms, removeFragments: removeFragments)
+    }
+
+    static func encode(parts: [Part], sources: [MeshPhotoTexturer.PhotoSource?], startView: StartView? = nil, rooms: [RoomMark] = [], removeFragments: Bool = false) -> Result<Encoded, Error> {
         let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
         return encode(
             parts: parts,
@@ -107,11 +226,12 @@ enum LidarModelGlb {
             size: { slot in sources[slot].flatMap { MeshPhotoTexturer.photoSize($0) } },
             image: { slot in sources[slot].flatMap { MeshPhotoTexturer.decodePhoto($0, context: context) } },
             startView: startView,
-            rooms: rooms
+            rooms: rooms,
+            removeFragments: removeFragments
         )
     }
 
-    private static func encode(parts: [Part], photoCount: Int, size: (Int) -> (width: Int, height: Int)?, image load: (Int) -> CGImage?, startView: StartView?, rooms: [RoomMark]) -> Result<Encoded, Error> {
+    private static func encode(parts: [Part], photoCount: Int, size: (Int) -> (width: Int, height: Int)?, image load: (Int) -> CGImage?, startView: StartView?, rooms: [RoomMark], removeFragments: Bool) -> Result<Encoded, Error> {
         var builder = Builder()
         var materials: [[String: Any]] = []
         var materialIndex: [Int: Int] = [:]
@@ -156,9 +276,9 @@ enum LidarModelGlb {
                 shown[slot] = piece.rect
             }
         }
-        let ceilingField = buildCeilingField(parts)
+        let cleaned = cleanup(parts, clean: removeFragments)
 
-        for part in parts {
+        for (partIndex, part) in parts.enumerated() {
             let positions = floats(part.output.positions)
             let uvs = floats(part.output.uvs)
             let shades = part.output.colors.count == part.output.vertexCount * 12 ? floats(part.output.colors) : []
@@ -183,9 +303,16 @@ enum LidarModelGlb {
                 var lookup: [VertexKey: UInt32] = [:]
                 lookup.reserveCapacity(range.count / 2)
                 for vertex in range {
+                    let first = range.lowerBound + (vertex - range.lowerBound) / 3 * 3
+                    if let cleaned, cleaned.isDropped(part: partIndex, vertex: first) {
+                        continue
+                    }
                     let local = SIMD4<Float>(positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2], 1)
                     let moved = part.transform * local
-                    let point = SIMD3<Float>(moved.x, moved.y, moved.z)
+                    var point = SIMD3<Float>(moved.x, moved.y, moved.z)
+                    if let cleaned, let cleanedPoint = cleaned.position(part: partIndex, vertex: vertex) {
+                        point = cleanedPoint
+                    }
                     guard point.x.isFinite, point.y.isFinite, point.z.isFinite else {
                         return .failure(PlainError(message: "The photo model has a point that is not a number."))
                     }
@@ -217,20 +344,7 @@ enum LidarModelGlb {
                     }
                     colors.append(contentsOf: [red, green, blue, 255])
                 }
-                if let ceilingField, group.classId != ceilingClass {
-                    let report = CeilingLine.trim(world: &world, indices: indices, field: ceilingField)
-                    if report.straysMoved + report.gapPointsRaised > 0 {
-                        lower = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
-                        upper = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
-                        var at = 0
-                        while at + 2 < world.count {
-                            let point = SIMD3<Float>(world[at], world[at + 1], world[at + 2])
-                            lower = simd_min(lower, point)
-                            upper = simd_max(upper, point)
-                            at += 3
-                        }
-                    }
-                }
+                guard !indices.isEmpty else { continue }
                 let vertexCount = world.count / 3
                 let position = builder.accessor(bytes(world), componentType: 5126, count: vertexCount, type: "VEC3", min: [Double(lower.x), Double(lower.y), Double(lower.z)], max: [Double(upper.x), Double(upper.y), Double(upper.z)])
                 let texcoord = builder.accessor(bytes(groupUVs), componentType: 5126, count: vertexCount, type: "VEC2")
@@ -262,7 +376,7 @@ enum LidarModelGlb {
                     "material": materialIndex[key] ?? 0,
                     "mode": 4
                 ])
-                triangles += range.count / 3
+                triangles += indices.count / 3
                 if builder.bin.count > maxBytes {
                     return .failure(PlainError(message: "The photo model is larger than \(maxBytes / 1_048_576) MB, too big to send."))
                 }
