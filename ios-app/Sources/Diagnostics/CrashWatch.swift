@@ -429,7 +429,8 @@ final class CrashWatch {
     }
 
     private func memoryWarning() {
-        marker?.memoryWarnings = (marker?.memoryWarnings ?? 0) + 1
+        let warnings = (marker?.memoryWarnings ?? 0) + 1
+        marker?.memoryWarnings = warnings
         DiagnosticsLog.shared.record("iOS memory warning \(marker?.memoryWarnings ?? 1) on \(marker?.screen ?? "not known"), step \(marker?.step ?? SessionEnd.noStep): \(MemoryProbe.read().text)", category: .error, flush: true)
         sample()
     }
