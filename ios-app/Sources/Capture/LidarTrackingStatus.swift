@@ -75,6 +75,24 @@ struct LidarMotionSpeed {
     }
 
     static let blurryPx: Float = 3
+    static let slowDownWindow = 6
+    static let slowDownShowAt = 4
+    static let slowDownHideAt = 1
+
+    static func slowDownCue(recentBlurPx: [Float], showing: Bool) -> Bool {
+        guard recentBlurPx.count >= slowDownShowAt else { return showing }
+        let blurry = recentBlurPx.suffix(slowDownWindow).filter { $0 > holdBlurPx }.count
+        if showing {
+            return blurry > slowDownHideAt
+        }
+        return blurry >= slowDownShowAt
+    }
+
+    static let slowDownClearAfterS: TimeInterval = 3
+
+    static func clearsSlowDownCue(steady: Bool, secondsSinceLastKeyframe: TimeInterval) -> Bool {
+        steady && secondsSinceLastKeyframe >= slowDownClearAfterS
+    }
     static let assumedDistanceM: Float = 2
 
     static func blurPixels(angularDegPerS: Float, linearMPerS: Float, exposureS: TimeInterval, focalPx: Float, distanceM: Float) -> Float {
@@ -188,7 +206,10 @@ final class LidarRecordingStatus: ObservableObject {
     @Published private(set) var pausedReason: LidarSkipReason?
     @Published private(set) var storageNote: String?
     @Published private(set) var heatNote: String?
+    @Published private(set) var blurNote: String?
     private var watch = LidarPauseWatch()
+
+    nonisolated static let slowDownText = "Turn slower for sharp photos."
 
     @discardableResult
     func update(_ reason: LidarSkipReason?, at time: TimeInterval) -> Bool {
@@ -202,6 +223,11 @@ final class LidarRecordingStatus: ObservableObject {
         watch.reset()
         if pausedReason != nil { pausedReason = nil }
         if heatNote != nil { heatNote = nil }
+        if blurNote != nil { blurNote = nil }
+    }
+
+    func setBlurNote(_ note: String?) {
+        if note != blurNote { blurNote = note }
     }
 
     func setStorageNote(_ note: String?) {
@@ -270,6 +296,10 @@ struct LidarRecordingPausedBanner: View {
             if let note = status.heatNote {
                 line(note, icon: "thermometer")
                     .accessibilityIdentifier("capture.lidarHeat")
+            }
+            if let note = status.blurNote, status.pausedReason == nil {
+                line(note, icon: "tortoise.fill")
+                    .accessibilityIdentifier("capture.lidarSlowDown")
             }
         }
         .padding(.horizontal, 16)

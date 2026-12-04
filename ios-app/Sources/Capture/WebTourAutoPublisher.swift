@@ -26,6 +26,7 @@ final class WebTourAutoPublisher: ObservableObject {
     struct Request: Equatable {
         let captureURL: URL
         let planRooms: Int
+        let job: Job?
     }
 
     @Published private(set) var status: Status?
@@ -37,26 +38,57 @@ final class WebTourAutoPublisher: ObservableObject {
     static let coolDownSeconds: UInt64 = 180
     static let captureWaitSeconds: UInt64 = 1800
 
-    func publish(captureURL: URL?, planRooms: Int) {
-        guard let captureURL else { return }
-        guard ModelQualitySettings.buildsOnPhone(UserDefaults.standard.string(forKey: ModelQualitySettings.key)) else {
-            DiagnosticsLog.shared.record("Auto web tour skipped: the 3D model quality is set to build on a computer", category: .state)
-            return
+    enum Job: Equatable {
+        case buildOnPhone
+        case sendCapture
+
+        var name: String {
+            switch self {
+            case .buildOnPhone: return "The web tour 3D model"
+            case .sendCapture: return "The capture for the 3D build"
+            }
         }
-        let request = Request(captureURL: captureURL, planRooms: planRooms)
+
+        var firstStep: String {
+            switch self {
+            case .buildOnPhone: return "Getting the web tour 3D model ready"
+            case .sendCapture: return "Getting the capture ready for the 3D build"
+            }
+        }
+    }
+
+    static func job(for quality: String?) -> Job {
+        ModelQualitySettings.buildsOnPhone(quality) ? .buildOnPhone : .sendCapture
+    }
+
+    @discardableResult
+    func publish(captureURL: URL?, planRooms: Int, job forced: Job? = nil) -> Bool {
+        guard let captureURL else { return false }
+        let job = forced ?? Self.job(for: UserDefaults.standard.string(forKey: ModelQualitySettings.key))
+        if forced == .sendCapture {
+            DiagnosticsLog.shared.record("Web tour: the phone has too little memory for the 3D build, so the capture is sent for the computer build", category: .state)
+        } else if job == .sendCapture {
+            DiagnosticsLog.shared.record("Auto web tour: the 3D model is built on a computer, so the capture is sent to the server", category: .state)
+        }
+        let request = Request(captureURL: captureURL, planRooms: planRooms, job: forced)
         let key = captureURL.lastPathComponent
-        guard !running.contains(key) else { return }
+        guard !running.contains(key) else { return false }
         running.insert(key)
         lastRequest = request
         workingHidden = false
-        status = Status(capture: key, phase: .working("Getting the web tour 3D model ready"))
+        status = Status(capture: key, phase: .working(job.firstStep))
         let monitor = MeshPhotoTexturer.Monitor()
         let background = BackgroundWork()
         let work = Task { @MainActor [weak self] () -> Result<String, Error> in
             guard let self else { return .failure(CancellationError()) }
-            return await self.run(request, monitor: monitor)
+            switch job {
+            case .buildOnPhone:
+                return await self.run(request, monitor: monitor)
+            case .sendCapture:
+                return await self.sendCapture(request)
+            }
         }
-        background.begin(name: "Web tour 3D model") {
+        background.begin(name: job.name) {
             monitor.cancel()
             work.cancel()
         }
@@ -74,19 +106,20 @@ final class WebTourAutoPublisher: ObservableObject {
                 if let later = error as? BuildLaterError {
                     message = later.message
                 } else if error is CancellationError || expired {
-                    message = "The web tour 3D model stopped because the app was in the background too long."
+                    message = "\(job.name) stopped because the app was in the background too long."
                 } else {
-                    message = "The web tour 3D model was not sent: \(error.localizedDescription)"
+                    message = "\(job.name) was not sent: \(error.localizedDescription)"
                 }
                 self.status = Status(capture: key, phase: .failed(message))
                 DiagnosticsLog.shared.record("Auto web tour not sent: \(expired ? "background time ran out" : error.localizedDescription)", category: .error)
             }
         }
+        return true
     }
 
     func retry() {
         guard let lastRequest, case .failed = status?.phase else { return }
-        publish(captureURL: lastRequest.captureURL, planRooms: lastRequest.planRooms)
+        publish(captureURL: lastRequest.captureURL, planRooms: lastRequest.planRooms, job: lastRequest.job)
     }
 
     func dismiss() {
@@ -106,19 +139,7 @@ final class WebTourAutoPublisher: ObservableObject {
 
     private func checkPhone(before step: String, capture: String) async throws {
         CrashWatch.shared.replaceSteps(prefix: Self.stepPrefix, with: "\(Self.stepPrefix), \(step)")
-        var captureWait: UInt64 = 0
-        while CaptureActivity.isRunning {
-            guard captureWait < Self.captureWaitSeconds else {
-                DiagnosticsLog.shared.record("Auto web tour stopped waiting: a capture still runs before \(step)", category: .state)
-                throw BuildLaterError(message: "\(HeavyBuildGuard.later) Tap Retry when the capture is finished.")
-            }
-            if captureWait == 0 {
-                DiagnosticsLog.shared.record("Auto web tour waits: a capture is running before \(step)", category: .state)
-            }
-            show("Waiting for the capture to finish before \(step)", capture: capture)
-            try await Task.sleep(nanoseconds: 5_000_000_000)
-            captureWait += 5
-        }
+        try await waitForCapture(before: step, capture: capture)
         var waited: UInt64 = 0
         while let block = HeavyBuildGuard.current() {
             switch block {
@@ -137,6 +158,79 @@ final class WebTourAutoPublisher: ObservableObject {
         }
     }
 
+    private func waitForCapture(before step: String, capture: String) async throws {
+        var captureWait: UInt64 = 0
+        while CaptureActivity.isRunning {
+            guard captureWait < Self.captureWaitSeconds else {
+                DiagnosticsLog.shared.record("Auto web tour stopped waiting: a capture still runs before \(step)", category: .state)
+                throw BuildLaterError(message: "\(HeavyBuildGuard.later) Tap Retry when the capture is finished.")
+            }
+            if captureWait == 0 {
+                DiagnosticsLog.shared.record("Auto web tour waits: a capture is running before \(step)", category: .state)
+            }
+            show("Waiting for the capture to finish before \(step)", capture: capture)
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            captureWait += 5
+        }
+    }
+
+    private func linkedScan(_ manifest: LidarCaptureManifest) throws -> (sessionId: String, token: String) {
+        guard let sessionId = manifest.sessionId else {
+            throw PlainError(message: "the capture is not linked to a saved scan")
+        }
+        guard let token = ScanHistoryStore.shared.all().first(where: { $0.sessionId == sessionId })?.accessToken, !token.isEmpty else {
+            throw PlainError(message: "the access token of this scan is not on this phone")
+        }
+        return (sessionId, token)
+    }
+
+    static func captureSentNote(bytes: Int, frames: Int) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        return "The capture is on the server for the 3D build (\(size), \(frames) photos)."
+    }
+
+    private func sendCapture(_ request: Request) async -> Result<String, Error> {
+        let captureURL = request.captureURL
+        let capture = captureURL.lastPathComponent
+        var zipURL: URL?
+        defer {
+            if let zipURL {
+                do {
+                    try FileManager.default.removeItem(at: zipURL)
+                } catch {
+                    DiagnosticsLog.shared.record("The capture zip could not be removed after sending: \(error.localizedDescription)", category: .error)
+                }
+            }
+            CrashWatch.shared.finishSteps(prefix: Self.stepPrefix, name: "sending the capture")
+        }
+        do {
+            let manifest = try LidarCaptureLibrary.manifest(at: captureURL)
+            let scan = try linkedScan(manifest)
+            CrashWatch.shared.replaceSteps(prefix: Self.stepPrefix, with: "\(Self.stepPrefix), packing the capture")
+            try await waitForCapture(before: "packing the capture", capture: capture)
+            show("Packing the capture for the 3D build", capture: capture)
+            let packed = await Task.detached(priority: .utility) {
+                LidarCaptureLibrary.zip(captureURL)
+            }.value
+            let zip = try packed.get()
+            zipURL = zip
+            CrashWatch.shared.replaceSteps(prefix: Self.stepPrefix, with: "\(Self.stepPrefix), sending the capture")
+            show("Sending the capture for the 3D build", capture: capture)
+            let info = try await ScanServiceClient().uploadLidarCapture(
+                sessionId: scan.sessionId,
+                accessToken: scan.token,
+                zip: zip,
+                capture: capture
+            ) { [weak self] fraction in
+                self?.show("Sending the capture for the 3D build \(Int((fraction * 100).rounded()))%", capture: capture)
+            }
+            status = Status(capture: capture, phase: .sent(Self.captureSentNote(bytes: info.bytes, frames: info.frames)))
+            return .success("sent the capture, \(info.bytes) bytes and \(info.frames) photos, for scan \(scan.sessionId)")
+        } catch {
+            return .failure(error)
+        }
+    }
+
     private func run(_ request: Request, monitor: MeshPhotoTexturer.Monitor) async -> Result<String, Error> {
         let captureURL = request.captureURL
         let capture = captureURL.lastPathComponent
@@ -147,12 +241,9 @@ final class WebTourAutoPublisher: ObservableObject {
         }
         do {
             let manifest = try LidarCaptureLibrary.manifest(at: captureURL)
-            guard let sessionId = manifest.sessionId else {
-                throw PlainError(message: "the capture is not linked to a saved scan")
-            }
-            guard let token = ScanHistoryStore.shared.all().first(where: { $0.sessionId == sessionId })?.accessToken, !token.isEmpty else {
-                throw PlainError(message: "the access token of this scan is not on this phone")
-            }
+            let scan = try linkedScan(manifest)
+            let sessionId = scan.sessionId
+            let token = scan.token
             let boxes = DepthMeshFusion.loadBoxes(captureURL: captureURL)
             let captureRooms = boxes.boxes.filter { $0.kind == "floor" }.count
             if let reason = WebTourModelOwners.keepReason(sessionId: sessionId, capture: capture, captureRooms: captureRooms, planRooms: request.planRooms) {

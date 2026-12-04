@@ -140,7 +140,7 @@ struct ResultSummaryView: View {
                                 onHotspotTapped: { photoId in
                                     if let photo = currentFloorPlan.photos360?.first(where: { $0.photoId == photoId }) {
                                         resultUses3D = false
-                                        hotspotPhotoTarget = HotspotPhotoTarget(photo: photo)
+                                        hotspotPhotoTarget = HotspotPhotoTarget(photo: photo, photos: currentFloorPlan.photos360 ?? [])
                                     }
                                 },
                                 onOpenFullScreen: { showFullScreen3D = true }
@@ -324,6 +324,7 @@ struct ResultSummaryView: View {
             HotspotPhotoViewer(
                 session: session,
                 photo: target.photo,
+                photos: target.photos,
                 onClose: { hotspotPhotoTarget = nil }
             )
         }
@@ -361,7 +362,7 @@ struct ResultSummaryView: View {
                 onHotspotTapped: { photoId in
                     if let photo = currentFloorPlan.photos360?.first(where: { $0.photoId == photoId }) {
                         showFullScreen3D = false
-                        hotspotPhotoTarget = HotspotPhotoTarget(photo: photo)
+                        hotspotPhotoTarget = HotspotPhotoTarget(photo: photo, photos: currentFloorPlan.photos360 ?? [])
                     }
                 }
             )
@@ -635,7 +636,10 @@ struct ResultSummaryView: View {
         }
         let roomsText = "\(count) room\(count == 1 ? "" : "s")"
         let areaText = String(format: "%.1f m\u{00B2} total", totalAreaM2)
-        return "\(roomsText) \u{00B7} \(areaText)"
+        guard let headroomText = HeadroomSummary.text(rooms: currentFloorPlan.rooms) else {
+            return "\(roomsText) \u{00B7} \(areaText)"
+        }
+        return "\(roomsText) \u{00B7} \(areaText) \u{00B7} \(headroomText)"
     }
 
     private var floorPlanCard: some View {

@@ -284,6 +284,7 @@ final class LidarCaptureRecorder {
     private var roomStartedAt: Date?
     private var roomStartFrames = 0
     private var roomBlurs: [Float] = []
+    private var slowDownShown = 0
     private var roomExposures: [Double] = []
     private var keyframeHeld = false
     private var roomHeldKeyframes = 0
@@ -350,6 +351,7 @@ final class LidarCaptureRecorder {
         poseFilter.reset()
         motion.reset()
         roomBlurs = []
+        slowDownShown = 0
         roomExposures = []
         keyframeHeld = false
         roomHeldKeyframes = 0
@@ -728,7 +730,22 @@ final class LidarCaptureRecorder {
         manifest?.skipReasons = totals
     }
 
+    private func updateSlowDownCue() {
+        let showing = status.blurNote != nil
+        let show = LidarMotionSpeed.slowDownCue(recentBlurPx: Array(roomBlurs.suffix(LidarMotionSpeed.slowDownWindow)), showing: showing)
+        guard show != showing else { return }
+        status.setBlurNote(show ? vuuroLocalized(LidarRecordingStatus.slowDownText) : nil)
+        if show {
+            slowDownShown += 1
+            DiagnosticsLog.shared.record("Turn slower cue shown (\(slowDownShown) time(s) in this room): \(LidarMotionSpeed.slowDownShowAt) of the last \(LidarMotionSpeed.slowDownWindow) photos were blurry", category: .state)
+        }
+    }
+
     private func sampleKeyframe(_ frame: ARFrame, at now: TimeInterval, directory: URL, mark: GapMark) -> LidarSkipReason? {
+        if status.blurNote != nil, LidarMotionSpeed.clearsSlowDownCue(steady: motion.steady, secondsSinceLastKeyframe: now - lastKeyframeAt) {
+            status.setBlurNote(nil)
+            DiagnosticsLog.shared.record("Turn slower cue hidden: the phone has been steady for \(Int(LidarMotionSpeed.slowDownClearAfterS)) s", category: .state)
+        }
         guard now - lastKeyframeAt >= Self.keyframeMinIntervalS else { return .waiting }
         let pose = frame.camera.transform
         if let lastPose, !Self.movedEnough(from: lastPose, to: pose, distance: Self.keyframeMinDistanceM, turnDeg: Self.keyframeMinTurnDeg) { return .notMoved }
@@ -755,6 +772,7 @@ final class LidarCaptureRecorder {
         }
         let resolution = frame.camera.imageResolution
         roomBlurs.append(blur)
+        updateSlowDownCue()
         roomExposures.append(exposure)
         let keyframe = LidarKeyframe(
             index: frameIndex,

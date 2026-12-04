@@ -152,6 +152,10 @@ final class RoomSplitter
             $out['outline_m'] = array_map($shift, $part['points']);
             $out['open_edges'] = $part['open_edges'];
             $out['floor_area_m2'] = round($part['area'], 2);
+            if (array_key_exists('headroom_area_m2', $room)) {
+                $share = isset($room['headroom_1_5m_share']) && is_numeric($room['headroom_1_5m_share']) ? (float) $room['headroom_1_5m_share'] : null;
+                $out['headroom_area_m2'] = \VuuroScan\Adapters\RoomPlanSimulatorAdapter::headroomAreaM2((float) $part['area'], $share);
+            }
             $out['perimeter_m'] = round(self::perimeter($part['points']), 2);
             $out['bounding_dimensions_m'] = [
                 'width_m' => round(max(array_column($part['points'], 0)) - $minX, 2),

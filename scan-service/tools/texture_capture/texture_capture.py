@@ -236,11 +236,17 @@ def score_faces(corners, normals, frame, relaxed=False):
         ok &= ~hidden
     half_w, half_h = frame["width"] / 2, frame["height"] / 2
     off = np.maximum(np.abs(cu - half_w) / half_w, np.abs(cv - half_h) / half_h)
-    blur = frame["blur"]
-    penalty = 1 + max(0.0, float(blur)) / (2 * HOLD_BLUR_PX) if isinstance(blur, (int, float)) and math.isfinite(blur) else 1.0
+    penalty = blur_penalty(frame["blur"])
     density = frame["fx"] * frame["fy"] * facing * facing / np.maximum(distance * distance, 1e-9)
     score = np.where(ok & (density > 0), 1e6 * (1 + off) * penalty / np.maximum(density, 1e-12), np.inf)
     return score
+
+
+def blur_penalty(blur):
+    if not isinstance(blur, (int, float)) or not math.isfinite(blur):
+        return 1.0
+    ratio = max(0.0, float(blur)) / HOLD_BLUR_PX
+    return 1.0 + ratio * ratio
 
 
 def face_uvs(corners, frame):

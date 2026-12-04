@@ -227,6 +227,21 @@ final class LidarKeyframeBlurTests: XCTestCase {
         XCTAssertNil(LidarMotionSpeed.centerDepthM(LidarDepthCopy(width: 4, height: 4, millimeters: Data(count: 4), confidence: nil)))
     }
 
+    func testTheTurnSlowerCueShowsWhenMostRecentPhotosAreBlurry() {
+        XCTAssertFalse(LidarMotionSpeed.slowDownCue(recentBlurPx: [13, 14, 12], showing: false))
+        XCTAssertTrue(LidarMotionSpeed.slowDownCue(recentBlurPx: [13, 14, 2, 12, 9, 1], showing: false))
+        XCTAssertFalse(LidarMotionSpeed.slowDownCue(recentBlurPx: [13, 2, 2, 12, 9, 1], showing: false))
+        XCTAssertTrue(LidarMotionSpeed.slowDownCue(recentBlurPx: [13, 2, 2, 12, 2, 1], showing: true))
+        XCTAssertFalse(LidarMotionSpeed.slowDownCue(recentBlurPx: [2, 2, 2, 12, 2, 1], showing: true))
+        XCTAssertEqual(LidarRecordingStatus.slowDownText, "Turn slower for sharp photos.")
+    }
+
+    func testTheTurnSlowerCueGoesAwayWhenThePhoneIsStill() {
+        XCTAssertTrue(LidarMotionSpeed.clearsSlowDownCue(steady: true, secondsSinceLastKeyframe: 3.5))
+        XCTAssertFalse(LidarMotionSpeed.clearsSlowDownCue(steady: true, secondsSinceLastKeyframe: 1))
+        XCTAssertFalse(LidarMotionSpeed.clearsSlowDownCue(steady: false, secondsSinceLastKeyframe: 10))
+    }
+
     func testMedianIgnoresNotANumber() {
         XCTAssertEqual(LidarMotionSpeed.median([5, .nan, 1, 3]), 3)
         XCTAssertEqual(LidarMotionSpeed.median([]), 0)

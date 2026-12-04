@@ -70,7 +70,7 @@ struct ScanInstructionsView: View {
     private var tips: [ScanInstructionItem] {
         let shared = [
             ScanInstructionItem(icon: "figure.walk", title: "Prepare the room first", detail: "Open doors, move loose chairs and bags out of the way, and turn on every light. Dark corners and dark surfaces often come out with holes."),
-            ScanInstructionItem(icon: "tortoise", title: "Move slower than feels natural", detail: "About a slow walking pace. Fast pans lose tracking, corners and door frames."),
+            ScanInstructionItem(icon: "tortoise", title: "Turn slower for sharp photos", detail: "The app takes photos for the 3D tour while you scan. Turn and walk at a slow walking pace, slower than feels natural. When the photos come out blurry, the app shows Turn slower for sharp photos. Fast pans also lose tracking, corners and door frames."),
             ScanInstructionItem(icon: "arrow.up.to.line", title: "Tall ceilings: stand closer", detail: "The scanner reaches about 5 metres. In a room with a high ceiling, stand 1 to 2 metres from the wall and tilt the phone up, so the top of the wall and the ceiling are in range."),
             ScanInstructionItem(icon: "viewfinder", title: "See each surface from two sides", detail: "A wall or shelf seen from one angle only has gaps behind and beside it. Look at it again from a different spot."),
             ScanInstructionItem(icon: "exclamationmark.triangle", title: "Cover mirrors and glass", detail: "Mirrors show a second room that does not exist, and glass lets the scan pass through. Close the curtain, or tape paper over the mirror before you scan."),

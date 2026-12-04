@@ -163,6 +163,7 @@ struct ScanCoverageSnapshot: Equatable, Sendable {
     var cameraForward: SIMD2<Float>?
     var hint: ScanCoverageHint?
     var wallPercentAtLeast: Double?
+    var headroomShare: Double?
 
     var isEmpty: Bool {
         floor.isEmpty && wall.isEmpty && furniture.isEmpty && missing.isEmpty
@@ -225,6 +226,8 @@ struct ScanCoverageGrid: Sendable {
     static let wallTopToleranceM: Float = 0.3
     static let wallTopToleranceFraction: Float = 0.06
     static let tallRoomM: Float = 4.0
+    static let headroomM: Float = 1.5
+    static let minimumHeadroomCells = 16
     static let maxWallLengthM: Float = 100
     static let cornerJoinM: Float = 0.35
     static let cornerMatchRadiusCells: Int32 = 1
@@ -533,6 +536,9 @@ struct ScanCoverageGrid: Sendable {
             seenUnderCeilingCells: floorUnderCeiling.intersection(snapshot.floor.union(snapshot.furniture)).count,
             floorUnderCeilingCells: floorUnderCeiling.count
         )
+        if let floorY, !walls.isEmpty {
+            snapshot.headroomShare = Self.headroomShare(cells: floorUnderCeiling, ceilingLow: ceilingLow.compactMapValues { $0.robust }, floorY: floorY)
+        }
         let matchWall = snapshot.wall.union(earlierWall)
         snapshot.wallStrips = Self.strips(for: walls, meshWall: matchWall)
         snapshot.corners = Self.corners(for: walls, meshWall: matchWall)
@@ -549,6 +555,20 @@ struct ScanCoverageGrid: Sendable {
             snapshot.hint = Self.bestHint(snapshot, skipFloorNear: skipFloorNear)
         }
         return snapshot
+    }
+
+    static func headroomShare(cells: Set<CoverageCell>, ceilingLow: [CoverageCell: Float], floorY: Float) -> Double? {
+        var measured = 0
+        var high = 0
+        for cell in cells {
+            guard let top = ceilingLow[cell] else { continue }
+            measured += 1
+            if top - floorY >= headroomM {
+                high += 1
+            }
+        }
+        guard measured >= minimumHeadroomCells else { return nil }
+        return Double(high) / Double(measured)
     }
 
     static func bestHint(_ snapshot: ScanCoverageSnapshot, skipFloorNear: [SIMD2<Float>]) -> ScanCoverageHint? {
@@ -686,6 +706,7 @@ struct LidarLiveCoverage: Codable, Equatable {
     var wallTopMissingM: Double?
     var ambientMedian: Double?
     var ambientMin: Double?
+    var headroomPercent: Double?
 
     enum CodingKeys: String, CodingKey {
         case cellM = "cell_m"
@@ -704,6 +725,7 @@ struct LidarLiveCoverage: Codable, Equatable {
         case wallTopMissingM = "wall_top_missing_m"
         case ambientMedian = "ambient_median"
         case ambientMin = "ambient_min"
+        case headroomPercent = "headroom_1_5m_percent"
     }
 
     init(_ snapshot: ScanCoverageSnapshot, ambient: [Float] = []) {
@@ -723,6 +745,7 @@ struct LidarLiveCoverage: Codable, Equatable {
         oneSidedCells = snapshot.oneSided.count
         ceilingEdgeSeenPercent = snapshot.ceilingEdgePercent
         wallTopMissingM = snapshot.wallTops.isEmpty ? nil : snapshot.wallTopMissingM
+        headroomPercent = snapshot.headroomShare.map { $0 * 100 }
     }
 }
 
@@ -832,6 +855,7 @@ final class ScanCoverageTracker: ObservableObject {
     @Published private(set) var hasMesh = false
     @Published private(set) var roomIsDark = false
     private(set) var summary: LidarLiveCoverage?
+    private(set) var roomHeadroomShare: Double?
 
     private var grid = ScanCoverageGrid()
     private var views = CoverageViewMask()
@@ -893,6 +917,7 @@ final class ScanCoverageTracker: ObservableObject {
         work?.cancel()
         work = nil
         latestCamera = nil
+        roomHeadroomShare = nil
         generation += 1
         earlierRoomKeys.merge(anchorKeys) { _, latest in latest }
         let earlierWalls = grid.roomContext()
@@ -932,10 +957,12 @@ final class ScanCoverageTracker: ObservableObject {
         work = nil
         generation += 1
         isWorking = false
+        roomHeadroomShare = nil
         guard hasMesh else { return summary }
         var finished = grid.snapshot(cameraTransform: latestCamera, path: path, walls: walls, roomAreaM2: roomAreaM2, stairs: stairs, skipFloorNear: floorWatch.skipped)
         finished.oneSided = views.oneSided(in: finished.wall.union(finished.furniture))
         snapshot = finished
+        roomHeadroomShare = finished.headroomShare
         summary = LidarLiveCoverage(finished, ambient: ambient)
         return summary
     }

@@ -946,12 +946,13 @@ private struct RoomCaptureFlowStep: View {
         photoCaptureContext = nil
         UIApplication.shared.isIdleTimerDisabled = false
         guard let room = coordinator.capturedRoom else { return }
-        let export = CapturedRoomExporter.export(
+        var export = CapturedRoomExporter.export(
             room,
             roomTypeConfirmation: coordinator.roomTypeConfirmationForExport,
             walkPath: coordinator.capturedRoomWalkPath,
             headingDeg: capturedHeadingDeg
         )
+        export.headroomShare = coordinator.lidarRecorder.coverage.roomHeadroomShare
         await submit(export)
     }
 

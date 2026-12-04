@@ -394,6 +394,9 @@ final class FloorPlanImageRenderer
         $lines = [ExportLanguage::t('Room summary:')];
         foreach ($rooms as $room) {
             $parts = [ExportLanguage::t('%s floor area', UnitFormatter::area($room['floor_area_m2'], $unit))];
+            if (($room['headroom_area_m2'] ?? null) !== null) {
+                $parts[] = ExportLanguage::t('%s with at least 1.5 m headroom', UnitFormatter::area((float) $room['headroom_area_m2'], $unit));
+            }
             $parts[] = ExportLanguage::t('%s perimeter', UnitFormatter::length($room['perimeter_m'], $unit));
             if (($room['height_m'] ?? null) !== null) {
                 $parts[] = ExportLanguage::t('%s height', UnitFormatter::length($room['height_m'], $unit));
@@ -1385,6 +1388,9 @@ final class FloorPlanImageRenderer
         $caption = $this->textWidth(4, $this->printable($this->displayLabel($room)));
         if ($this->planStyle->showMetrics) {
             $caption = max($caption, $this->textWidth(2, ExportLanguage::t('%s - %s perimeter - scan accuracy %s', UnitFormatter::area($room['floor_area_m2'], $unit), UnitFormatter::length($room['perimeter_m'], $unit), ExportLanguage::t((string) $room['confidence']))));
+            if (($room['headroom_area_m2'] ?? null) !== null) {
+                $caption = max($caption, $this->textWidth(2, ExportLanguage::t('%s with at least 1.5 m headroom', UnitFormatter::area((float) $room['headroom_area_m2'], $unit))));
+            }
         }
         return max($tile['width'], self::TILE_PADDING + $caption + 8);
     }
@@ -1572,7 +1578,9 @@ final class FloorPlanImageRenderer
             $this->drawText($image, 2, $originX + self::TILE_PADDING, $lineY, ExportLanguage::t('%s height', UnitFormatter::length($room['height_m'], $unit)), $subtext);
             $lineY += 12;
         }
-        if (($room['volume_m3_indicative'] ?? null) !== null) {
+        if (($room['headroom_area_m2'] ?? null) !== null) {
+            $this->drawText($image, 2, $originX + self::TILE_PADDING, $lineY, ExportLanguage::t('%s with at least 1.5 m headroom', UnitFormatter::area((float) $room['headroom_area_m2'], $unit)), $subtext);
+        } elseif (($room['volume_m3_indicative'] ?? null) !== null) {
             $this->drawText($image, 2, $originX + self::TILE_PADDING, $lineY, ExportLanguage::t('%s indicative', UnitFormatter::volume($room['volume_m3_indicative'], $unit)), $subtext);
         }
     }

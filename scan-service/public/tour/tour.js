@@ -506,7 +506,20 @@
     if (state.hasDollhouse) {
       modes.appendChild(toolbarButton('dollhouse', window.TourStrings.t('menu_dollhouse'), state.mode === 'dollhouse', function () { switchMode('dollhouse'); }));
     }
-    modes.appendChild(toolbarButton('plan', window.TourStrings.t('menu_plan'), state.mode === 'plan', function () { switchMode('plan'); }));
+    modes.appendChild(toolbarButton('plan', window.TourStrings.t('menu_plan'), state.mode === 'plan', function () {
+      if (inViewer() && window.TourModel.showDrawing()) {
+        return;
+      }
+      switchMode('plan');
+    }));
+    if (inViewer()) {
+      var current = modes.querySelector('[data-mode="' + state.mode + '"]');
+      if (current) {
+        current.addEventListener('click', function () {
+          window.TourModel.overview();
+        });
+      }
+    }
     if (walkthrough) {
       modes.appendChild(toolbarButton('walk', window.TourStandStrings.t('toggle_walkthrough'), state.mode === 'stand', function () { enterWalkthroughMode('stand'); }));
       var tourLabel = state.guidedTourActive ? window.TourStandStrings.t('tour_stop_label') : window.TourStandStrings.t('tour_play_label');
@@ -658,15 +671,49 @@
   function renderPlanModel() {
     var planUrl = state.data.lidar_model.plan_url;
     if (window.TourModel) {
-      window.TourModel.renderPlan(els.viewport, planUrl, withToken, state.data.rooms);
+      window.TourModel.renderPlan(els.viewport, planUrl, withToken, state.data.rooms, viewerOptions());
       return;
     }
     setStatus(window.TourStrings.t('loading_3d'), false);
     window.addEventListener('tourmodelready', function () {
       if (state.mode === 'dollhouse') {
-        window.TourModel.renderPlan(els.viewport, planUrl, withToken, state.data.rooms);
+        window.TourModel.renderPlan(els.viewport, planUrl, withToken, state.data.rooms, viewerOptions());
       }
     }, { once: true });
+  }
+
+  function inViewer() {
+    return (state.mode === 'model' || state.mode === 'dollhouse') && !!window.TourModel;
+  }
+
+  function viewerOptions() {
+    return {
+      onView: markModelView,
+      renderDrawing: function (container) {
+        return window.TourPlan.renderPlan(container, state.data.rooms, function (index) {
+          window.TourModel.openRoom(index);
+        }, function (roomIndex, photoIndex) {
+          window.TourModel.openRoom(roomIndex, photoIndex);
+        }, function (roomIndex) {
+          window.TourModel.openRoom(roomIndex);
+        });
+      }
+    };
+  }
+
+  function markModelView(view) {
+    if (!inViewer() || !els.toolbar) {
+      return;
+    }
+    [state.mode, 'plan'].forEach(function (name) {
+      var btn = els.toolbar.querySelector('.tour-stand-pill [data-mode="' + name + '"]');
+      if (!btn) {
+        return;
+      }
+      var on = view === 'plan' ? name === 'plan' : name === state.mode;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
   }
 
   function renderModel() {
@@ -674,7 +721,9 @@
       renderModelStart();
       return;
     }
-    var options = { enterRoom: typeof state.enterRoom === 'number' ? state.enterRoom : null };
+    var options = Object.assign(viewerOptions(), {
+      enterRoom: typeof state.enterRoom === 'number' ? state.enterRoom : null
+    });
     state.enterRoom = null;
     if (window.TourModel) {
       window.TourModel.render(els.viewport, state.data.lidar_model, withToken, state.data.rooms, options);
@@ -1041,6 +1090,7 @@
       buildPhotoUrl: withToken,
       onPrev: function () { stepPhoto(-1); },
       onNext: function () { stepPhoto(1); },
+      onSelect: function (index) { setPhoto(index); },
       onClose: backToPlan,
       onBackToPlan: backToPlan
     });
@@ -1056,6 +1106,17 @@
       return;
     }
     state.photoIndex = (state.photoIndex + delta + photos.length) % photos.length;
+    syncUrl(true);
+    render();
+  }
+
+  function setPhoto(index) {
+    var room = state.data.rooms[state.roomIndex];
+    var photos = room && Array.isArray(room.photos) ? room.photos : [];
+    if (index < 0 || index >= photos.length || index === state.photoIndex) {
+      return;
+    }
+    state.photoIndex = index;
     syncUrl(true);
     render();
   }

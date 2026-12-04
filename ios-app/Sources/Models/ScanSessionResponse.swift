@@ -222,6 +222,7 @@ struct FloorPlan: Codable {
         let captureGroupId: String?
         let joinedToGroupId: String?
         let headingDeg: Double?
+        let headroomAreaM2: Double?
 
         enum CodingKeys: String, CodingKey {
             case roomId = "room_id"
@@ -243,6 +244,7 @@ struct FloorPlan: Codable {
             case captureGroupId = "capture_group_id"
             case joinedToGroupId = "joined_to_group_id"
             case headingDeg = "heading_deg"
+            case headroomAreaM2 = "headroom_area_m2"
         }
 
         init(from decoder: Decoder) throws {
@@ -266,6 +268,7 @@ struct FloorPlan: Codable {
             captureGroupId = try c.decodeIfPresent(String.self, forKey: .captureGroupId)
             joinedToGroupId = try c.decodeIfPresent(String.self, forKey: .joinedToGroupId)
             headingDeg = try c.decodeIfPresent(Double.self, forKey: .headingDeg)
+            headroomAreaM2 = try c.decodeIfPresent(Double.self, forKey: .headroomAreaM2)
         }
     }
 

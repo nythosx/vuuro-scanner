@@ -49,6 +49,7 @@ $groups = [
             ['verify_photo_360.php'],
             ['verify_tour.php'],
             ['verify_lidar_model.php'],
+            ['verify_lidar_capture.php', $adminKey],
             ['verify_admin_pc_model.php', $adminKey],
             ['verify_admin_storage.php', $adminKey],
             ['verify_tour_stands.php'],

@@ -77,3 +77,14 @@ struct FloorTotalsList<Room: RoomSummarySource>: View {
         }
     }
 }
+
+enum HeadroomSummary {
+    static func areaM2(rooms: [FloorPlan.Room]) -> Double? {
+        guard rooms.contains(where: { $0.headroomAreaM2 != nil }) else { return nil }
+        return rooms.reduce(0.0) { $0 + ($1.headroomAreaM2 ?? $1.floorAreaM2) }
+    }
+
+    static func text(rooms: [FloorPlan.Room]) -> String? {
+        areaM2(rooms: rooms).map { String(format: "%.1f m\u{00B2} with 1.5 m headroom", $0) }
+    }
+}

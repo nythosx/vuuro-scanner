@@ -95,6 +95,8 @@ final class RoomPlanSimulatorAdapter
                 'walk_path_m' => self::mapWalkPath($rawCapture, $minX, $minZ),
                 'entry_doorway_m' => self::mapEntryDoorway($rawCapture, $minX, $minZ),
                 'sections' => self::mapSections($rawCapture, $minX, $minZ),
+                'headroom_1_5m_share' => self::headroomShare($rawCapture),
+                'headroom_area_m2' => self::headroomAreaM2($area, self::headroomShare($rawCapture)),
             ];
         }
 
@@ -462,6 +464,26 @@ final class RoomPlanSimulatorAdapter
         return is_string($group) && $group !== '' ? $group : null;
     }
 
+
+    public const SLOPED_HEADROOM_SHARE = 0.98;
+
+    public static function headroomShare(array $rawCapture): ?float
+    {
+        $share = $rawCapture['headroom_1_5m_share'] ?? null;
+        if (!is_int($share) && !is_float($share)) {
+            return null;
+        }
+        $share = (float) $share;
+        return is_finite($share) && $share >= 0.0 && $share <= 1.0 ? round($share, 3) : null;
+    }
+
+    public static function headroomAreaM2(float $areaM2, ?float $share): ?float
+    {
+        if ($share === null || $share >= self::SLOPED_HEADROOM_SHARE) {
+            return null;
+        }
+        return round($areaM2 * $share, 2);
+    }
 
     public static function replacesRoomId(array $rawCapture): ?string
     {

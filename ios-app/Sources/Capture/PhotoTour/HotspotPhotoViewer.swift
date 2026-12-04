@@ -3,37 +3,74 @@ import UIKit
 
 struct HotspotPhotoTarget: Identifiable {
     let photo: FloorPlan.Photo360
+    let photos: [FloorPlan.Photo360]
+
+    init(photo: FloorPlan.Photo360, photos: [FloorPlan.Photo360] = []) {
+        self.photo = photo
+        self.photos = photos.contains(where: { $0.photoId == photo.photoId }) ? photos : [photo]
+    }
+
     var id: String { photo.photoId }
+}
+
+enum HotspotPhotoPaging {
+    static func startIndex(for photo: FloorPlan.Photo360, in photos: [FloorPlan.Photo360]) -> Int {
+        photos.firstIndex(where: { $0.photoId == photo.photoId }) ?? 0
+    }
+
+    static func counter(index: Int, count: Int) -> String {
+        "\(index + 1) of \(count)"
+    }
 }
 
 struct HotspotPhotoViewer: View {
     let session: ScanSessionResponse
-    let photo: FloorPlan.Photo360
+    let target: HotspotPhotoTarget
     let onClose: () -> Void
 
-    @State private var image: UIImage?
-    @State private var isLoading = false
-    @State private var loadError: AppError?
+    @State private var selectedId: String
 
-    private let client = ScanServiceClient()
+    init(session: ScanSessionResponse, photo: FloorPlan.Photo360, photos: [FloorPlan.Photo360] = [], onClose: @escaping () -> Void) {
+        self.session = session
+        self.target = HotspotPhotoTarget(photo: photo, photos: photos)
+        self.onClose = onClose
+        _selectedId = State(initialValue: photo.photoId)
+    }
+
+    private var photos: [FloorPlan.Photo360] { target.photos }
+
+    private var currentIndex: Int {
+        photos.firstIndex(where: { $0.photoId == selectedId }) ?? 0
+    }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
                 header
-                content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                TabView(selection: $selectedId) {
+                    ForEach(photos, id: \.photoId) { photo in
+                        HotspotPhotoPage(session: session, photo: photo)
+                            .tag(photo.photoId)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if photos.count > 1 {
+                    HotspotThumbnailStrip(session: session, photos: photos, selectedId: $selectedId)
+                }
             }
         }
-        .task { await loadImage() }
     }
 
     private var header: some View {
         HStack {
-            Text(vuuroLocalized("Tour photo"))
+            Text(photos.count > 1
+                 ? HotspotPhotoPaging.counter(index: currentIndex, count: photos.count)
+                 : vuuroLocalized("Tour photo"))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
+                .accessibilityIdentifier("hotspotPhotoViewer.counter")
             Spacer()
             Button(action: onClose) {
                 Image(systemName: "xmark")
@@ -48,6 +85,23 @@ struct HotspotPhotoViewer: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 16)
+    }
+}
+
+private struct HotspotPhotoPage: View {
+    let session: ScanSessionResponse
+    let photo: FloorPlan.Photo360
+
+    @State private var image: UIImage?
+    @State private var isLoading = false
+    @State private var loadError: AppError?
+
+    private let client = ScanServiceClient()
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task { await loadImage() }
     }
 
     @ViewBuilder
@@ -107,4 +161,97 @@ struct HotspotPhotoViewer: View {
             loadError = AppError(site: .photoLoad, underlying: error)
         }
     }
+}
+
+private struct HotspotThumbnailStrip: View {
+    let session: ScanSessionResponse
+    let photos: [FloorPlan.Photo360]
+    @Binding var selectedId: String
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 6) {
+                    ForEach(photos, id: \.photoId) { photo in
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) { selectedId = photo.photoId }
+                        } label: {
+                            HotspotThumbnail(session: session, photo: photo)
+                                .frame(width: 56, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .stroke(Color.white, lineWidth: photo.photoId == selectedId ? 2 : 0)
+                                )
+                                .opacity(photo.photoId == selectedId ? 1 : 0.6)
+                        }
+                        .buttonStyle(.plain)
+                        .id(photo.photoId)
+                        .accessibilityIdentifier("hotspotPhotoViewer.thumb.\(photo.photoId)")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
+            .onChange(of: selectedId) { _, newValue in
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(newValue, anchor: .center) }
+            }
+            .onAppear { proxy.scrollTo(selectedId, anchor: .center) }
+        }
+        .background(Color.black)
+    }
+}
+
+private struct HotspotThumbnail: View {
+    let session: ScanSessionResponse
+    let photo: FloorPlan.Photo360
+
+    @State private var image: UIImage?
+
+    private let client = ScanServiceClient()
+
+    var body: some View {
+        ZStack {
+            Color.white.opacity(0.08)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            }
+        }
+        .task { await load() }
+    }
+
+    @MainActor
+    private func load() async {
+        if let cached = HotspotThumbnailCache.shared.object(forKey: photo.url as NSString) {
+            image = cached
+            return
+        }
+        let data: Data
+        do {
+            data = try await client.fetchPhotoData(url: photo.url, accessToken: session.accessToken)
+        } catch is CancellationError {
+            return
+        } catch {
+            DiagnosticsLog.shared.record("Tour photo thumbnail not loaded: \(error.localizedDescription)", category: .error)
+            return
+        }
+        guard let decoded = UIImage(data: data) else {
+            DiagnosticsLog.shared.record("Tour photo thumbnail could not be read as an image", category: .error)
+            return
+        }
+        let side = 160 * UIScreen.main.scale
+        let thumb = await decoded.byPreparingThumbnail(ofSize: CGSize(width: side, height: side * decoded.size.height / max(decoded.size.width, 1))) ?? decoded
+        HotspotThumbnailCache.shared.setObject(thumb, forKey: photo.url as NSString)
+        image = thumb
+    }
+}
+
+private enum HotspotThumbnailCache {
+    static let shared: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 200
+        return cache
+    }()
 }

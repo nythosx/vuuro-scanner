@@ -93,7 +93,7 @@ final class FloorPlanStyle
             $furnitureCategories = FurnitureCatalog::FIXTURES;
         }
 
-        $orientationMode = $orientation ?? ($isFunda ? 'longest_horizontal' : 'as_captured');
+        $orientationMode = $orientation ?? 'longest_horizontal';
         $roomFillMode = $roomFill ?? ($isFunda ? 'white' : 'default');
 
         return new self(

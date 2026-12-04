@@ -86,6 +86,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     private(set) var mergedStructure: CapturedStructure?
     private(set) var roomWalkPaths: [[[Double]]] = []
     private(set) var roomEntryDoorways: [[Double]?] = []
+    private(set) var roomHeadroomShares: [Double?] = []
     private var currentEntryDoorway: [Double]?
     @Published private(set) var hitSceneSizeLimit = false
     private(set) var roomFloors: [String] = []
@@ -393,6 +394,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
             roomTypeConfirmations.append(roomTypeConfirmationForExport)
             roomWalkPaths.append(currentRoomWalkPath)
             roomEntryDoorways.append(currentEntryDoorway)
+            roomHeadroomShares.append(lidarRecorder.coverage.roomHeadroomShare)
             state = .roomFinished(roomAvailable: true)
         } else {
             state = .roomFinished(roomAvailable: false)
@@ -413,6 +415,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         roomTypeConfirmations.append(roomTypeConfirmationForExport)
         roomWalkPaths.append(pendingPartialRoomWalkPath)
         roomEntryDoorways.append(currentEntryDoorway)
+        roomHeadroomShares.append(lidarRecorder.coverage.roomHeadroomShare)
         self.pendingPartialRoom = nil
         pendingPartialRoomWalkPath = []
         return true
@@ -429,6 +432,9 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         roomTypeConfirmations.remove(at: index)
         if roomWalkPaths.indices.contains(index) {
             roomWalkPaths.remove(at: index)
+        }
+        if roomHeadroomShares.indices.contains(index) {
+            roomHeadroomShares.remove(at: index)
         }
         if roomEntryDoorways.indices.contains(index) {
             roomEntryDoorways.remove(at: index)
@@ -544,6 +550,21 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
                     result[mergedId] = doorway
                     break
                 }
+            }
+        }
+        return result
+    }
+
+    func headroomShare(forRoomAt index: Int) -> Double? {
+        roomHeadroomShares.indices.contains(index) ? roomHeadroomShares[index] : nil
+    }
+
+    func headroomSharesForStructure(_ structure: CapturedStructure) -> [UUID: Double] {
+        var result: [UUID: Double] = [:]
+        for (mergedId, originalIndices) in mapMergedRoomsToOriginals(structure) {
+            let shares = originalIndices.compactMap { headroomShare(forRoomAt: $0) }
+            if let lowest = shares.min() {
+                result[mergedId] = lowest
             }
         }
         return result

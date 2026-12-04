@@ -149,6 +149,14 @@ def read_corners(gltf, binary, primitive, name):
 
 
 class TextureCaptureTests(unittest.TestCase):
+    def test_blurry_photos_lose_to_sharp_ones(self):
+        self.assertEqual(tc.blur_penalty(None), 1.0)
+        self.assertEqual(tc.blur_penalty(float("nan")), 1.0)
+        self.assertAlmostEqual(tc.blur_penalty(0.0), 1.0)
+        self.assertAlmostEqual(tc.blur_penalty(6.0), 2.0)
+        self.assertAlmostEqual(tc.blur_penalty(12.0), 5.0)
+        self.assertGreater(tc.blur_penalty(13.4), 5.0)
+
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="vuuro-texture-")
 

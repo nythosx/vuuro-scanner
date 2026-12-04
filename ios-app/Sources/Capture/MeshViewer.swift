@@ -13,6 +13,7 @@ struct MeshViewer: View {
     @State private var loadError: String?
     @State private var frames: [MeshFrame] = []
     @State private var skippedFrames = 0
+    @State private var walkOrder: [Int] = []
     @State private var poseResets: [LidarPoseReset] = []
     @State private var frameError: String?
     @State private var frameIndex: Int?
@@ -341,8 +342,9 @@ struct MeshViewer: View {
                 }
                 .accessibilityIdentifier("meshViewer.openWebModel")
             }
-            if let frameIndex, !frames.isEmpty {
-                Text("Frame \(frameIndex + 1) of \(frames.count)")
+            if let frameIndex, !frames.isEmpty, !walkOrder.isEmpty {
+                let position = CaptureWalkFrames.position(of: frameIndex, in: walkOrder)
+                Text("Frame \(position + 1) of \(walkOrder.count)")
                     .font(.system(size: 17, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -354,34 +356,34 @@ struct MeshViewer: View {
                     }
                     Slider(
                         value: Binding(
-                            get: { Double(frameIndex) },
-                            set: { self.frameIndex = min(max(Int($0.rounded()), 0), frames.count - 1) }
+                            get: { Double(position) },
+                            set: { self.frameIndex = walkOrder[min(max(Int($0.rounded()), 0), walkOrder.count - 1)] }
                         ),
-                        in: 0...Double(max(frames.count - 1, 1)),
+                        in: 0...Double(max(walkOrder.count - 1, 1)),
                         step: 1
                     )
-                    .disabled(frames.count < 2)
+                    .disabled(walkOrder.count < 2)
                     Button {
-                        self.frameIndex = max(frameIndex - 1, 0)
+                        self.frameIndex = walkOrder[max(position - 1, 0)]
                     } label: {
                         Image(systemName: "chevron.left")
                     }
-                    .disabled(frameIndex == 0)
+                    .disabled(position == 0)
                     Button {
-                        self.frameIndex = min(frameIndex + 1, frames.count - 1)
+                        self.frameIndex = walkOrder[min(position + 1, walkOrder.count - 1)]
                     } label: {
                         Image(systemName: "chevron.right")
                     }
-                    .disabled(frameIndex >= frames.count - 1)
+                    .disabled(position >= walkOrder.count - 1)
                 }
                 Toggle("Show the photo of this frame", isOn: $showPhoto)
                     .font(.system(size: 15))
                     .foregroundStyle(.white)
-            } else if !frames.isEmpty {
+            } else if !walkOrder.isEmpty {
                 Button {
                     enterPath()
                 } label: {
-                    Label("Walk the capture path (\(frames.count) frames)", systemImage: "figure.walk")
+                    Label("Walk the capture path (\(walkOrder.count) frames)", systemImage: "figure.walk")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -415,9 +417,14 @@ struct MeshViewer: View {
                         Text(textureDetails)
                     }
                 }
-                if skippedFrames > 0 {
+                if skippedFrames > 0 || walkOrder.count < frames.count {
                     Section("Frames") {
-                        Text("\(skippedFrames) frames could not be read")
+                        if skippedFrames > 0 {
+                            Text("\(skippedFrames) frames could not be read")
+                        }
+                        if walkOrder.count < frames.count {
+                            Text("\(frames.count - walkOrder.count) blurry frames skipped in the walk")
+                        }
                     }
                 }
                 Section("How to move") {
@@ -488,10 +495,11 @@ struct MeshViewer: View {
     }
 
     private func enterPath() {
-        guard let built, !frames.isEmpty else { return }
+        guard let built, !frames.isEmpty, let first = walkOrder.first else { return }
         orbitPose = built.cameraNode.simdTransform
         showCeiling = true
-        frameIndex = 0
+        showPhoto = true
+        frameIndex = first
         applyMode()
         moveCamera()
     }
@@ -521,6 +529,8 @@ struct MeshViewer: View {
     static let photoViewName = "View 3D mesh (Photo)"
     static let textureName = "View 3D mesh (Texture)"
     static let sendName = "Send to web tour"
+    static let sentForComputerNote = "3D builds later. The phone is busy with the 3D view, so the capture is being sent for a build on a computer. The status bar shows when it is sent."
+    static let alreadySendingNote = "3D builds later. This capture is already being sent. The status bar shows when it is sent."
     static let holeFillName = "View 3D mesh"
 
     private func releasePhoto() {
@@ -858,8 +868,15 @@ struct MeshViewer: View {
             return
         }
         if let block = HeavyBuildGuard.current() {
-            sendError = HeavyBuildGuard.refusal(block, step: "Send to web tour")
-            DiagnosticsLog.shared.record("Web 3D model not sent: \(block.text)", category: .error)
+            switch block {
+            case .lowMemory:
+                let started = WebTourAutoPublisher.shared.publish(captureURL: captureURL, planRooms: 0, job: .sendCapture)
+                sendNote = started ? Self.sentForComputerNote : Self.alreadySendingNote
+                DiagnosticsLog.shared.record("Web 3D model not built on the phone: \(block.text), so the capture is sent for the computer build", category: .state)
+            case .hot:
+                sendError = HeavyBuildGuard.refusal(block, step: "Send to web tour")
+                DiagnosticsLog.shared.record("Web 3D model not sent: \(block.text)", category: .error)
+            }
             return
         }
         guard let lockId = HeavyBuildLock.shared.tryAcquire(Self.sendName) else {
@@ -1043,6 +1060,7 @@ struct MeshViewer: View {
         switch frameResult {
         case .success(let loaded):
             frames = loaded.frames.filter { $0.imageURL != nil }
+            walkOrder = CaptureWalkFrames.indices(blurPx: frames.map { $0.blurPx })
             skippedFrames = loaded.skipped + loaded.frames.count - frames.count
         case .failure(let error):
             frameError = "Could not read the capture frames: \(error.localizedDescription)"
@@ -1374,6 +1392,7 @@ enum MeshSceneBuilder {
                 }
             }
             let fillIndex = holeFillFaces > 0 ? raw.count - 1 : nil
+            let roofFloors = MeshRoofSlope.floorLevels(raw)
             let centroids = raw.map(MeshLoosePieces.worldCentroids)
             let loose = MeshLoosePieces.keptFaces(centroids: centroids)
             let scene = SCNScene()
@@ -1387,7 +1406,10 @@ enum MeshSceneBuilder {
                 looseFaces += whole.faceCount - kept.count
                 if position == fillIndex { holeFillFaces = kept.count }
                 guard !kept.isEmpty else { continue }
-                let part = MeshLoosePieces.compact(whole, kept: kept)
+                var part = MeshLoosePieces.compact(whole, kept: kept)
+                if let roofFloors {
+                    part = MeshRoofSlope.reclassified(part, floors: roofFloors).part
+                }
                 var sources = [SCNGeometrySource(data: part.vertices, semantic: .vertex, vectorCount: part.vertexCount, usesFloatComponents: true, componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 0, dataStride: 12)]
                 if let normals = part.normals, normals.count == part.vertices.count {
                     sources.append(SCNGeometrySource(data: normals, semantic: .normal, vectorCount: part.vertexCount, usesFloatComponents: true, componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 0, dataStride: 12))

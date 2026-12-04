@@ -67,6 +67,22 @@ struct PhotoUploadResponse: Decodable {
     }
 }
 
+struct LidarCaptureInfo: Decodable, Equatable {
+    let url: String
+    let bytes: Int
+    let uploadedAt: String
+    let frames: Int
+    let hasMesh: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case url
+        case bytes
+        case uploadedAt = "uploaded_at"
+        case frames
+        case hasMesh = "has_mesh"
+    }
+}
+
 struct LidarModelInfo: Decodable, Equatable {
     let url: String
     let bytes: Int
@@ -870,6 +886,85 @@ struct ScanServiceClient {
         let body = LidarCompleteBody(totalBytes: glb.count, sha256: Self.sha256Hex(glb), triangles: triangles, photos: photos, capture: capture)
         let done: LidarCompleteResponse = try await post(path: "/scan-sessions/\(sessionId)/lidar-model/complete", body: body, accessToken: accessToken, timeoutSeconds: 60)
         return done.lidarModel
+    }
+
+    private struct LidarCaptureCompleteBody: Encodable {
+        let totalBytes: Int
+        let sha256: String
+        let capture: String
+
+        enum CodingKeys: String, CodingKey {
+            case totalBytes = "total_bytes"
+            case sha256
+            case capture
+        }
+    }
+
+    private struct LidarCaptureCompleteResponse: Decodable {
+        let lidarCapture: LidarCaptureInfo
+
+        enum CodingKeys: String, CodingKey {
+            case lidarCapture = "lidar_capture"
+        }
+    }
+
+    static func sha256Hex(file: URL, chunkBytes: Int = ScanServiceClient.lidarModelChunkBytes) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer {
+            do { try handle.close() } catch {}
+        }
+        var hasher = SHA256()
+        while true {
+            try Task.checkCancellation()
+            guard let piece = try handle.read(upToCount: chunkBytes), !piece.isEmpty else { break }
+            hasher.update(data: piece)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    func uploadLidarCapture(sessionId: String, accessToken: String, zip: URL, capture: String, progress: @escaping @MainActor (Double) -> Void) async throws -> LidarCaptureInfo {
+        let attributes = try FileManager.default.attributesOfItem(atPath: zip.path)
+        let total = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        guard total > 0 else { throw PlainError(message: "The capture to send is empty.") }
+        let checksum = try await Task.detached(priority: .utility) {
+            try Self.sha256Hex(file: zip)
+        }.value
+        let handle = try FileHandle(forReadingFrom: zip)
+        defer {
+            do { try handle.close() } catch {}
+        }
+        var offset = 0
+        var resumes = 0
+        while offset < total {
+            try Task.checkCancellation()
+            try handle.seek(toOffset: UInt64(offset))
+            guard let piece = try handle.read(upToCount: Self.lidarModelChunkBytes), !piece.isEmpty else {
+                throw PlainError(message: "The capture file ended at \(offset) of \(total) bytes while sending.")
+            }
+            var request = URLRequest(url: url(for: "/scan-sessions/\(sessionId)/lidar-capture/chunks"))
+            request.httpMethod = "POST"
+            request.setValue(accessToken, forHTTPHeaderField: "X-Scan-Access-Token")
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            request.setValue(String(offset), forHTTPHeaderField: "X-Upload-Offset")
+            request.setValue(String(total), forHTTPHeaderField: "X-Upload-Total")
+            request.httpBody = piece
+            do {
+                let response: LidarChunkResponse = try await send(request, timeoutSeconds: 120)
+                guard response.receivedBytes > offset, response.receivedBytes <= total else {
+                    throw PlainError(message: "The Scan Service reported \(response.receivedBytes) bytes received, which does not fit this upload.")
+                }
+                offset = response.receivedBytes
+            } catch let error as ScanServiceError {
+                guard case .unexpectedStatus(409, let body) = error, resumes < 3,
+                      let received = Self.receivedBytes(inErrorBody: body), received >= 0, received <= total else { throw error }
+                resumes += 1
+                offset = received
+            }
+            await progress(Double(offset) / Double(total))
+        }
+        let body = LidarCaptureCompleteBody(totalBytes: total, sha256: checksum, capture: capture)
+        let done: LidarCaptureCompleteResponse = try await post(path: "/scan-sessions/\(sessionId)/lidar-capture/complete", body: body, accessToken: accessToken, timeoutSeconds: 120)
+        return done.lidarCapture
     }
 
     func addPhoto(sessionId: String, accessToken: String, url: String, caption: String? = nil, roomId: String? = nil) async throws -> FloorPlan {

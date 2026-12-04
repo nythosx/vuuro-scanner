@@ -21,6 +21,7 @@ struct RoomPlanCaptureExport: Codable {
     var joinedToGroupId: String? = nil
     var roomLabel: String? = nil
     var entryDoorwayM: [Double]? = nil
+    var headroomShare: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case story, floors, walls, doors, windows, openings, objects, sections
@@ -33,6 +34,7 @@ struct RoomPlanCaptureExport: Codable {
         case walkPathM = "walk_path"
         case headingDeg = "heading_deg"
         case entryDoorwayM = "entry_doorway"
+        case headroomShare = "headroom_1_5m_share"
     }
 
     struct SurfaceExport: Codable {

@@ -317,9 +317,76 @@ final class CaptureCoordinator: NSObject, ObservableObject {
     nonisolated static func computeStats(_ room: CapturedRoom) -> CaptureLiveStats {
         let walls = room.walls.count
         let floorsArea = computeLiveAreaFromFloors(room)
-        let area = floorsArea > 0 ? floorsArea : computeLiveAreaFromWalls(room)
+        let area = wallLoopArea(wallSegments(room)) ?? (floorsArea > 0 ? floorsArea : computeLiveAreaFromWalls(room))
         let height = room.walls.map { Double($0.dimensions.y) }.max()
         return CaptureLiveStats(walls: walls, areaM2: area, heightM: height, doors: room.doors.count, windows: room.windows.count, openings: room.openings.count)
+    }
+
+    nonisolated private static func wallSegments(_ room: CapturedRoom) -> [(SIMD2<Double>, SIMD2<Double>)] {
+        room.walls.compactMap { wall in
+            let axis = wall.transform.columns.0
+            let center = wall.transform.columns.3
+            let half = Double(wall.dimensions.x) / 2
+            let start = SIMD2<Double>(Double(center.x) - Double(axis.x) * half, Double(center.z) - Double(axis.z) * half)
+            let end = SIMD2<Double>(Double(center.x) + Double(axis.x) * half, Double(center.z) + Double(axis.z) * half)
+            guard start.x.isFinite, start.y.isFinite, end.x.isFinite, end.y.isFinite else { return nil }
+            return (start, end)
+        }
+    }
+
+    nonisolated static func wallLoopArea(_ segments: [(SIMD2<Double>, SIMD2<Double>)], joinToleranceM: Double = 0.3) -> Double? {
+        guard segments.count >= 3 else { return nil }
+        let lengths = segments.map { simd_distance($0.0, $0.1) }
+        guard let first = lengths.indices.max(by: { lengths[$0] < lengths[$1] }) else { return nil }
+        var used = Array(repeating: false, count: segments.count)
+        used[first] = true
+        var loop = [segments[first].0, segments[first].1]
+        while let end = loop.last {
+            if loop.count >= 4, simd_distance(end, loop[0]) < joinToleranceM { break }
+            var best: (distance: Double, index: Int, far: SIMD2<Double>)?
+            for index in segments.indices where !used[index] {
+                for (near, far) in [(segments[index].0, segments[index].1), (segments[index].1, segments[index].0)] {
+                    let distance = simd_distance(end, near)
+                    if distance < joinToleranceM, distance < (best?.distance ?? .infinity) {
+                        best = (distance, index, far)
+                    }
+                }
+            }
+            guard let best else { break }
+            used[best.index] = true
+            loop.append(best.far)
+        }
+        guard loop.count >= 4, let start = loop.first, let close = loop.last, simd_distance(start, close) < joinToleranceM else { return nil }
+        loop.removeLast()
+        guard !selfCrossing(loop) else { return nil }
+        var twice = 0.0
+        for index in loop.indices {
+            let a = loop[index]
+            let b = loop[(index + 1) % loop.count]
+            twice += a.x * b.y - b.x * a.y
+        }
+        let area = abs(twice) / 2
+        return area > 0.25 ? area : nil
+    }
+
+    nonisolated static func selfCrossing(_ loop: [SIMD2<Double>]) -> Bool {
+        let count = loop.count
+        guard count >= 4 else { return false }
+        func side(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>) -> Double {
+            (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        }
+        for i in 0..<count {
+            let a = loop[i]
+            let b = loop[(i + 1) % count]
+            for j in stride(from: i + 2, to: count, by: 1) where !(i == 0 && j == count - 1) {
+                let c = loop[j]
+                let d = loop[(j + 1) % count]
+                if side(a, b, c) * side(a, b, d) < 0, side(c, d, a) * side(c, d, b) < 0 {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     nonisolated private static func computeLiveAreaFromFloors(_ room: CapturedRoom) -> Double {

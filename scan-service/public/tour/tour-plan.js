@@ -117,7 +117,89 @@
       var points = outline.map(place);
       placed.push({ index: i, room: room, points: points, ox: ox, oz: oz, place: place });
     }
-    return placed;
+    return straightened(placed);
+  }
+
+  function wallSkew(placed) {
+    var sumX = 0;
+    var sumY = 0;
+    var total = 0;
+    placed.forEach(function (item) {
+      var n = item.points.length;
+      for (var k = 0; k < n; k++) {
+        var a = item.points[k];
+        var b = item.points[(k + 1) % n];
+        var length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (!(length >= 0.3)) {
+          continue;
+        }
+        var angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
+        sumX += length * Math.cos(4 * angle);
+        sumY += length * Math.sin(4 * angle);
+        total += length;
+      }
+    });
+    if (total <= 0 || Math.hypot(sumX, sumY) < 0.3 * total) {
+      return 0;
+    }
+    return Math.atan2(sumY, sumX) / 4;
+  }
+
+  function longestEdgeAngle(points) {
+    var longest = 0;
+    var angle = 0;
+    for (var k = 0; k < points.length; k++) {
+      var a = points[k];
+      var b = points[(k + 1) % points.length];
+      var length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (length > longest) {
+        longest = length;
+        angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
+      }
+    }
+    return angle;
+  }
+
+  function turnFor(placed) {
+    if (placed.length === 1) {
+      return -longestEdgeAngle(placed[0].points);
+    }
+    var turn = -wallSkew(placed);
+    var cos = Math.cos(turn);
+    var sin = Math.sin(turn);
+    var minX = Infinity;
+    var minZ = Infinity;
+    var maxX = -Infinity;
+    var maxZ = -Infinity;
+    placed.forEach(function (item) {
+      item.points.forEach(function (p) {
+        var x = p[0] * cos - p[1] * sin;
+        var z = p[0] * sin + p[1] * cos;
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minZ = Math.min(minZ, z);
+        maxZ = Math.max(maxZ, z);
+      });
+    });
+    return maxX - minX >= maxZ - minZ ? turn : turn - Math.PI / 2;
+  }
+
+  function straightened(placed) {
+    var angle = turnFor(placed);
+    if (Math.abs(angle) <= 0.005) {
+      return placed;
+    }
+    var cos = Math.cos(angle);
+    var sin = Math.sin(angle);
+    var turn = function (p) {
+      return [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos];
+    };
+    return placed.map(function (item) {
+      var place = function (p) {
+        return turn(item.place(p));
+      };
+      return { index: item.index, room: item.room, points: item.points.map(turn), ox: item.ox, oz: item.oz, place: place };
+    });
   }
 
   function boundsOf(placed) {
@@ -291,6 +373,13 @@
         areaText.classList.add('tour-plan-area');
         areaText.textContent = formatArea(area);
         labels.appendChild(areaText);
+        var headroom = Number(item.room.headroom_area_m2);
+        if (item.room.headroom_area_m2 !== null && item.room.headroom_area_m2 !== undefined && isFinite(headroom) && headroom >= 0) {
+          var headroomText = svgNode('text', { x: at[0].toFixed(1), y: (at[1] + nameSize * 0.35 + areaSize * 1.5 + 6).toFixed(1), 'text-anchor': 'middle', 'font-size': (areaSize * 0.85).toFixed(1) });
+          headroomText.classList.add('tour-plan-area');
+          headroomText.textContent = window.TourStrings.t('plan_headroom').replace('{area}', formatArea(headroom));
+          labels.appendChild(headroomText);
+        }
       }
     });
 

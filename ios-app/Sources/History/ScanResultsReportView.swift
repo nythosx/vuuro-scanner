@@ -104,7 +104,7 @@ struct ScanResultsReportView: View {
                                     onHotspotTapped: { photoId in
                                         if let photo = floorPlan.photos360?.first(where: { $0.photoId == photoId }) {
                                             reportUses3D = false
-                                            hotspotPhotoTarget = HotspotPhotoTarget(photo: photo)
+                                            hotspotPhotoTarget = HotspotPhotoTarget(photo: photo, photos: floorPlan.photos360 ?? [])
                                         }
                                     },
                                     onOpenFullScreen: { showFullScreen3D = true }
@@ -285,6 +285,7 @@ struct ScanResultsReportView: View {
             HotspotPhotoViewer(
                 session: entry.asResumableSession(),
                 photo: target.photo,
+                photos: target.photos,
                 onClose: { hotspotPhotoTarget = nil }
             )
         }
@@ -322,7 +323,7 @@ struct ScanResultsReportView: View {
                 onHotspotTapped: { photoId in
                     if let photo = floorPlan?.photos360?.first(where: { $0.photoId == photoId }) {
                         showFullScreen3D = false
-                        hotspotPhotoTarget = HotspotPhotoTarget(photo: photo)
+                        hotspotPhotoTarget = HotspotPhotoTarget(photo: photo, photos: floorPlan?.photos360 ?? [])
                     }
                 }
             )

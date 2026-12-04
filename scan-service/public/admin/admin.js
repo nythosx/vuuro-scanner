@@ -222,6 +222,7 @@ function showSearch(options) {
   showView('search');
   setTopnav('search');
   if (!opts.fromHistory) setUrl('', opts.push !== false);
+  search();
 }
 
 let recentIdentitiesLoaded = false;
@@ -543,10 +544,12 @@ function signOut() {
   showLogin();
 }
 
-function renderSearchResults(sessions) {
+function renderSearchResults(sessions, filtered) {
   const container = $('#searchResults');
   if (!sessions || sessions.length === 0) {
-    container.innerHTML = emptyHtml('No scans match these filters. Check the IDs for typos, or search with fewer fields.');
+    container.innerHTML = emptyHtml(filtered
+      ? 'No scans match these filters. Check the IDs for typos, or search with fewer fields.'
+      : 'No scans on this server yet.');
     return;
   }
   const rows = sessions.map((s) => {
@@ -562,8 +565,10 @@ function renderSearchResults(sessions) {
       '</tr>';
   }).join('');
   container.innerHTML =
-    '<p class="result-count">' + sessions.length + ' scan' + (sessions.length === 1 ? '' : 's') + ' found' +
-      (sessions.length >= 100 ? ' (showing first 100 - narrow your search for the rest)' : '') + '</p>' +
+    '<p class="result-count">' + (filtered
+      ? sessions.length + ' scan' + (sessions.length === 1 ? '' : 's') + ' found'
+      : (sessions.length >= 100 ? 'The newest 100 scans' : 'All ' + sessions.length + ' scan' + (sessions.length === 1 ? '' : 's') + ', newest first')) +
+      (sessions.length >= 100 ? ' (search to narrow down the rest)' : '') + '</p>' +
     wrapTable('<table class="data-table"><thead><tr>' +
     '<th>Property</th><th>Unit</th><th>Organisation</th><th>Purpose</th>' +
     '<th>Status</th><th>Created</th><th>Occupied</th><th></th>' +
@@ -576,8 +581,11 @@ function renderSearchResults(sessions) {
   });
 }
 
+let searchRequest = 0;
+
 async function search(event) {
   if (event) event.preventDefault();
+  const request = ++searchRequest;
   const form = new FormData($('#searchForm'));
   const params = new URLSearchParams();
   for (const pair of form.entries()) {
@@ -585,21 +593,19 @@ async function search(event) {
     if (value) params.set(pair[0], value);
   }
   const container = $('#searchResults');
-  if (params.toString() === '') {
-    renderError(container, 'Fill in at least one of Property ID, Unit ID or Organisation ID.');
-    $('#searchForm input').focus();
-    return;
-  }
+  const filtered = params.toString() !== '';
   const button = $('#searchBtn');
   button.disabled = true;
-  container.innerHTML = loadingHtml('Searching…');
+  container.innerHTML = loadingHtml(filtered ? 'Searching…' : 'Loading scans…');
   try {
-    const data = await apiJson('/scan-sessions?' + params.toString());
-    renderSearchResults(data.sessions || []);
+    const data = await apiJson('/scan-sessions' + (filtered ? '?' + params.toString() : ''));
+    if (request !== searchRequest) return;
+    renderSearchResults(data.sessions || [], filtered);
   } catch (err) {
+    if (request !== searchRequest) return;
     renderError(container, 'Search failed: ' + err.message, () => search());
   } finally {
-    button.disabled = false;
+    if (request === searchRequest) button.disabled = false;
   }
 }
 
@@ -2273,7 +2279,7 @@ function sizeText(bytes) {
 
 function storageKindsText(kinds) {
   const k = kinds || {};
-  return '3D models ' + sizeText(k.models) + ' · photos ' + sizeText(k.photos) + ' · tour photos ' + sizeText(k.tour_photos);
+  return '3D models ' + sizeText(k.models) + ' · LiDAR captures ' + sizeText(k.captures) + ' · photos ' + sizeText(k.photos) + ' · tour photos ' + sizeText(k.tour_photos);
 }
 
 function showStorage(options) {
@@ -2364,6 +2370,26 @@ async function confirmDeleteScan(sessionId, button, say, onDeleted) {
   }
 }
 
+async function downloadLidarCapture(sessionId, button) {
+  button.disabled = true;
+  button.textContent = 'Downloading the LiDAR capture...';
+  try {
+    const blob = await apiBlob('/scan-sessions/' + encodeURIComponent(sessionId) + '/export/lidar-capture.zip');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'lidar-capture-' + sessionId + '.zip';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    showToast('Download failed: ' + err.message);
+  }
+  button.disabled = false;
+  button.textContent = 'Download LiDAR capture';
+}
+
 async function setupScanStorage(sessionId) {
   const container = $('#scanStorage');
   if (!container) return;
@@ -2376,8 +2402,14 @@ async function setupScanStorage(sessionId) {
   if (state.currentSessionId !== sessionId) return;
   container.innerHTML =
     (info ? '<p><strong>' + escapeHtml(sizeText(info.bytes)) + '</strong> <span class="muted">' + escapeHtml(storageKindsText(info.kinds)) + '</span></p>' : '<p class="muted">The size of this scan could not be read.</p>') +
-    '<div class="actions"><button type="button" class="danger-btn" id="scanDeleteBtn">Delete scan</button></div>' +
+    '<div class="actions">' +
+      (info && info.kinds && info.kinds.captures > 0 ? '<button type="button" id="scanCaptureBtn">Download LiDAR capture</button>' : '') +
+      '<button type="button" class="danger-btn" id="scanDeleteBtn">Delete scan</button></div>' +
     '<p id="scanDeleteResult" class="build-row-result hidden"></p>';
+  const captureButton = container.querySelector('#scanCaptureBtn');
+  if (captureButton) {
+    captureButton.addEventListener('click', () => downloadLidarCapture(sessionId, captureButton));
+  }
   const button = container.querySelector('#scanDeleteBtn');
   const result = container.querySelector('#scanDeleteResult');
   button.addEventListener('click', () => {

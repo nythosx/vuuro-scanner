@@ -1,0 +1,74 @@
+import XCTest
+@testable import VuuroScan
+
+final class LiveAreaAndHeadroomTests: XCTestCase {
+    private func segments(_ points: [SIMD2<Double>]) -> [(SIMD2<Double>, SIMD2<Double>)] {
+        points.indices.map { (points[$0], points[($0 + 1) % points.count]) }
+    }
+
+    func testTheLiveAreaFollowsTheWallsOfAnLShapedRoom() throws {
+        let walls = segments([
+            SIMD2(0, 0), SIMD2(4, 0), SIMD2(4, 2), SIMD2(2, 2), SIMD2(2, 4), SIMD2(0, 4)
+        ])
+        let area = try XCTUnwrap(CaptureCoordinator.wallLoopArea(walls.shuffled()))
+        XCTAssertEqual(area, 12, accuracy: 0.001)
+    }
+
+    func testWallsWithSmallGapsStillCloseTheRoom() throws {
+        let walls: [(SIMD2<Double>, SIMD2<Double>)] = [
+            (SIMD2(0, 0), SIMD2(5, 0.05)),
+            (SIMD2(5.1, 0), SIMD2(5, 3)),
+            (SIMD2(5, 3.1), SIMD2(0, 3)),
+            (SIMD2(0.05, 3), SIMD2(0, 0.1))
+        ]
+        let area = try XCTUnwrap(CaptureCoordinator.wallLoopArea(walls))
+        XCTAssertEqual(area, 15, accuracy: 0.6)
+    }
+
+    func testOpenWallsGiveNoLoopArea() {
+        let walls: [(SIMD2<Double>, SIMD2<Double>)] = [
+            (SIMD2(0, 0), SIMD2(4, 0)),
+            (SIMD2(4, 0), SIMD2(4, 3)),
+            (SIMD2(4, 3), SIMD2(1, 3))
+        ]
+        XCTAssertNil(CaptureCoordinator.wallLoopArea(walls))
+    }
+
+    func testACrossedLoopGivesNoArea() {
+        XCTAssertTrue(CaptureCoordinator.selfCrossing([SIMD2(0, 0), SIMD2(4, 4), SIMD2(4, 0), SIMD2(0, 4)]))
+        XCTAssertFalse(CaptureCoordinator.selfCrossing([SIMD2(0, 0), SIMD2(4, 0), SIMD2(4, 4), SIMD2(0, 4)]))
+    }
+
+    func testAnExtraWallAfterTheLoopClosesIsIgnored() throws {
+        var walls = segments([SIMD2(0, 0), SIMD2(5, 0), SIMD2(5, 3), SIMD2(0, 3)])
+        walls.append((SIMD2(0.1, 0.05), SIMD2(0.1, 1.2)))
+        let area = try XCTUnwrap(CaptureCoordinator.wallLoopArea(walls))
+        XCTAssertEqual(area, 15, accuracy: 0.001)
+    }
+
+    func testHeadroomShareCountsTheCellsWithAtLeastOneAndAHalfMetre() throws {
+        var cells: Set<CoverageCell> = []
+        var ceiling: [CoverageCell: Float] = [:]
+        for x in 0..<10 {
+            for z in 0..<4 {
+                let cell = CoverageCell(x: Int32(x), z: Int32(z))
+                cells.insert(cell)
+                ceiling[cell] = x < 3 ? 1.1 : 2.6
+            }
+        }
+        let share = try XCTUnwrap(ScanCoverageGrid.headroomShare(cells: cells, ceilingLow: ceiling, floorY: 0))
+        XCTAssertEqual(share, 0.7, accuracy: 0.0001)
+    }
+
+    func testHeadroomNeedsEnoughMeasuredCells() {
+        let cell = CoverageCell(x: 0, z: 0)
+        XCTAssertNil(ScanCoverageGrid.headroomShare(cells: [cell], ceilingLow: [cell: 2.5], floorY: 0))
+    }
+
+    func testTheExportSendsTheHeadroomShare() throws {
+        var export = RoomPlanCaptureExport(story: 0, floors: [], walls: [], doors: [], windows: [], openings: [], objects: [])
+        export.headroomShare = 0.8
+        let json = try XCTUnwrap(String(data: JSONEncoder().encode(export), encoding: .utf8))
+        XCTAssertTrue(json.contains("\"headroom_1_5m_share\":0.8"))
+    }
+}

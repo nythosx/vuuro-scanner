@@ -7,6 +7,7 @@ struct WalkthroughState: Codable {
     var startedAt: Date
     var pendingRescan: StoredRescanChoice? = nil
     var captureGroupId: String? = nil
+    var earlySession: ScanSessionResponse? = nil
 
     struct StoredRoom: Codable {
         let exportJSON: Data

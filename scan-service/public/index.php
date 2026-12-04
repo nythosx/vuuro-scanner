@@ -222,6 +222,26 @@ function lidarModelStore(): \VuuroScan\Export\LidarModelStore
     return new \VuuroScan\Export\LidarModelStore(__DIR__ . '/../data/lidar-model');
 }
 
+function lidarCaptureStore(): \VuuroScan\Export\LidarCaptureStore
+{
+    return new \VuuroScan\Export\LidarCaptureStore(__DIR__ . '/../data/lidar-capture');
+}
+
+function lidarCaptureInfo(string $sessionId): ?array
+{
+    $meta = lidarCaptureStore()->meta($sessionId);
+    if ($meta === null) {
+        return null;
+    }
+    return [
+        'url' => publicBaseUrl() . "/scan-sessions/{$sessionId}/export/lidar-capture.zip",
+        'bytes' => (int) ($meta['bytes'] ?? 0),
+        'uploaded_at' => (string) ($meta['uploaded_at'] ?? ''),
+        'frames' => (int) ($meta['frames'] ?? 0),
+        'has_mesh' => (bool) ($meta['has_mesh'] ?? false),
+    ];
+}
+
 function lidarModelInfo(string $sessionId): ?array
 {
     $meta = lidarModelStore()->meta($sessionId);
@@ -271,7 +291,7 @@ function startLidarModelKtx2(string $sessionId): string
     return $code === 0 ? 'started' : 'start_failed';
 }
 
-const STORAGE_KINDS = ['models' => 'lidar-model', 'photos' => 'photos', 'tour_photos' => 'skybox'];
+const STORAGE_KINDS = ['models' => 'lidar-model', 'captures' => 'lidar-capture', 'photos' => 'photos', 'tour_photos' => 'skybox'];
 
 function storageFolderBytes(string $folder): int
 {
@@ -365,6 +385,7 @@ function deleteSessionPhotoDir(string $sessionId): void
 {
     skyboxStore()->deleteSession($sessionId);
     lidarModelStore()->deleteSession($sessionId);
+    lidarCaptureStore()->deleteSession($sessionId);
     $photoDir = __DIR__ . '/../data/photos/' . $sessionId;
     if (!is_dir($photoDir)) {
         return;
@@ -826,7 +847,7 @@ function purgeExpiredSessions(ScanSessionRepository $repo, \VuuroScan\ServiceSet
     return $purged;
 }
 
-const ADMIN_READ_ACTIONS = ['read', 'view_access_log', 'view_client_events', 'export_png', 'export_pdf', 'export_svg', 'export_vuuroscan', 'read_photo_upload', 'compare', 'read_tour', 'view_tour_readiness'];
+const ADMIN_READ_ACTIONS = ['read', 'view_access_log', 'view_client_events', 'export_png', 'export_pdf', 'export_svg', 'export_vuuroscan', 'read_photo_upload', 'compare', 'read_tour', 'view_tour_readiness', 'export_lidar_capture'];
 const ADMIN_WRITE_ACTIONS = ['publish_to_platform', 'upload_lidar_model', 'delete_session'];
 const VIEW_TOKEN_ACTIONS = ['read_tour', 'read_photo_upload', 'export_png', 'export_dollhouse', 'export_lidar_model'];
 
@@ -1355,11 +1376,6 @@ if ($method === 'GET' && $path === '/scan-sessions') {
     $propertyId = isset($_GET['property_id']) && is_string($_GET['property_id']) && $_GET['property_id'] !== '' ? $_GET['property_id'] : null;
     $unitId = isset($_GET['unit_id']) && is_string($_GET['unit_id']) && $_GET['unit_id'] !== '' ? $_GET['unit_id'] : null;
     $organisationId = isset($_GET['organisation_id']) && is_string($_GET['organisation_id']) && $_GET['organisation_id'] !== '' ? $_GET['organisation_id'] : null;
-    if ($propertyId === null && $unitId === null && $organisationId === null) {
-        respondError(422, 'missing_filter', 'Please provide at least one of property_id, unit_id, or organisation_id to look up sessions.');
-        return;
-    }
-
     respond(200, ['sessions' => $repo->findByFilters($propertyId, $unitId, $organisationId)]);
     return;
 }
@@ -2917,6 +2933,86 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-model/compl
     return;
 }
 
+if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-capture/chunks$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'upload_lidar_capture');
+    if ($session === null) {
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':upload_lidar_capture', 300, 300)) {
+        return;
+    }
+    $offsetHeader = (string) ($_SERVER['HTTP_X_UPLOAD_OFFSET'] ?? '');
+    $totalHeader = (string) ($_SERVER['HTTP_X_UPLOAD_TOTAL'] ?? '');
+    if (!ctype_digit($offsetHeader) || !ctype_digit($totalHeader)) {
+        respondError(422, 'missing_upload_range', 'Send X-Upload-Offset and X-Upload-Total as whole byte counts.');
+        return;
+    }
+    $result = lidarCaptureStore()->appendChunk($session['id'], (int) $offsetHeader, (int) $totalHeader, $rawRequestBody);
+    if (!$result['ok']) {
+        $repo->logAccess($session['id'], 'upload_lidar_capture', 'rejected_' . $result['code']);
+        respondError($result['status'], $result['code'], $result['message'], isset($result['received_bytes']) ? ['received_bytes' => $result['received_bytes']] : []);
+        return;
+    }
+    respond(200, ['received_bytes' => $result['received_bytes']]);
+    return;
+}
+
+if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-capture/complete$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'upload_lidar_capture');
+    if ($session === null) {
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':complete_lidar_capture', 20, 300)) {
+        return;
+    }
+    $body = json_body($rawRequestBody);
+    $total = $body['total_bytes'] ?? null;
+    $sha256 = $body['sha256'] ?? null;
+    if (!is_int($total) || !is_string($sha256) || preg_match('/^[a-fA-F0-9]{64}$/', $sha256) !== 1) {
+        respondError(422, 'invalid_completion', 'Send total_bytes as a whole number and sha256 as 64 hex characters.');
+        return;
+    }
+    $result = lidarCaptureStore()->complete($session['id'], $total, $sha256, $body);
+    if (!$result['ok']) {
+        $repo->logAccess($session['id'], 'upload_lidar_capture', 'rejected_' . $result['code']);
+        respondError($result['status'], $result['code'], $result['message'], isset($result['received_bytes']) ? ['received_bytes' => $result['received_bytes']] : []);
+        return;
+    }
+    $repo->logAccess($session['id'], 'upload_lidar_capture', 'stored');
+    respond(201, ['lidar_capture' => lidarCaptureInfo($session['id'])]);
+    return;
+}
+
+if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/lidar-capture$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'upload_lidar_capture');
+    if ($session === null) {
+        return;
+    }
+    respond(200, ['lidar_capture' => lidarCaptureInfo($session['id']), 'received_bytes' => lidarCaptureStore()->receivedBytes($session['id'])]);
+    return;
+}
+
+if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-capture\.zip$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'export_lidar_capture');
+    if ($session === null) {
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':' . clientIp() . ':export_lidar_capture', 20, 300)) {
+        return;
+    }
+    $zipPath = lidarCaptureStore()->zipPath($session['id']);
+    if ($zipPath === null) {
+        respondError(404, 'no_lidar_capture', 'No LiDAR capture has been uploaded for this session yet.');
+        return;
+    }
+    header('Content-Type: application/zip');
+    header('Content-Length: ' . (string) filesize($zipPath));
+    header('Content-Disposition: attachment; filename="lidar-capture-' . $session['id'] . '.zip"');
+    header('Cache-Control: private, no-store');
+    readfile($zipPath);
+    return;
+}
+
 if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-plan$#', $path, $m)) {
     $session = authorizeSession($repo, $m[1], 'upload_lidar_model');
     if ($session === null) {
@@ -3614,6 +3710,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/tour\.json$#', $pa
             'label' => (string) $room['label'],
             'floor' => $room['floor'] ?? null,
             'floor_area_m2' => (float) $room['floor_area_m2'],
+            'headroom_area_m2' => isset($room['headroom_area_m2']) && is_numeric($room['headroom_area_m2']) ? (float) $room['headroom_area_m2'] : null,
             'outline_m' => $room['outline_m'],
             'structure_origin_m' => $room['structure_origin_m'] ?? null,
             'heading_deg' => $room['heading_deg'] ?? null,

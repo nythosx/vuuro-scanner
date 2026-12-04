@@ -313,7 +313,8 @@ final class FloorPlanPdfRenderer
         $shown = array_slice($rooms, 0, 12);
         foreach ($shown as $room) {
             $lines[] = [
-                'text' => sprintf('%s  -  %s', RoomType::displayLabelForRoom($room), UnitFormatter::area((float) $room['floor_area_m2'], $unit)),
+                'text' => sprintf('%s  -  %s', RoomType::displayLabelForRoom($room), UnitFormatter::area((float) $room['floor_area_m2'], $unit))
+                    . (($room['headroom_area_m2'] ?? null) !== null ? ExportLanguage::t(' (%s with at least 1.5 m headroom)', UnitFormatter::area((float) $room['headroom_area_m2'], $unit)) : ''),
                 'style' => 'sub',
             ];
         }
@@ -342,6 +343,9 @@ final class FloorPlanPdfRenderer
             ? ExportLanguage::t('   Size: %s x %s', UnitFormatter::length((float) $width, $unit), UnitFormatter::length((float) $length, $unit))
             : '';
         $lines[] = ['text' => ExportLanguage::t('Area: %s   Perimeter: %s%s', UnitFormatter::area((float) $room['floor_area_m2'], $unit), UnitFormatter::length((float) $room['perimeter_m'], $unit), $size), 'style' => 'body'];
+        if (($room['headroom_area_m2'] ?? null) !== null) {
+            $lines[] = ['text' => ExportLanguage::t('Area with at least 1.5 m headroom: %s', UnitFormatter::area((float) $room['headroom_area_m2'], $unit)), 'style' => 'sub'];
+        }
         $heightM = $room['height_m'] ?? null;
         $volumeM3 = $room['volume_m3_indicative'] ?? null;
         if ($heightM !== null) {

@@ -39,6 +39,8 @@ struct MultiRoomCaptureFlowView: View {
     @State private var capturedLocation: CaptureLocation?
     @State private var capturedHeadingDeg: Double?
     @State private var preUploadedSession: (session: ScanSessionResponse, floorPlan: FloorPlan)?
+    @State private var earlyPlan: EarlyPlanUpload?
+    @State private var earlyPlanTask: Task<Void, Never>?
     @State private var roomTypeGuessOn = RoomTypeGuessSettings.isEnabled
     @State private var showsLiveMesh = false
     @State private var didStart = false
@@ -425,6 +427,7 @@ struct MultiRoomCaptureFlowView: View {
             }
             .alert("Discard this scan?", isPresented: $showDiscardConfirmation) {
                 Button("Discard", role: .destructive) {
+                    discardEarlyPlan()
                     WalkthroughStore.clear()
                     onGoBack()
                 }
@@ -557,6 +560,7 @@ struct MultiRoomCaptureFlowView: View {
             )
             export.structureOriginM = CapturedStructureExporter.structureOriginM(for: export)
             export.entryDoorwayM = coordinator.roomEntryDoorways.indices.contains(index) ? coordinator.roomEntryDoorways[index] : nil
+            export.headroomShare = coordinator.headroomShare(forRoomAt: index)
             if let joinId = continueState.joinTargetGroupId {
                 export.joinedToGroupId = joinId
             }
@@ -570,6 +574,7 @@ struct MultiRoomCaptureFlowView: View {
         let rescanCandidates = pendingRescan?.candidates
         let identitySnapshot = identity
         let sessionSnapshot = existingSession ?? preUploadedSession?.session
+        let earlySnapshot = existingSession == nil ? earlyPlan?.session : nil
         let groupId = captureGroupId
         Task.detached(priority: .utility) {
             var storedRooms: [WalkthroughState.StoredRoom] = []
@@ -592,7 +597,8 @@ struct MultiRoomCaptureFlowView: View {
                 rooms: storedRooms,
                 startedAt: Date(),
                 pendingRescan: storedRescan,
-                captureGroupId: groupId
+                captureGroupId: groupId,
+                earlySession: earlySnapshot
             )
             WalkthroughStore.save(state)
         }
@@ -636,6 +642,19 @@ struct MultiRoomCaptureFlowView: View {
         }
         if let storedFloor = state.rooms.last?.floor {
             capturedFloor = storedFloor
+        }
+        if let earlySession = state.earlySession, existingSession == nil {
+            if let storedGroup = state.captureGroupId {
+                captureGroupId = storedGroup
+            }
+            let early = EarlyPlanUpload(session: earlySession, floorPlan: nil, uploadedAreas: [])
+            DiagnosticsLog.shared.record("Resumed walkthrough finishes into the scan created for the early floor plan", category: .info)
+            uploadTask = Task {
+                uploadProgress.begin(roomLabels: roomLabels(for: exports))
+                guard let result = await replaceEarlyPlan(early, exports: exports, floors: storedFloors) else { return }
+                await uploadTourPhotosThenFinish(session: result.session, floorPlan: result.floorPlan)
+            }
+            return
         }
         uploadTask = Task {
             let labels = roomLabels(for: exports)
@@ -914,6 +933,7 @@ struct MultiRoomCaptureFlowView: View {
             break
         case .roomFinished(roomAvailable: true):
             didRequestStopRoom = false
+            uploadFinishedRoomEarly()
             Task { await beginPhotoStepOrContinue() }
         case .roomFinished(roomAvailable: false):
             didRequestStopRoom = false
@@ -1042,7 +1062,7 @@ struct MultiRoomCaptureFlowView: View {
         let candidates = RescanMatcher.candidates(
             for: CapturedRoomExporter.export(room),
             floor: coordinator.floor(forRoomAt: index),
-            existing: existingRoomsForRescan ?? [],
+            existing: (existingRoomsForRescan ?? []).filter { $0.captureGroupId != captureGroupId },
             excluding: Set(roomReplacements.values)
         )
         guard !candidates.isEmpty else {
@@ -1111,6 +1131,7 @@ struct MultiRoomCaptureFlowView: View {
             )
             export.replacesRoomId = roomReplacements[index]
             export.entryDoorwayM = coordinator.roomEntryDoorways.indices.contains(index) ? coordinator.roomEntryDoorways[index] : nil
+            export.headroomShare = coordinator.headroomShare(forRoomAt: index)
             return export
         }
         let labels = roomLabels(for: exports)
@@ -1119,13 +1140,229 @@ struct MultiRoomCaptureFlowView: View {
             let roomFloor = coordinator.floor(forRoomAt: index)
             return roomFloor.isEmpty ? nil : roomFloor
         }
-        guard let result = await submitExportsSilent(exports, floors: floors) else {
+        await earlyPlanTask?.value
+        earlyPlanTask = nil
+        let early = earlyPlan
+        earlyPlan = nil
+        let finished: (session: ScanSessionResponse, floorPlan: FloorPlan)?
+        if let early {
+            finished = await replaceEarlyPlan(early, exports: exports, floors: floors)
+        } else {
+            finished = await submitExportsSilent(exports, floors: floors)
+        }
+        guard let result = finished else {
             isFinishingUnit = false
             return
         }
         preUploadedSession = result
         await coordinator.saveWorldMap(sessionId: result.session.id, groupId: captureGroupId)
         coordinator.finishUnit()
+    }
+
+    @MainActor
+    private func discardEarlyPlan() {
+        let task = earlyPlanTask
+        task?.cancel()
+        earlyPlanTask = nil
+        let sentBefore = earlyPlan
+        earlyPlan = nil
+        guard existingSession == nil else {
+            if sentBefore != nil {
+                DiagnosticsLog.shared.record("Discard kept the scan this capture was added to; the rooms sent early stay until a new Finish replaces them", category: .info)
+            }
+            return
+        }
+        let storedEarly = WalkthroughStore.load()?.earlySession
+        let client = client
+        Task { @MainActor in
+            await task?.value
+            guard let session = earlyPlan?.session ?? sentBefore?.session ?? storedEarly else { return }
+            earlyPlan = nil
+            ScanHistoryStore.shared.remove(sessionId: session.id)
+            do {
+                try await client.deleteSession(sessionId: session.id, accessToken: session.accessToken)
+                DiagnosticsLog.shared.record("Discard removed the scan that was created for the early floor plan", category: .info)
+            } catch {
+                DiagnosticsLog.shared.record("Discard could not remove the scan created for the early floor plan: \(error.localizedDescription)", category: .error)
+            }
+        }
+    }
+
+    @MainActor
+    private func uploadFinishedRoomEarly() {
+        let index = coordinator.capturedRooms.count - 1
+        guard index >= 0, coordinator.roomTypeConfirmations.indices.contains(index) else { return }
+        var export = CapturedRoomExporter.export(
+            coordinator.capturedRooms[index],
+            roomTypeConfirmation: coordinator.roomTypeConfirmations[index],
+            walkPath: coordinator.roomWalkPaths.indices.contains(index) ? coordinator.roomWalkPaths[index] : nil,
+            headingDeg: capturedHeadingDeg
+        )
+        export.entryDoorwayM = coordinator.roomEntryDoorways.indices.contains(index) ? coordinator.roomEntryDoorways[index] : nil
+        export.headroomShare = coordinator.headroomShare(forRoomAt: index)
+        export.captureGroupId = captureGroupId
+        if let joinId = continueState.joinTargetGroupId {
+            export.joinedToGroupId = joinId
+        }
+        guard export.hasUsableFloorOutline else { return }
+        let roomFloor = coordinator.floor(forRoomAt: index).trimmingCharacters(in: .whitespacesAndNewlines)
+        let previous = earlyPlanTask
+        earlyPlanTask = Task {
+            await previous?.value
+            await sendRoomEarly(export, roomNumber: index + 1, floor: roomFloor.isEmpty ? nil : roomFloor)
+        }
+    }
+
+    @MainActor
+    private func sendRoomEarly(_ export: RoomPlanCaptureExport, roomNumber: Int, floor: String?) async {
+        let started = Date()
+        let session: ScanSessionResponse
+        if let known = existingSession ?? earlyPlan?.session {
+            session = known
+        } else {
+            if !FloorValidation.isValid(capturedFloor) {
+                capturedFloor = [identity.floor].compactMap { $0 }.map(FloorValidation.sanitized).first { !$0.isEmpty } ?? ""
+            }
+            do {
+                session = try await client.createSession(identity: identity.withFloor(capturedFloor))
+            } catch {
+                DiagnosticsLog.shared.record("Floor plan not sent after room \(roomNumber), it goes up at Finish: the scan could not be created: \(error.localizedDescription)", category: .error)
+                return
+            }
+            earlyPlan = EarlyPlanUpload(session: session, floorPlan: nil, uploadedAreas: [])
+            persistWalkthroughProgress()
+            ScanHistoryStore.shared.add(ScanHistoryEntry(
+                sessionId: session.id,
+                accessToken: session.accessToken,
+                propertyId: identity.propertyId,
+                unitId: identity.unitId,
+                organisationId: identity.organisationId,
+                purpose: identity.purpose,
+                createdAt: Date(),
+                expiresAt: session.expiresAt,
+                occupied: identity.occupied,
+                consentObtained: identity.consentObtained,
+                floor: session.defaultFloor ?? identity.floor
+            ))
+            coordinator.lidarRecorder.link(sessionId: session.id)
+        }
+        let bodyJSON: Data
+        do {
+            bodyJSON = try client.encodeCaptureBody(capture: export, location: capturedLocation, floor: floor)
+        } catch {
+            DiagnosticsLog.shared.record("Floor plan not sent after room \(roomNumber), it goes up at Finish: \(error.localizedDescription)", category: .error)
+            return
+        }
+        do {
+            let result = try await client.uploadCaptureKeepingRoom(
+                sessionId: session.id,
+                accessToken: session.accessToken,
+                idempotencyKey: UUID().uuidString,
+                bodyJSON: bodyJSON
+            )
+            earlyPlan = EarlyPlanUpload(session: session, floorPlan: result.floorPlan, uploadedAreas: (earlyPlan?.uploadedAreas ?? []) + [export.floorAreaM2])
+            if result.addedAsNew {
+                VuuroToast.shared.show(vuuroLocalized(RescanResume.addedAsNewNotice))
+            }
+            ScanHistoryStore.shared.updateRoomSummary(
+                sessionId: session.id,
+                summary: RoomSummary.text(for: result.floorPlan.rooms),
+                floorAreaM2: result.floorPlan.rooms.reduce(0.0) { $0 + $1.floorAreaM2 }
+            )
+            ScanHistoryStore.shared.updateRoomsByFloor(
+                sessionId: session.id,
+                roomsByFloor: CachedFloorSummary.buckets(from: result.floorPlan.rooms)
+            )
+            DiagnosticsLog.shared.record(
+                String(format: "Floor plan sent after room %ld in %.1f s, %ld room(s) on the server", roomNumber, Date().timeIntervalSince(started), result.floorPlan.rooms.count),
+                category: .info
+            )
+        } catch is CancellationError {
+        } catch {
+            if earlyPlan == nil {
+                earlyPlan = EarlyPlanUpload(session: session, floorPlan: nil, uploadedAreas: [])
+            }
+            DiagnosticsLog.shared.record("Floor plan not sent after room \(roomNumber), it goes up at Finish: \(error.localizedDescription)", category: .error)
+        }
+    }
+
+    @MainActor
+    private func replaceEarlyPlan(
+        _ early: EarlyPlanUpload,
+        exports: [RoomPlanCaptureExport],
+        floors: [String?]
+    ) async -> (session: ScanSessionResponse, floorPlan: FloorPlan)? {
+        let tagged = exports.map { export -> RoomPlanCaptureExport in
+            var room = export
+            room.captureGroupId = captureGroupId
+            if let joinId = continueState.joinTargetGroupId {
+                room.joinedToGroupId = joinId
+            }
+            return room
+        }
+        for index in tagged.indices {
+            uploadProgress.markUploading(index: index)
+        }
+        let floorForAll: String? = {
+            let trimmed = capturedFloor.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }()
+        do {
+            let floorPlan: FloorPlan
+            do {
+                floorPlan = try await client.replaceRooms(
+                    sessionId: early.session.id,
+                    accessToken: early.session.accessToken,
+                    exports: tagged,
+                    location: capturedLocation,
+                    floor: floorForAll,
+                    floors: floors
+                )
+            } catch let error where !(error is CancellationError) {
+                DiagnosticsLog.shared.record("Finish could not replace the rooms sent early, trying once more: \(error.localizedDescription)", category: .error)
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                floorPlan = try await client.replaceRooms(
+                    sessionId: early.session.id,
+                    accessToken: early.session.accessToken,
+                    exports: tagged,
+                    location: capturedLocation,
+                    floor: floorForAll,
+                    floors: floors
+                )
+            }
+            for index in tagged.indices {
+                uploadProgress.markDone(index: index, areaM2: tagged[index].floorAreaM2)
+            }
+            ScanHistoryStore.shared.updateRoomSummary(
+                sessionId: early.session.id,
+                summary: RoomSummary.text(for: floorPlan.rooms),
+                floorAreaM2: floorPlan.rooms.reduce(0.0) { $0 + $1.floorAreaM2 }
+            )
+            ScanHistoryStore.shared.updateRoomsByFloor(
+                sessionId: early.session.id,
+                roomsByFloor: CachedFloorSummary.buckets(from: floorPlan.rooms)
+            )
+            WalkthroughStore.clear()
+            DiagnosticsLog.shared.record("Finish replaced the \(early.uploadedRooms) room(s) sent early with all \(tagged.count) room(s)", category: .info)
+            return (early.session, floorPlan)
+        } catch is CancellationError {
+            onError(AppError(site: .uploadCancelled, underlying: nil), early.session)
+            return nil
+        } catch {
+            DiagnosticsLog.shared.record("Finish could not replace the rooms sent early: \(error.localizedDescription)", category: .error)
+            if EarlyPlanUpload.sameRooms(early.uploadedAreas, tagged.map(\.floorAreaM2)), roomReplacements.isEmpty, let floorPlan = early.floorPlan {
+                for index in tagged.indices {
+                    uploadProgress.markDone(index: index, areaM2: tagged[index].floorAreaM2)
+                }
+                WalkthroughStore.clear()
+                return (early.session, floorPlan)
+            }
+            for index in tagged.indices {
+                uploadProgress.markFailed(index: index)
+            }
+            onError(AppError(site: .captureUpload, underlying: error), early.session)
+            return nil
+        }
     }
 
     @MainActor
@@ -1180,6 +1417,7 @@ struct MultiRoomCaptureFlowView: View {
 
         let replacementsByRoom = coordinator.replacementsForStructure(structure, replacements: roomReplacements)
         let doorwaysByRoom = coordinator.entryDoorwaysForStructure(structure)
+        let headroomByRoom = coordinator.headroomSharesForStructure(structure)
         let exports = CapturedStructureExporter.export(
             structure,
             roomTypeConfirmationsByIdentifier: coordinator.roomTypeConfirmationsForStructure(structure),
@@ -1191,6 +1429,7 @@ struct MultiRoomCaptureFlowView: View {
             if structure.rooms.indices.contains(index) {
                 tagged.replacesRoomId = replacementsByRoom[structure.rooms[index].identifier]
                 tagged.entryDoorwayM = doorwaysByRoom[structure.rooms[index].identifier]
+                tagged.headroomShare = headroomByRoom[structure.rooms[index].identifier]
             }
             if let joinId = continueState.joinTargetGroupId {
                 tagged.joinedToGroupId = joinId
@@ -1269,6 +1508,7 @@ struct MultiRoomCaptureFlowView: View {
         _ exports: [RoomPlanCaptureExport],
         floors: [String?]? = nil
     ) async -> (session: ScanSessionResponse, floorPlan: FloorPlan)? {
+        let knownSession = existingSession
         guard !exports.isEmpty else {
             onError(AppError(site: .captureNoRoom, underlying: nil), existingSession)
             return nil
@@ -1319,13 +1559,13 @@ struct MultiRoomCaptureFlowView: View {
             captures.append(.init(idempotencyKey: UUID().uuidString, bodyJSON: bodyJSON))
         }
 
-        var pending = PendingUploadState(session: existingSession, identity: identity, captures: captures, captureGroupId: captureGroupId)
+        var pending = PendingUploadState(session: knownSession, identity: identity, captures: captures, captureGroupId: captureGroupId)
         PendingUploadStore.save(pending)
         WalkthroughStore.clear()
 
         let session: ScanSessionResponse
-        if let existingSession {
-            session = existingSession
+        if let knownSession {
+            session = knownSession
         } else {
             do {
                 session = try await client.createSession(identity: identity.withFloor(capturedFloor))
@@ -1494,5 +1734,17 @@ struct DoorwayStepView: View {
                 .accessibilityIdentifier("doorwayStep.skip")
         }
         .padding()
+    }
+}
+
+struct EarlyPlanUpload {
+    let session: ScanSessionResponse
+    let floorPlan: FloorPlan?
+    let uploadedAreas: [Double]
+
+    var uploadedRooms: Int { uploadedAreas.count }
+
+    static func sameRooms(_ uploaded: [Double], _ finished: [Double]) -> Bool {
+        uploaded.count == finished.count && zip(uploaded, finished).allSatisfy { abs($0 - $1) < 0.01 }
     }
 }

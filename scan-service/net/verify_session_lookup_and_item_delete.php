@@ -40,8 +40,13 @@ check('lookup with no admin key is rejected (HTTP 401)', $noKeyStatus === 401, "
 [$wrongKeyStatus, ] = net_http_json_ex('GET', "$baseUrl/scan-sessions?property_id=prop-net-tier4-$suffix", null, null, ['X-Admin-Api-Key' => 'wrong-key']);
 check('lookup with a wrong admin key is rejected (HTTP 401)', $wrongKeyStatus === 401, "got HTTP $wrongKeyStatus");
 
-[$noFilterStatus, ] = net_http_json_ex('GET', "$baseUrl/scan-sessions", null, null, ['X-Admin-Api-Key' => $adminApiKey]);
-check('lookup with no filter at all is rejected (HTTP 422)', $noFilterStatus === 422, "got HTTP $noFilterStatus");
+[$noFilterStatus, $noFilterBody] = net_http_json_ex('GET', "$baseUrl/scan-sessions", null, null, ['X-Admin-Api-Key' => $adminApiKey]);
+$allSessions = $noFilterBody['sessions'] ?? null;
+check('lookup with no filter lists the newest scans (HTTP 200)', $noFilterStatus === 200 && is_array($allSessions) && count($allSessions) >= 1 && count($allSessions) <= 100, "got HTTP $noFilterStatus");
+$createdTimes = is_array($allSessions) ? array_column($allSessions, 'created_at') : [];
+$sortedTimes = $createdTimes;
+rsort($sortedTimes);
+check('the unfiltered list is newest first', $createdTimes === $sortedTimes);
 
 [$listStatus, $listBody] = net_http_json_ex('GET', "$baseUrl/scan-sessions?property_id=prop-net-tier4-$suffix", null, null, ['X-Admin-Api-Key' => $adminApiKey]);
 check('lookup by property_id with the real admin key succeeds (HTTP 200)', $listStatus === 200, "got HTTP $listStatus");

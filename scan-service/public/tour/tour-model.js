@@ -7,6 +7,12 @@ var CEILING_CLASS = 3;
 var CEILING_TINT = 0xa8a59f;
 var WALL_CLASS = 1;
 var FLOOR_CLASS = 2;
+var ROOF_FLAT_NORMAL_Y = 0.94;
+var ROOF_KEEP_BELOW_M = 2.2;
+var ROOF_FLOOR_SAMPLES = 2000;
+var ROOF_CELL_M = 1;
+var ROOF_FLOOR_GAP_M = 0.2;
+var ROOF_FLOOR_BAND_M = 0.3;
 var CAP_CELL_M = 0.2;
 var CAP_CLOSE_CELLS = 2;
 var CAP_BEHIND_M = 0.03;
@@ -84,6 +90,54 @@ function status(viewport, text, isError) {
   stage.appendChild(p);
   viewport.appendChild(stage);
   return p;
+}
+
+function loadingStatus(viewport, text) {
+  var p = status(viewport, text, false);
+  var stage = p.parentNode;
+  stage.classList.add('has-reel', 'is-loading');
+  var controls = document.createElement('div');
+  controls.className = 'tour-model-controls';
+  [[REEL_ICON, 'model_reel_hide', 'reel'], [PLAY_ICON, 'model_reel_play', 'play'], [PHOTOS_ICON, 'model_reel_photos_none', 'photos']].forEach(function (entry) {
+    var btn = controlButton(entry[0], t(entry[1]), entry[2], function () {});
+    btn.disabled = true;
+    controls.appendChild(btn);
+  });
+  var more = controlButton(MORE_ICON, t('model_more'), 'more', function () {});
+  more.classList.add('tour-model-more');
+  more.disabled = true;
+  var reel = document.createElement('div');
+  reel.className = 'tour-model-reel';
+  var strip = document.createElement('div');
+  strip.className = 'tour-model-reel-strip';
+  for (var i = 0; i < 2; i++) {
+    var slot = document.createElement('span');
+    slot.className = 'tour-model-reel-item is-placeholder';
+    strip.appendChild(slot);
+  }
+  reel.appendChild(strip);
+  stage.appendChild(controls);
+  stage.appendChild(more);
+  stage.appendChild(reel);
+  return p;
+}
+
+function showDrawing() {
+  return !!(active && typeof active.showDrawing === 'function' && active.showDrawing());
+}
+
+function openRoom(roomIndex, photoIndex) {
+  if (active && typeof active.openRoomFromDrawing === 'function') {
+    active.openRoomFromDrawing(roomIndex, photoIndex);
+  }
+}
+
+function overview() {
+  if (active && typeof active.resetView === 'function') {
+    active.resetView();
+    return true;
+  }
+  return false;
 }
 
 function stop() {
@@ -330,7 +384,128 @@ function prepare(root) {
     }
     parts.push({ mesh: object, photo: object.material, classId: classOf(object.material) });
   });
-  return parts;
+  return parts.concat(splitLowRoof(parts));
+}
+
+function eachTriangle(mesh, visit, every) {
+  mesh.updateWorldMatrix(true, false);
+  var position = mesh.geometry.getAttribute('position');
+  var index = mesh.geometry.index;
+  var count = index ? index.count : position.count;
+  var a = new THREE.Vector3();
+  var b = new THREE.Vector3();
+  var c = new THREE.Vector3();
+  var step = every || 1;
+  for (var k = 0; k + 2 < count; k += 3 * step) {
+    var ia = index ? index.getX(k) : k;
+    var ib = index ? index.getX(k + 1) : k + 1;
+    var ic = index ? index.getX(k + 2) : k + 2;
+    a.fromBufferAttribute(position, ia).applyMatrix4(mesh.matrixWorld);
+    b.fromBufferAttribute(position, ib).applyMatrix4(mesh.matrixWorld);
+    c.fromBufferAttribute(position, ic).applyMatrix4(mesh.matrixWorld);
+    visit(a, b, c, ia, ib, ic);
+  }
+}
+
+function roofCell(x, z) {
+  return Math.floor(x / ROOF_CELL_M) + ':' + Math.floor(z / ROOF_CELL_M);
+}
+
+function floorLevels(parts) {
+  var heights = [];
+  var cells = {};
+  parts.forEach(function (part) {
+    if (part.classId !== FLOOR_CLASS) {
+      return;
+    }
+    var geometry = part.mesh.geometry;
+    var triangles = (geometry.index ? geometry.index.count : geometry.getAttribute('position').count) / 3;
+    eachTriangle(part.mesh, function (a, b, c) {
+      var x = (a.x + b.x + c.x) / 3;
+      var y = (a.y + b.y + c.y) / 3;
+      var z = (a.z + b.z + c.z) / 3;
+      if (!isFinite(x) || !isFinite(y) || !isFinite(z)) {
+        return;
+      }
+      heights.push(y);
+      var key = roofCell(x, z);
+      (cells[key] = cells[key] || []).push(y);
+    }, Math.max(1, Math.floor(triangles / ROOF_FLOOR_SAMPLES)));
+  });
+  if (heights.length < 20) {
+    return null;
+  }
+  heights.sort(function (x, y) { return x - y; });
+  var fallback = heights[Math.floor(heights.length / 2)];
+  return function below(x, y, z) {
+    var cx = Math.floor(x / ROOF_CELL_M);
+    var cz = Math.floor(z / ROOF_CELL_M);
+    var candidates = [];
+    for (var dx = -1; dx <= 1; dx++) {
+      for (var dz = -1; dz <= 1; dz++) {
+        (cells[(cx + dx) + ':' + (cz + dz)] || []).forEach(function (h) {
+          if (h < y - ROOF_FLOOR_GAP_M) {
+            candidates.push(h);
+          }
+        });
+      }
+    }
+    if (!candidates.length) {
+      return fallback;
+    }
+    var top = Math.max.apply(null, candidates);
+    var band = candidates.filter(function (h) { return h >= top - ROOF_FLOOR_BAND_M; }).sort(function (p, q) { return p - q; });
+    return band[Math.floor(band.length / 2)];
+  };
+}
+
+function splitLowRoof(parts) {
+  var floorBelow = floorLevels(parts);
+  if (floorBelow === null) {
+    return [];
+  }
+  var roofs = [];
+  var edge1 = new THREE.Vector3();
+  var edge2 = new THREE.Vector3();
+  var normal = new THREE.Vector3();
+  parts.forEach(function (part) {
+    var geometry = part.mesh.geometry;
+    if (part.classId !== CEILING_CLASS || Array.isArray(part.mesh.material) || (geometry.groups && geometry.groups.length > 1)) {
+      return;
+    }
+    var keep = [];
+    var roof = [];
+    eachTriangle(part.mesh, function (a, b, c, ia, ib, ic) {
+      edge1.subVectors(b, a);
+      edge2.subVectors(c, a);
+      normal.crossVectors(edge1, edge2);
+      var length = normal.length();
+      var cx = (a.x + b.x + c.x) / 3;
+      var cy = (a.y + b.y + c.y) / 3;
+      var cz = (a.z + b.z + c.z) / 3;
+      var low = cy - floorBelow(cx, cy, cz) < ROOF_KEEP_BELOW_M;
+      var sloped = length > 1e-12 && Math.abs(normal.y / length) < ROOF_FLAT_NORMAL_Y;
+      (sloped && low ? roof : keep).push(ia, ib, ic);
+    });
+    if (!roof.length) {
+      return;
+    }
+    var roofGeometry = new THREE.BufferGeometry();
+    Object.keys(geometry.attributes).forEach(function (name) {
+      roofGeometry.setAttribute(name, geometry.getAttribute(name));
+    });
+    roofGeometry.setIndex(roof);
+    geometry.setIndex(keep);
+    var material = part.mesh.material.clone();
+    material.userData = Object.assign({}, part.mesh.material.userData, { class: WALL_CLASS, roof: true });
+    var mesh = new THREE.Mesh(roofGeometry, material);
+    mesh.position.copy(part.mesh.position);
+    mesh.quaternion.copy(part.mesh.quaternion);
+    mesh.scale.copy(part.mesh.scale);
+    part.mesh.parent.add(mesh);
+    roofs.push({ mesh: mesh, photo: material, classId: WALL_CLASS });
+  });
+  return roofs;
 }
 
 var PHONE_TEXTURE_PIXELS = 12000000;
@@ -559,6 +734,9 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
   var canvas = document.createElement('canvas');
   canvas.className = 'tour-model-canvas';
   stage.appendChild(canvas);
+  this.onView = options && typeof options.onView === 'function' ? options.onView : null;
+  this.renderDrawing = options && typeof options.renderDrawing === 'function' ? options.renderDrawing : null;
+  this.view = 'model';
   this.bar = document.createElement('div');
   this.bar.className = 'tour-model-bar';
   stage.appendChild(this.bar);
@@ -654,6 +832,7 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
   this.onControlStart = function () { self.atHome = false; };
   this.controls.addEventListener('start', this.onControlStart);
 
+
   this.raycaster = new THREE.Raycaster();
   this.onDoubleClick = function (event) { self.focusAt(event.clientX, event.clientY); };
   canvas.addEventListener('dblclick', this.onDoubleClick);
@@ -700,6 +879,7 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
   }
   this.buildBar();
   this.buildWalkButton();
+  this.buildReel(matched, rooms, options);
   if (options && typeof options.enterRoom === 'number') {
     this.enterRoom(options.enterRoom, matched, Array.isArray(rooms) ? rooms.length : 0);
   }
@@ -757,6 +937,61 @@ Viewer.prototype.buildBar = function () {
   reset.setAttribute('data-model-mode', 'reset');
   reset.addEventListener('click', function () { self.resetView(); });
   this.bar.appendChild(reset);
+};
+
+Viewer.prototype.reportView = function (view) {
+  if (this.view === view) {
+    return;
+  }
+  this.view = view;
+  if (this.onView) {
+    this.onView(view);
+  }
+};
+
+Viewer.prototype.showDrawing = function () {
+  if (!this.renderDrawing) {
+    return false;
+  }
+  this.stopReelPlay();
+  this.closeReelPhoto();
+  this.setMoreOpen(false);
+  if (!this.drawing) {
+    this.drawing = document.createElement('div');
+    this.drawing.className = 'tour-model-drawing';
+    this.stage.appendChild(this.drawing);
+  }
+  clearNode(this.drawing);
+  this.drawing.hidden = false;
+  if (!this.renderDrawing(this.drawing)) {
+    this.drawing.hidden = true;
+    return false;
+  }
+  this.reportView('plan');
+  return true;
+};
+
+Viewer.prototype.closeDrawing = function () {
+  if (this.drawing && !this.drawing.hidden) {
+    clearNode(this.drawing);
+    this.drawing.hidden = true;
+  }
+  this.reportView('model');
+};
+
+Viewer.prototype.openRoomFromDrawing = function (roomIndex, photoIndex) {
+  var items = this.reelItems || [];
+  for (var i = 0; i < items.length; i++) {
+    if (items[i].kind === 'room' && items[i].room === roomIndex) {
+      this.goToReel(i);
+      break;
+    }
+  }
+  this.closeDrawing();
+  var room = this.reelRooms ? this.reelRooms[roomIndex] : null;
+  if (typeof photoIndex === 'number' && room && Array.isArray(room.photos) && room.photos.length > 0) {
+    this.openReelPhoto(roomIndex, photoIndex);
+  }
 };
 
 Viewer.prototype.applyLayer = function () {
@@ -1391,6 +1626,9 @@ Viewer.prototype.setNav = function (nav) {
     this.hasStand = true;
   }
   this.nav = nav;
+  if (nav === 'walk') {
+    this.closeDrawing();
+  }
   this.showCeiling = nav === 'walk';
   this.apply();
   this.syncWalkButton();
@@ -1498,6 +1736,7 @@ Viewer.prototype.resetView = function () {
   if (this.nav === 'walk') {
     this.setNav('orbit');
   }
+  this.closeDrawing();
   this.atHome = true;
   this.camera.position.copy(this.home.position);
   this.controls.target.copy(this.home.target);
@@ -1521,6 +1760,13 @@ Viewer.prototype.resize = function () {
 
 Viewer.prototype.dispose = function () {
   this.disposed = true;
+  if (this.reelTimer) {
+    window.clearInterval(this.reelTimer);
+    this.reelTimer = 0;
+  }
+  if (this.onReelInterrupt) {
+    this.renderer.domElement.removeEventListener('pointerdown', this.onReelInterrupt);
+  }
   if (!this.hasStand && !this.atHome) {
     shared = { orbit: { position: this.camera.position.toArray(), target: this.controls.target.toArray() } };
   }
@@ -1537,6 +1783,7 @@ Viewer.prototype.dispose = function () {
   this.renderer.domElement.removeEventListener('dblclick', this.onDoubleClick);
   this.renderer.domElement.removeEventListener('touchend', this.onTouchEnd);
   this.controls.removeEventListener('start', this.onControlStart);
+
   this.controls.dispose();
   this.root.traverse(function (object) {
     if (object.isMesh) {
@@ -1566,6 +1813,356 @@ Viewer.prototype.dispose = function () {
   this.renderer.dispose();
 };
 
+var REEL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="14" width="5" height="6" rx="1"></rect><rect x="9.5" y="14" width="5" height="6" rx="1"></rect><rect x="16" y="14" width="5" height="6" rx="1"></rect><path d="M4 10h16M4 6h16"></path></svg>';
+var PLAY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z"></path></svg>';
+var PAUSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"></path></svg>';
+var PHOTOS_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="2"></rect><circle cx="12" cy="13" r="3.5"></circle><path d="M8 6l1.5-2h5L16 6"></path></svg>';
+var MORE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.2"></circle><circle cx="12" cy="12" r="1.2"></circle><circle cx="12" cy="19" r="1.2"></circle></svg>';
+var REEL_PLAY_MS = 5000;
+var REEL_THUMB_W = 160;
+var REEL_THUMB_H = 100;
+
+function reelItems(matched, rooms) {
+  var items = [{ kind: 'overview', label: t('model_reel_overview') }];
+  var list = Array.isArray(rooms) ? rooms : [];
+  list.forEach(function (room, roomIndex) {
+    var reachable = list.length === 1 || matched.some(function (each) { return each.room === roomIndex; });
+    var photos = room && Array.isArray(room.photos) ? room.photos : [];
+    if (reachable || photos.length > 0) {
+      items.push({ kind: 'room', room: roomIndex, reachable: reachable, photos: photos.length, label: String(room && room.label ? room.label : t('model_reel_room', { n: roomIndex + 1 })), photo: photos[0] || null });
+    }
+  });
+  return items;
+}
+
+Viewer.prototype.snapshot = function () {
+  var source = this.renderer.domElement;
+  this.renderer.render(this.scene, this.camera);
+  var canvas = document.createElement('canvas');
+  canvas.width = REEL_THUMB_W;
+  canvas.height = REEL_THUMB_H;
+  var ctx = canvas.getContext('2d');
+  if (!ctx || !source.width || !source.height) {
+    return '';
+  }
+  var scale = Math.max(REEL_THUMB_W / source.width, REEL_THUMB_H / source.height);
+  var w = source.width * scale;
+  var h = source.height * scale;
+  ctx.drawImage(source, (REEL_THUMB_W - w) / 2, (REEL_THUMB_H - h) / 2, w, h);
+  return canvas.toDataURL('image/jpeg', 0.75);
+};
+
+Viewer.prototype.buildReel = function (matched, rooms, options) {
+  var self = this;
+  var items = reelItems(matched, rooms);
+  if (items.length < 2) {
+    return;
+  }
+  this.reelItems = items;
+  this.reelIndex = 0;
+  this.reelMatched = matched;
+  this.reelRooms = Array.isArray(rooms) ? rooms : [];
+  this.reelBuildUrl = options && typeof options.buildUrl === 'function' ? options.buildUrl : function (u) { return u; };
+  var reel = document.createElement('div');
+  reel.className = 'tour-model-reel';
+  var controls = document.createElement('div');
+  controls.className = 'tour-model-controls';
+  var reelToggle = controlButton(REEL_ICON, t('model_reel_hide'), 'reel', function () { self.setReelOpen(!self.reelOpen); });
+  var play = controlButton(PLAY_ICON, t('model_reel_play'), 'play', function () { self.toggleReelPlay(); });
+  var photosBtn = controlButton(PHOTOS_ICON, t('model_reel_photos_none'), 'photos', function () { self.openRoomPhotos(); });
+  var photosCount = document.createElement('span');
+  photosCount.className = 'tour-model-control-count';
+  photosBtn.appendChild(photosCount);
+  controls.appendChild(reelToggle);
+  controls.appendChild(play);
+  controls.appendChild(photosBtn);
+  var more = controlButton(MORE_ICON, t('model_more'), 'more', function () { self.setMoreOpen(!self.moreOpen); });
+  more.classList.add('tour-model-more');
+  this.reelOpen = true;
+  this.moreOpen = false;
+  this.reelToggle = reelToggle;
+  this.reelPhotosButton = photosBtn;
+  this.reelPhotosCount = photosCount;
+  this.reelMore = more;
+  this.reelControls = controls;
+  var strip = document.createElement('div');
+  strip.className = 'tour-model-reel-strip';
+  reel.appendChild(strip);
+  this.reelButtons = items.map(function (item, index) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tour-model-reel-item';
+    btn.setAttribute('aria-label', item.label);
+    btn.setAttribute('data-reel-kind', item.kind);
+    var img = document.createElement('img');
+    img.alt = '';
+    img.draggable = false;
+    img.decoding = 'async';
+    btn.appendChild(img);
+    var name = document.createElement('span');
+    name.className = 'tour-model-reel-name';
+    name.textContent = item.label;
+    btn.appendChild(name);
+    btn.addEventListener('click', function () {
+      self.stopReelPlay();
+      self.goToReel(index);
+    });
+    strip.appendChild(btn);
+    return { button: btn, image: img };
+  });
+  this.reel = reel;
+  this.reelStrip = strip;
+  this.reelPlay = play;
+  reel.appendChild(strip);
+  this.stage.appendChild(reel);
+  this.stage.appendChild(controls);
+  this.stage.appendChild(more);
+  this.stage.classList.add('has-reel');
+  this.bar.classList.add('is-menu');
+  this.onReelInterrupt = function () {
+    self.stopReelPlay();
+    self.setMoreOpen(false);
+  };
+  this.renderer.domElement.addEventListener('pointerdown', this.onReelInterrupt);
+  window.requestAnimationFrame(function () {
+    if (!self.disposed) {
+      self.fillReelShots();
+    }
+  });
+  this.markReel(0);
+};
+
+function controlButton(icon, label, name, onClick) {
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tour-stand-tool is-round tour-model-control';
+  btn.innerHTML = icon;
+  btn.setAttribute('aria-label', label);
+  btn.setAttribute('data-tip', label);
+  btn.setAttribute('data-model-control', name);
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+function setControlLabel(btn, label) {
+  btn.setAttribute('aria-label', label);
+  btn.setAttribute('data-tip', label);
+}
+
+Viewer.prototype.fillReelShots = function () {
+  var self = this;
+  var before = {
+    nav: this.nav,
+    hasStand: this.hasStand,
+    stand: this.stand.clone(),
+    yaw: this.yaw,
+    pitch: this.pitch,
+    fov: this.fov,
+    shared: shared,
+    position: this.camera.position.clone(),
+    target: this.controls.target.clone(),
+    atHome: this.atHome,
+    marker: this.marker.visible
+  };
+  if (this.nav === 'walk') {
+    this.setNav('orbit');
+  }
+  this.camera.position.copy(this.home.position);
+  this.controls.target.copy(this.home.target);
+  this.controls.update();
+  var overview = this.snapshot();
+  if (overview) {
+    this.reelButtons[0].image.src = overview;
+  }
+  this.reelItems.forEach(function (item, index) {
+    if (item.kind !== 'room' || !item.reachable) {
+      return;
+    }
+    self.enterRoom(item.room, self.reelMatched, self.reelRooms.length);
+    var shot = self.snapshot();
+    if (shot) {
+      self.reelButtons[index].image.src = shot;
+    }
+  });
+  this.stand.copy(before.stand);
+  this.yaw = before.yaw;
+  this.pitch = before.pitch;
+  this.fov = before.fov;
+  this.hasStand = before.hasStand;
+  this.setNav(before.nav);
+  if (before.nav !== 'walk') {
+    this.camera.position.copy(before.position);
+    this.controls.target.copy(before.target);
+    this.controls.update();
+    this.marker.visible = before.marker;
+  }
+  this.atHome = before.atHome;
+  shared = before.shared;
+  this.renderer.render(this.scene, this.camera);
+};
+
+Viewer.prototype.currentReelRoom = function () {
+  var item = this.reelItems[this.reelIndex];
+  if (item && item.kind === 'room') {
+    return item.room;
+  }
+  var withPhotos = this.reelItems.filter(function (each) { return each.kind === 'room' && each.photos > 0; });
+  return withPhotos.length === 1 ? withPhotos[0].room : -1;
+};
+
+Viewer.prototype.syncPhotosButton = function () {
+  var roomIndex = this.currentReelRoom();
+  var room = roomIndex >= 0 ? this.reelRooms[roomIndex] : null;
+  var count = room && Array.isArray(room.photos) ? room.photos.length : 0;
+  this.reelPhotosButton.disabled = count === 0;
+  this.reelPhotosCount.textContent = count > 0 ? String(count) : '';
+  setControlLabel(this.reelPhotosButton, count > 0
+    ? t('model_reel_photos', { room: String(room.label || t('model_reel_room', { n: roomIndex + 1 })), count: count })
+    : t('model_reel_photos_none'));
+};
+
+Viewer.prototype.openRoomPhotos = function () {
+  var roomIndex = this.currentReelRoom();
+  if (roomIndex < 0) {
+    return;
+  }
+  this.stopReelPlay();
+  this.setMoreOpen(false);
+  if (this.reelPhoto && !this.reelPhoto.hidden) {
+    this.closeReelPhoto();
+    return;
+  }
+  this.openReelPhoto(roomIndex, 0);
+};
+
+Viewer.prototype.setReelOpen = function (open) {
+  this.reelOpen = open;
+  this.reel.hidden = !open;
+  this.stage.classList.toggle('reel-closed', !open);
+  this.reelToggle.classList.toggle('is-active', open);
+  setControlLabel(this.reelToggle, t(open ? 'model_reel_hide' : 'model_reel_show'));
+};
+
+Viewer.prototype.setMoreOpen = function (open) {
+  if (!this.reelMore) {
+    return;
+  }
+  this.moreOpen = open;
+  this.bar.classList.toggle('is-open', open);
+  this.reelMore.classList.toggle('is-active', open);
+};
+
+Viewer.prototype.markReel = function (index) {
+  this.reelIndex = index;
+  this.reelButtons.forEach(function (entry, i) {
+    entry.button.classList.toggle('is-active', i === index);
+    if (i === index) {
+      entry.button.setAttribute('aria-current', 'true');
+    } else {
+      entry.button.removeAttribute('aria-current');
+    }
+  });
+  var active = this.reelButtons[index].button;
+  var strip = this.reelStrip;
+  strip.scrollLeft = Math.max(0, active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2);
+  this.syncPhotosButton();
+};
+
+Viewer.prototype.goToReel = function (index) {
+  var item = this.reelItems[index];
+  if (!item) {
+    return;
+  }
+  this.closeReelPhoto();
+  this.closeDrawing();
+  this.setMoreOpen(false);
+  this.markReel(index);
+  if (item.kind === 'overview') {
+    this.resetView();
+    return;
+  }
+  if (!item.reachable) {
+    this.openReelPhoto(item.room, 0);
+    return;
+  }
+  this.enterRoom(item.room, this.reelMatched, this.reelRooms.length);
+};
+
+Viewer.prototype.openReelPhoto = function (roomIndex, photoIndex) {
+  var self = this;
+  var room = this.reelRooms[roomIndex];
+  if (!room || !window.TourPhoto) {
+    return;
+  }
+  this.closeDrawing();
+  if (!this.reelPhoto) {
+    this.reelPhoto = document.createElement('div');
+    this.reelPhoto.className = 'tour-model-photo';
+    this.stage.appendChild(this.reelPhoto);
+  }
+  var photos = Array.isArray(room.photos) ? room.photos : [];
+  var show = function (index) {
+    var wrapped = (index + photos.length) % photos.length;
+    clearNode(self.reelPhoto);
+    window.TourPhoto.render(self.reelPhoto, room, wrapped, {
+      buildPhotoUrl: self.reelBuildUrl,
+      onPrev: function () { self.stepReelPhoto(roomIndex, wrapped - 1); },
+      onNext: function () { self.stepReelPhoto(roomIndex, wrapped + 1); },
+      onSelect: function (i) { self.stepReelPhoto(roomIndex, i); },
+      onClose: function () { self.stopReelPlay(); self.closeReelPhoto(); },
+      onBackToPlan: function () { self.closeReelPhoto(); }
+    });
+  };
+  this.reelPhoto.hidden = false;
+  show(photoIndex);
+};
+
+Viewer.prototype.stepReelPhoto = function (roomIndex, photoIndex) {
+  this.stopReelPlay();
+  var room = this.reelRooms[roomIndex];
+  var count = room && Array.isArray(room.photos) ? room.photos.length : 0;
+  if (count === 0) {
+    return;
+  }
+  this.openReelPhoto(roomIndex, (photoIndex + count) % count);
+};
+
+Viewer.prototype.closeReelPhoto = function () {
+  if (this.reelPhoto && !this.reelPhoto.hidden) {
+    clearNode(this.reelPhoto);
+    this.reelPhoto.hidden = true;
+  }
+};
+
+Viewer.prototype.toggleReelPlay = function () {
+  if (this.reelTimer) {
+    this.stopReelPlay();
+    return;
+  }
+  var self = this;
+  this.closeReelPhoto();
+  this.closeDrawing();
+  this.reelPlay.classList.add('is-active');
+  this.reelPlay.innerHTML = PAUSE_ICON;
+  setControlLabel(this.reelPlay, t('model_reel_pause'));
+  var next = function () {
+    self.goToReel((self.reelIndex + 1) % self.reelItems.length);
+  };
+  next();
+  this.reelTimer = window.setInterval(next, REEL_PLAY_MS);
+};
+
+Viewer.prototype.stopReelPlay = function () {
+  if (!this.reelTimer) {
+    return;
+  }
+  window.clearInterval(this.reelTimer);
+  this.reelTimer = 0;
+  this.reelPlay.classList.remove('is-active');
+  this.reelPlay.innerHTML = PLAY_ICON;
+  setControlLabel(this.reelPlay, t('model_reel_play'));
+};
+
 function caption(model) {
   if (!model) {
     return '';
@@ -1586,7 +2183,7 @@ function render(viewport, model, buildUrl, rooms, options) {
     status(viewport, t('model_unavailable'), false);
     return;
   }
-  var loading = status(viewport, t('loading_3d'), false);
+  var loading = loadingStatus(viewport, t('loading_3d'));
   var token = {};
   active = { dispose: function () { token.cancelled = true; } };
   var ktx2 = typeof model.ktx2_url === 'string' && isPhone() ? compressedLoader() : null;
@@ -1625,7 +2222,7 @@ function render(viewport, model, buildUrl, rooms, options) {
       }
       fitTextures(gltf.scene, textureBudget());
       var planLoader = typeof model.plan_url === 'string' ? function () { return load(buildUrl(model.plan_url), null); } : null;
-      active = new Viewer(viewport, gltf, caption(model), rooms, planLoader, false, options);
+      active = new Viewer(viewport, gltf, caption(model), rooms, planLoader, false, Object.assign({}, options || {}, { buildUrl: buildUrl }));
     })
     .catch(function (err) {
       if (token.cancelled) {
@@ -1635,13 +2232,13 @@ function render(viewport, model, buildUrl, rooms, options) {
     });
 }
 
-function renderPlan(viewport, planUrl, buildUrl, rooms) {
+function renderPlan(viewport, planUrl, buildUrl, rooms, options) {
   stop();
   if (typeof planUrl !== 'string' || !planUrl) {
     status(viewport, t('model_unavailable'), false);
     return;
   }
-  var loading = status(viewport, t('model_plan_loading'), false);
+  var loading = loadingStatus(viewport, t('model_plan_loading'));
   var token = {};
   active = { dispose: function () { token.cancelled = true; } };
   download(buildUrl(planUrl), loading, token)
@@ -1654,7 +2251,7 @@ function renderPlan(viewport, planUrl, buildUrl, rooms) {
       if (token.cancelled) {
         return;
       }
-      active = new Viewer(viewport, gltf, '', rooms, null, true);
+      active = new Viewer(viewport, gltf, '', rooms, null, true, Object.assign({}, options || {}, { buildUrl: buildUrl }));
     })
     .catch(function (err) {
       if (token.cancelled) {
@@ -1697,5 +2294,5 @@ function download(url, loading, token) {
     });
 }
 
-window.TourModel = { render: render, renderPlan: renderPlan, stop: stop };
+window.TourModel = { render: render, renderPlan: renderPlan, stop: stop, showDrawing: showDrawing, openRoom: openRoom, overview: overview };
 window.dispatchEvent(new Event('tourmodelready'));

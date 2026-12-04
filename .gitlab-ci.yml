@@ -28,6 +28,7 @@ scan-service-net:
     - php tests/replace_rooms_merge_test.php
     - php tests/render_scenarios_test.php
     - php tests/plan_orientation_test.php
+    - php tests/headroom_area_test.php
     - php tests/joined_openings_test.php
     - php tests/floor_groups_join_test.php
     - php tests/photo_360_repository_test.php
@@ -38,6 +39,7 @@ scan-service-net:
     - php tests/tour_stand_strings_test.php
     - php tests/lidar_model_store_test.php
     - php tests/lidar_model_ktx2_test.php
+    - php tests/lidar_capture_store_test.php
     - php net/run_all.php
   after_script:
     - Get-Process | Where-Object { $_.ProcessName -eq 'php' } | ForEach-Object { Stop-Process -Id $_.Id -Force }

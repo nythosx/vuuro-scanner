@@ -39,9 +39,9 @@ individual token.
 
 ### `GET /scan-sessions?property_id=X&unit_id=Y&organisation_id=Z`
 
-Admin-only. Looks up sessions by filter. At least one of `property_id`,
-`unit_id`, or `organisation_id` must be given, or the request is rejected
-with `422 missing_filter`.
+Admin-only. Lists the newest 100 sessions, newest first. `property_id`,
+`unit_id` and `organisation_id` are optional filters that narrow the list
+(each matches part of the ID).
 
 **Headers:** `X-Admin-Api-Key: <key>`
 
