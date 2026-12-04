@@ -19,6 +19,8 @@ function tss_check(string $label, bool $pass, string $detail = ''): void
 
 $path = __DIR__ . '/../public/tour/tour-stand-strings.js';
 tss_check('tour-stand-strings.js exists', is_file($path));
+$englishOnlySource = (string) file_get_contents($path);
+tss_check('the stand strings are English only while Dutch is off', str_contains($englishOnlySource, 'var DUTCH_ENABLED = false;') && preg_match("#if \(!DUTCH_ENABLED\) \{\s*return 'en';#", $englishOnlySource) === 1);
 $src = (string) file_get_contents($path);
 
 $parts = preg_split('/\bnl\s*:\s*\{/', $src, 2);

@@ -26,7 +26,7 @@
       plan_drawn_button: 'Plan with rooms',
       plan_total_width: 'Total width',
       plan_total_depth: 'Total depth',
-      plan_footer: 'Indicative measurements — NEN2580-inspired, not certified. No rights can be derived from this plan.',
+      plan_footer: 'Indicative measurements, NEN2580-inspired, not certified. No rights can be derived from this plan.',
       minimap_aria: 'Floor plan minimap',
       plan_photo_cluster: '{count} photos',
       plan_stand_spot: '360 spot {number}',
@@ -91,7 +91,7 @@
       plan_drawn_button: 'Plattegrond met kamers',
       plan_total_width: 'Totale breedte',
       plan_total_depth: 'Totale diepte',
-      plan_footer: 'Indicatieve maten — geïnspireerd op NEN2580, niet gecertificeerd. Aan deze plattegrond kunnen geen rechten worden ontleend.',
+      plan_footer: 'Indicatieve maten, geïnspireerd op NEN2580, niet gecertificeerd. Aan deze plattegrond kunnen geen rechten worden ontleend.',
       minimap_aria: 'Plattegrond-minikaart',
       plan_photo_cluster: '{count} foto\u2019s',
       plan_stand_spot: '360\u00b0-plek {number}',
@@ -134,7 +134,12 @@
     }
   };
 
+  var DUTCH_ENABLED = false;
+
   function resolveLang() {
+    if (!DUTCH_ENABLED) {
+      return 'en';
+    }
     var attr = document.body ? document.body.getAttribute('data-tour-lang') : null;
     if (attr === 'en' || attr === 'nl') {
       return attr;

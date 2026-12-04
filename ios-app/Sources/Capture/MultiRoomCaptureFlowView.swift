@@ -57,7 +57,7 @@ struct MultiRoomCaptureFlowView: View {
     @State private var showOtherWalkthroughPrompt = false
     @State private var photoCaptureContext: PhotoCaptureContext?
     @AppStorage("walkthroughCaptureEnabled") private var walkthroughCaptureEnabled = false
-    @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom = false
+    @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom = PhotoTourSettings.afterRoomDefault
     @Environment(\.scenePhase) private var scenePhase
 
     private let client = ScanServiceClient()
@@ -282,7 +282,7 @@ struct MultiRoomCaptureFlowView: View {
                                     if kept {
                                         Task { await beginPhotoStepOrContinue() }
                                     } else {
-                                        VuuroToast.shared.show(vuuroLocalized("This room's outline was too small or flat to keep — discarding it."))
+                                        VuuroToast.shared.show(vuuroLocalized("This room's outline was too small or flat to keep, so it was discarded."))
                                         continueAfterRoomResolved()
                                     }
                                 },
@@ -353,14 +353,14 @@ struct MultiRoomCaptureFlowView: View {
             guard didRequestStopRoom else { return }
             try? await Task.sleep(nanoseconds: 45_000_000_000)
             guard !Task.isCancelled, didRequestStopRoom, coordinator.state == .scanning else { return }
-            DiagnosticsLog.shared.record("Save & next / Finish got no result from RoomPlan within 45s — surfacing an error instead of spinning", category: .error)
+            DiagnosticsLog.shared.record("Save & next / Finish got no result from RoomPlan within 45s, surfacing an error instead of spinning", category: .error)
             didRequestStopRoom = false
-            onError(AppError(site: .captureFailed, underlying: PlainError(message: vuuroLocalized("Finishing this room took too long. Rooms you already finished are kept — tap Try again to pick up from there."))), existingSession)
+            onError(AppError(site: .captureFailed, underlying: PlainError(message: vuuroLocalized("Finishing this room took too long. Rooms you already finished are kept. Tap Try again to pick up from there."))), existingSession)
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background, coordinator.state == .scanning {
                 DiagnosticsLog.shared.record(
-                    "App backgrounded mid-scan (multi-room) — ARKit/RoomPlan behavior here is unverified.",
+                    "App backgrounded mid-scan (multi-room), ARKit/RoomPlan behavior here is unverified.",
                     category: .state
                 )
             }
@@ -410,7 +410,7 @@ struct MultiRoomCaptureFlowView: View {
                 }
                 .accessibilityIdentifier("multiCapture.discardOtherWalkthrough")
             } message: { other in
-                Text("\(other.identity.propertyId) — \(other.identity.unitId) has \(other.rooms.count) room(s) saved from an interrupted walkthrough. Starting this scan replaces them. Go back and open it from the home screen to keep them.")
+                Text("\(other.identity.propertyId) · \(other.identity.unitId) has \(other.rooms.count) room(s) saved from an interrupted walkthrough. Starting this scan replaces them. Go back and open it from the home screen to keep them.")
             }
             .sheet(isPresented: $showHowToScan) {
                 ScanInstructionsView(
@@ -621,14 +621,14 @@ struct MultiRoomCaptureFlowView: View {
                 category: .error
             )
             WalkthroughStore.clear()
-            VuuroToast.shared.show(vuuroLocalized("Couldn't read the saved rooms — start a new walkthrough"))
+            VuuroToast.shared.show(vuuroLocalized("Couldn't read the saved rooms. Start a new walkthrough"))
             coordinator.start()
             return
         }
         let exports = storedPairs.map { $0.export }
         let storedFloors = storedPairs.map { $0.floor }
         guard !exports.isEmpty else {
-            DiagnosticsLog.shared.record("Saved walkthrough could not be read — starting a new scan", category: .error)
+            DiagnosticsLog.shared.record("Saved walkthrough could not be read, starting a new scan", category: .error)
             WalkthroughStore.clear()
             VuuroToast.shared.show(vuuroLocalized("Couldn't read the saved rooms"))
             coordinator.start()
@@ -757,7 +757,7 @@ struct MultiRoomCaptureFlowView: View {
                 ScanHowToChip { showHowToScan = true }
                     .accessibilityIdentifier("multiCapture.howToScan")
                 ScanMarkChip {
-                    VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved"))
+                    VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved. Try again."))
                 }
                 .accessibilityIdentifier("multiCapture.markMoment")
                 Spacer()
@@ -1165,7 +1165,7 @@ struct MultiRoomCaptureFlowView: View {
         guard let preUploadedSession else {
             isFinishingUnit = false
             DiagnosticsLog.shared.record(
-                "submitFused called without a pre-uploaded session — surfacing error",
+                "submitFused called without a pre-uploaded session, surfacing error",
                 category: .error
             )
             onError(
@@ -1205,7 +1205,7 @@ struct MultiRoomCaptureFlowView: View {
 
         guard exports.allSatisfy({ $0.hasUsableFloorOutline }) else {
             DiagnosticsLog.shared.record(
-                "Fused structure had a degenerate floor outline in \(exports.filter { !$0.hasUsableFloorOutline }.count) of \(exports.count) room(s) — falling back to unfused per-room tiles.",
+                "Fused structure had a degenerate floor outline in \(exports.filter { !$0.hasUsableFloorOutline }.count) of \(exports.count) room(s), falling back to unfused per-room tiles.",
                 category: .error
             )
             isFinishingUnit = false
@@ -1247,13 +1247,13 @@ struct MultiRoomCaptureFlowView: View {
         } catch is CancellationError {
             self.preUploadedSession = nil
             DiagnosticsLog.shared.record(
-                "Fused upload cancelled — falling back to unfused per-room tiles.",
+                "Fused upload cancelled, falling back to unfused per-room tiles.",
                 category: .info
             )
             await uploadTourPhotosThenFinish(session: preUploadedSession.session, floorPlan: preUploadedSession.floorPlan)
         } catch {
             DiagnosticsLog.shared.record(
-                "replaceRooms failed while submitting the fused structure — falling back to unfused per-room tiles: \(error.localizedDescription)",
+                "replaceRooms failed while submitting the fused structure, falling back to unfused per-room tiles: \(error.localizedDescription)",
                 category: .error
             )
             for index in labels.indices {

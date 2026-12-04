@@ -60,7 +60,12 @@
     }
   };
 
+  var DUTCH_ENABLED = false;
+
   function resolveLang() {
+    if (!DUTCH_ENABLED) {
+      return 'en';
+    }
     var attr = document.body ? document.body.getAttribute('data-tour-lang') : null;
     if (attr === 'en' || attr === 'nl') {
       return attr;

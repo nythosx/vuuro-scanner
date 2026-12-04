@@ -113,6 +113,12 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     private let viewDelegate = RoomCaptureScreenViewDelegate()
     private var pendingRun = false
     private var isRunning = false
+    private let interruption = RoomInterruptionWatch()
+    private var interruptedParts: [CapturedRoom] = []
+    private var resumeWhenBack = false
+    private var finishRequested = false
+    private var finishHandled = false
+    private var resumes = 0
     private var cameraWatchdog: Task<Void, Never>?
     @Published private(set) var cameraFeedMissing = false
 
@@ -139,8 +145,11 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
             captureSession?.stop(pauseARSession: false)
         }
         arSession.pause()
+        interruption.end()
+        resumeWhenBack = false
+        interruptedParts = []
         UIApplication.shared.isIdleTimerDisabled = false
-        DiagnosticsLog.shared.record("Multi-room capture view left the screen — capture session stopped and AR session paused", category: .state)
+        DiagnosticsLog.shared.record("Multi-room capture view left the screen, capture session stopped and AR session paused", category: .state)
     }
 
     private func runIfReady() {
@@ -194,7 +203,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             guard !Task.isCancelled, let self, self.isRunning, self.state == .scanning else { return }
             if self.arSession.currentFrame == nil {
-                DiagnosticsLog.shared.record("No camera frame 8s after the multi-room capture session started — surfacing an error", category: .error)
+                DiagnosticsLog.shared.record("No camera frame 8s after the multi-room capture session started, surfacing an error", category: .error)
                 self.cameraFeedMissing = true
             }
         }
@@ -296,19 +305,98 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         startWalkPathTracking()
         lidarRecorder.start(session: arSession)
         PerfTrace.begin(.scanStartToReady)
+        interruptedParts = []
+        resumeWhenBack = false
+        finishRequested = false
+        finishHandled = false
+        resumes = 0
+        interruption.onReturn = { [weak self] in
+            self?.resumeAfterLeaving()
+        }
+        interruption.begin()
         pendingRun = true
         runIfReady()
     }
 
+    private func keepScanningAfterLeaving(error: Error?) {
+        DiagnosticsLog.shared.record("Room scan ended while the app was away (\(error.map { String(describing: $0) } ?? "no error")), the same room goes on when the app is back, \(interruptedParts.count) part(s) kept", category: .state)
+        resumeWhenBack = true
+        resumeAfterLeaving()
+    }
+
+    private func resumeAfterLeaving() {
+        guard resumeWhenBack, !interruption.away, UIApplication.shared.applicationState == .active, state == .scanning, !isRunning, captureView.window != nil, let captureSession else { return }
+        resumeWhenBack = false
+        resumes += 1
+        isRunning = true
+        DiagnosticsLog.shared.record("Room scan goes on in the same room after the app was left, resume \(resumes) of \(RoomInterruption.maxResumes)", category: .state)
+        captureSession.run(configuration: RoomCaptureSession.Configuration())
+        startCameraWatchdog()
+        VuuroToast.shared.show(vuuroLocalized(RoomInterruption.resumedText), duration: 6)
+    }
+
     func stopCurrentRoom() {
         cameraWatchdog?.cancel()
+        let waitingToResume = resumeWhenBack && !isRunning
+        finishRequested = true
         pendingRun = false
+        resumeWhenBack = false
+        interruption.end()
         isRunning = false
         stopWalkPathTracking()
         lidarRecorder.stop()
         PerfTrace.cancel(.scanStartToReady)
         PerfTrace.begin(.roomProcessing)
         captureSession?.stop(pauseARSession: false)
+        if waitingToResume, state == .scanning {
+            DiagnosticsLog.shared.record("Finish while the room waited to go on after the app was left, finishing with the kept part", category: .state)
+            finishFromParts()
+        }
+    }
+
+    private func finishFromParts() {
+        finishHandled = true
+        let parts = interruptedParts
+        interruptedParts = []
+        interruption.end()
+        wasRelocalized = false
+        if let room = RoomInterruption.best(parts) {
+            completeRoom(room, error: nil, wasReloc: false)
+        } else {
+            state = .failed(vuuroLocalized(RoomInterruption.nothingKeptText), partialRoomAvailable: false)
+        }
+        PerfTrace.end(.roomProcessing, detail: "\(capturedRooms.count) rooms")
+    }
+
+    private func completeRoom(_ room: CapturedRoom, error: Error?, wasReloc: Bool) {
+        lidarRecorder.recordRoom(room)
+        if let error {
+            if wasReloc, case RoomCaptureSession.CaptureError.exceedSceneSizeLimit = error {
+                DiagnosticsLog.shared.record("exceedSceneSizeLimit after relocalization, routing to manual placement", category: .error)
+                relocalizationState = .relocalizedButCaptureFailed
+                pendingPartialRoom = nil
+                pendingPartialRoomWalkPath = []
+                return
+            }
+            if case RoomCaptureSession.CaptureError.exceedSceneSizeLimit = error {
+                DiagnosticsLog.shared.record("exceedSceneSizeLimit with \(capturedRooms.count) room(s) captured, offering to finish this part", category: .error)
+                hitSceneSizeLimit = true
+            }
+            let hasUsableGeometry = !room.walls.isEmpty || !room.floors.isEmpty
+            pendingPartialRoom = hasUsableGeometry ? room : nil
+            pendingPartialRoomWalkPath = hasUsableGeometry ? currentRoomWalkPath : []
+            let message = CaptureErrorText.message(for: error, partialAvailable: hasUsableGeometry, isUnitScan: true)
+            state = .failed(message, partialRoomAvailable: hasUsableGeometry)
+        } else if CapturedRoomExporter.export(room).hasUsableFloorOutline {
+            roomFloors.append(currentFloor)
+            capturedRooms.append(room)
+            roomTypeConfirmations.append(roomTypeConfirmationForExport)
+            roomWalkPaths.append(currentRoomWalkPath)
+            roomEntryDoorways.append(currentEntryDoorway)
+            state = .roomFinished(roomAvailable: true)
+        } else {
+            state = .roomFinished(roomAvailable: false)
+        }
     }
 
     @discardableResult
@@ -370,7 +458,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     private func stopWalkPathTracking() {
         walkPathTask?.cancel()
         walkPathTask = nil
-        DiagnosticsLog.shared.record("Walk path tracking stopped — \(currentRoomWalkPath.count) point(s) recorded for this room", category: .info)
+        DiagnosticsLog.shared.record("Walk path tracking stopped, \(currentRoomWalkPath.count) point(s) recorded for this room", category: .info)
     }
 
     func mapMergedRoomsToOriginals(_ structure: CapturedStructure) -> [UUID: [Int]] {
@@ -499,6 +587,8 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
 
     func finishUnit() {
         cameraWatchdog?.cancel()
+        interruption.end()
+        resumeWhenBack = false
         pendingRun = false
         isRunning = false
         stopWalkPathTracking()
@@ -524,7 +614,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
                 self?.stopMergeHeartbeat()
             } catch is MergeTimeoutError {
                 self?.stopMergeHeartbeat()
-                DiagnosticsLog.shared.record("Merge timed out after \(Int(Self.mergeTimeoutSeconds))s — falling back to unmerged rooms", category: .error)
+                DiagnosticsLog.shared.record("Merge timed out after \(Int(Self.mergeTimeoutSeconds))s, falling back to unmerged rooms", category: .error)
                 self?.state = .mergeTimedOut
             } catch {
                 self?.stopMergeHeartbeat()
@@ -537,7 +627,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         mergeTask?.cancel()
         mergeTask = nil
         stopMergeHeartbeat()
-        DiagnosticsLog.shared.record("Merge cancelled by user — keeping \(capturedRooms.count) captured room(s)", category: .info)
+        DiagnosticsLog.shared.record("Merge cancelled by user, keeping \(capturedRooms.count) captured room(s)", category: .info)
         state = .mergeCancelled
     }
 
@@ -567,7 +657,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
                 guard !Task.isCancelled else { return }
                 step += 1
                 let elapsed = Int(Date().timeIntervalSince(start))
-                DiagnosticsLog.shared.record("Merging rooms — step \(step), elapsed \(elapsed)s", category: .state)
+                DiagnosticsLog.shared.record("Merging rooms, step \(step), elapsed \(elapsed)s", category: .state)
             }
         }
     }
@@ -589,43 +679,44 @@ extension MultiRoomCaptureCoordinator: RoomCaptureSessionDelegate {
     nonisolated func captureSession(_ session: RoomCaptureSession, didEndWith data: CapturedRoomData, error: Error?) {
         Task { @MainActor in
             self.isRunning = false
+            DiagnosticsLog.shared.record("Room scan ended: \(self.interruption.describe(error: error)), finish asked \(self.finishRequested), resumes \(self.resumes)", category: .state)
+            if self.finishHandled {
+                DiagnosticsLog.shared.record("Room scan end ignored: the room was already finished with the kept part", category: .state)
+                return
+            }
+            let leaving = self.state == .scanning && !self.finishRequested && self.resumes < RoomInterruption.maxResumes && self.interruption.endedByLeaving(error: error)
+            self.lidarRecorder.recordSessionEnd(error: error)
+            if leaving {
+                do {
+                    let part = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
+                    if !part.walls.isEmpty || !part.floors.isEmpty {
+                        self.interruptedParts.append(part)
+                    }
+                } catch let buildError {
+                    DiagnosticsLog.shared.record("The part of the room before the app was left could not be built: \(buildError.localizedDescription)", category: .error)
+                }
+                if self.finishRequested {
+                    self.finishFromParts()
+                } else {
+                    PerfTrace.cancel(.roomProcessing)
+                    self.keepScanningAfterLeaving(error: error)
+                }
+                return
+            }
             let wasReloc = self.wasRelocalized
             self.wasRelocalized = false
-            self.lidarRecorder.recordSessionEnd(error: error)
+            let parts = self.interruptedParts
+            self.interruptedParts = []
+            self.interruption.end()
             do {
-                let room = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
-                self.lidarRecorder.recordRoom(room)
-                if let error {
-                    if wasReloc, case RoomCaptureSession.CaptureError.exceedSceneSizeLimit = error {
-                        DiagnosticsLog.shared.record("exceedSceneSizeLimit after relocalization — routing to manual placement", category: .error)
-                        self.relocalizationState = .relocalizedButCaptureFailed
-                        self.pendingPartialRoom = nil
-                        self.pendingPartialRoomWalkPath = []
-                        return
-                    }
-                    if case RoomCaptureSession.CaptureError.exceedSceneSizeLimit = error {
-                        DiagnosticsLog.shared.record("exceedSceneSizeLimit with \(self.capturedRooms.count) room(s) captured — offering to finish this part", category: .error)
-                        self.hitSceneSizeLimit = true
-                    }
-                    let hasUsableGeometry = !room.walls.isEmpty || !room.floors.isEmpty
-                    self.pendingPartialRoom = hasUsableGeometry ? room : nil
-                    self.pendingPartialRoomWalkPath = hasUsableGeometry ? self.currentRoomWalkPath : []
-                    let message = CaptureErrorText.message(for: error, partialAvailable: hasUsableGeometry, isUnitScan: true)
-                    self.state = .failed(message, partialRoomAvailable: hasUsableGeometry)
+                let built = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
+                self.completeRoom(RoomInterruption.pick(built, parts: parts), error: error, wasReloc: wasReloc)
+            } catch let buildError {
+                if let kept = RoomInterruption.best(parts) {
+                    self.completeRoom(kept, error: error, wasReloc: wasReloc)
                 } else {
-                    if CapturedRoomExporter.export(room).hasUsableFloorOutline {
-                        self.roomFloors.append(self.currentFloor)
-                        self.capturedRooms.append(room)
-                        self.roomTypeConfirmations.append(self.roomTypeConfirmationForExport)
-                        self.roomWalkPaths.append(self.currentRoomWalkPath)
-                        self.roomEntryDoorways.append(self.currentEntryDoorway)
-                        self.state = .roomFinished(roomAvailable: true)
-                    } else {
-                        self.state = .roomFinished(roomAvailable: false)
-                    }
+                    self.state = .failed(buildError.localizedDescription, partialRoomAvailable: false)
                 }
-            } catch {
-                self.state = .failed(error.localizedDescription, partialRoomAvailable: false)
             }
             PerfTrace.end(.roomProcessing, detail: "\(self.capturedRooms.count) rooms")
         }

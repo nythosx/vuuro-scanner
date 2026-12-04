@@ -18,7 +18,7 @@ final class RoomPlanSimulatorAdapter
     public function adapt(array $rawCapture, array $identity, int $roomIndexOffset = 0): array
     {
         if (empty($rawCapture['floors']) || !is_array($rawCapture['floors'])) {
-            throw new \InvalidArgumentException('RoomPlan capture has no floors[] — cannot derive a room.');
+            throw new \InvalidArgumentException('RoomPlan capture has no floors[]. Cannot derive a room.');
         }
 
         self::validateRawCapture($rawCapture);
@@ -29,7 +29,7 @@ final class RoomPlanSimulatorAdapter
         foreach ($rawCapture['floors'] as $index => $floor) {
             $corners = $floor['polygonCorners'] ?? null;
             if (!is_array($corners) || count($corners) < 3) {
-                throw new \InvalidArgumentException("floors[$index] has fewer than 3 polygonCorners — not a closed room outline.");
+                throw new \InvalidArgumentException("floors[$index] has fewer than 3 polygonCorners. Not a closed room outline.");
             }
 
             if (isset($floor['identifier']) && !is_string($floor['identifier'])) {
@@ -38,7 +38,7 @@ final class RoomPlanSimulatorAdapter
 
             foreach ($corners as $cornerIndex => $corner) {
                 if (!is_array($corner)) {
-                    throw new \InvalidArgumentException("floors[$index].polygonCorners[$cornerIndex] is not a [x, y, z] point — each corner must be an array of coordinates.");
+                    throw new \InvalidArgumentException("floors[$index].polygonCorners[$cornerIndex] is not a [x, y, z] point. Each corner must be an array of coordinates.");
                 }
             }
 
@@ -46,7 +46,7 @@ final class RoomPlanSimulatorAdapter
 
             if (self::polygonSelfIntersects($points2d)) {
                 error_log(sprintf(
-                    'VuuroScan WARNING: floors[%d] has a self-intersecting outline — area may be unreliable, but the capture is accepted.',
+                    'VuuroScan WARNING: floors[%d] has a self-intersecting outline. Area may be unreliable, but the capture is accepted.',
                     $index
                 ));
             }
@@ -57,7 +57,7 @@ final class RoomPlanSimulatorAdapter
 
             if ($area < self::MIN_POLYGON_AREA_M2) {
                 throw new \InvalidArgumentException(sprintf(
-                    'floors[%d] resolves to a %.4f m2 outline — too small/degenerate (duplicate or collinear polygonCorners?) to be a real room capture.',
+                    'floors[%d] resolves to a %.4f m2 outline. Too small/degenerate (duplicate or collinear polygonCorners?) to be a real room capture.',
                     $index,
                     $area
                 ));
@@ -540,7 +540,7 @@ final class RoomPlanSimulatorAdapter
             }
             if ($hasAmbiguousData) {
                 throw new \InvalidArgumentException(
-                    'This capture reported more than one room along with wall, door, window, or furniture data — only one room per scan is supported when that data is present right now.'
+                    'This capture reported more than one room along with wall, door, window, or furniture data. Only one room per scan is supported when that data is present right now.'
                 );
             }
         }
@@ -722,7 +722,7 @@ final class RoomPlanSimulatorAdapter
                 }
                 if (!is_int($value) && !is_float($value)) {
                     throw new \InvalidArgumentException(sprintf(
-                        '%s contains a non-numeric coordinate (%s) — real capture geometry is always numeric.',
+                        '%s contains a non-numeric coordinate (%s). Real capture geometry is always numeric.',
                         $label,
                         get_debug_type($value)
                     ));
@@ -730,7 +730,7 @@ final class RoomPlanSimulatorAdapter
                 $value = (float) $value;
                 if (!is_finite($value)) {
                     throw new \InvalidArgumentException(
-                        "$label contains a non-finite coordinate (NaN/Infinity) — real capture geometry is always finite."
+                        "$label contains a non-finite coordinate (NaN/Infinity). Real capture geometry is always finite."
                     );
                 }
                 if (abs($value) > self::MAX_COORDINATE_METERS) {
@@ -832,7 +832,7 @@ final class RoomPlanSimulatorAdapter
             'message' => $usable
                 ? null
                 : sprintf(
-                    'Low scan confidence (%d/100) across %d surface(s) — consider rescanning this room before leaving the unit.',
+                    'Low scan confidence (%d/100) across %d surface(s). Consider rescanning this room before leaving the unit.',
                     $score,
                     $surfaceCount
                 ),

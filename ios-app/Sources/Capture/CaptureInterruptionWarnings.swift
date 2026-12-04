@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 enum CaptureInterruptionText {
-    static let screenshot = "Screenshot taken. Swipe the preview away and keep scanning. Opening or sharing it leaves the scan, and the room can stop."
+    static let screenshot = "Screenshot taken. Swipe the preview away and keep scanning. If you open it, the scan goes on in the same room when you come back."
     static let backInScan = "Back in the scan. Go back to where you stood, point the phone at the last part you scanned and move slowly until the lines come back."
     static let longAwaySeconds: TimeInterval = 2
 }

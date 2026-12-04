@@ -96,6 +96,10 @@ check('GET /tour/{id} returns HTTP 200', $shellStatus === 200, "got HTTP $shellS
 check('GET /tour/{id} is served as text/html', stripos($shellContentType, 'text/html') !== false, "content-type was: $shellContentType");
 check('GET /tour/{id} returns the viewer shell (references /tour/tour.js)', str_contains($shellBody, '/tour/tour.js'));
 check('GET /tour/{id} has a Vuuro Scan header', str_contains($shellBody, 'Vuuro Scan'));
+check('the tour page is English while Dutch is off', str_contains($shellBody, 'data-tour-lang="en"'));
+[, , $dutchShellBody] = net_http_raw('GET', "$baseUrl/tour/$sessionId?lang=nl", null, null);
+check('a tour link with lang=nl still opens in English', str_contains($dutchShellBody, 'data-tour-lang="en"') && !str_contains($dutchShellBody, 'data-tour-lang="nl"'));
+check('viewer_url asks for English', str_contains((string) ($tourBody['viewer_url'] ?? ''), 'lang=en'));
 $tourJsHash = substr((string) md5_file(__DIR__ . '/../public/tour/tour.js'), 0, 12);
 check('the shell loads tour.js with its content version', str_contains($shellBody, '/tour/tour.js?v=' . $tourJsHash));
 check('the shell loads tour.css with a version', preg_match('#/tour/tour\.css\?v=[0-9a-f]{12}"#', $shellBody) === 1);

@@ -38,6 +38,36 @@ final class HeavyBuildLock {
     }
 }
 
+@MainActor
+enum CaptureActivity {
+    private final class Owner {
+        weak var value: AnyObject?
+
+        init(_ value: AnyObject) {
+            self.value = value
+        }
+    }
+
+    private static var owners: [ObjectIdentifier: Owner] = [:]
+
+    static var isRunning: Bool {
+        owners = owners.filter { $0.value.value != nil }
+        return !owners.isEmpty
+    }
+
+    static func started(_ owner: AnyObject) {
+        owners[ObjectIdentifier(owner)] = Owner(owner)
+    }
+
+    static func stopped(_ owner: AnyObject) {
+        owners[ObjectIdentifier(owner)] = nil
+    }
+}
+
+struct BuildLaterError: Error {
+    let message: String
+}
+
 enum HeavyBuildGuard {
     enum Block: Equatable {
         case hot
@@ -55,12 +85,18 @@ enum HeavyBuildGuard {
 
     static let minimumMemoryBytes = 450 * 1_048_576
 
+    static let later = "3D builds later."
+
+    static func captureRunning(step: String) -> String {
+        "\(later) \(step) starts when the capture is finished."
+    }
+
     static func refusal(_ block: Block, step: String) -> String {
         switch block {
         case .hot:
-            return "\(step) did not start because \(block.text). Let it cool down and try again."
+            return "\(later) \(step) did not start now. Let the phone cool down, then try again."
         case .lowMemory:
-            return "\(step) did not start because \(block.text). Close other apps and try again."
+            return "\(later) \(step) did not start now. Close the 3D view and open it again, then try again."
         }
     }
 

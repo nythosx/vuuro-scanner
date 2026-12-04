@@ -692,17 +692,36 @@ function appKeyAuthorized(): bool
     return is_string($presentedKey) && $presentedKey !== '' && hash_equals(trim($configuredKey), $presentedKey);
 }
 
+const DUTCH_ENABLED = false;
+
+function defaultExportLanguage(\VuuroScan\ServiceSettings $settings): string
+{
+    return DUTCH_ENABLED ? $settings->exportLanguage() : 'en';
+}
+
+function tourLanguage(\VuuroScan\ServiceSettings $settings): string
+{
+    if (!DUTCH_ENABLED) {
+        return 'en';
+    }
+    $tourLang = $settings->exportLanguage();
+    if (isset($_GET['lang']) && is_string($_GET['lang']) && ExportLanguage::isSupported($_GET['lang'])) {
+        $tourLang = $_GET['lang'];
+    }
+    return $tourLang;
+}
+
 function exportLanguageFromQuery(\VuuroScan\ServiceSettings $settings): string
 {
     if (!isset($_GET['lang'])) {
-        return $settings->exportLanguage();
+        return defaultExportLanguage($settings);
     }
     $lang = $_GET['lang'];
     if (!ExportLanguage::isSupported($lang)) {
         respondError(422, 'invalid_lang', "'lang' must be 'en' or 'nl' if given.");
         exit;
     }
-    return $lang;
+    return DUTCH_ENABLED ? $lang : 'en';
 }
 
 function parseFloorPlanStyleFromQuery(string $automaticStyle = 'default'): FloorPlanStyle
@@ -742,7 +761,7 @@ function parseFloorPlanStyleFromQuery(string $automaticStyle = 'default'): Floor
     }
     $titleParam = isset($_GET['title']) ? trim((string) $_GET['title']) : null;
     if ($titleParam !== null && mb_strlen($titleParam, 'UTF-8') > 120) {
-        respondError(422, 'field_too_long', "'title' is too long — please keep it to 120 characters or fewer.", ['field' => 'title', 'max_length' => 120]);
+        respondError(422, 'field_too_long', "'title' is too long. Please keep it to 120 characters or fewer.", ['field' => 'title', 'max_length' => 120]);
         exit;
     }
     return FloorPlanStyle::from($style, $walkPathParam, $furnitureParam, $orientationParam, $roomFillParam, $titleParam);
@@ -756,7 +775,7 @@ function attachTourMetadata(array $floorPlan, array $session, ?string $token, \V
         return $floorPlan;
     }
     $base = publicBaseUrl();
-    $lang = $settings->exportLanguage();
+    $lang = tourLanguage($settings);
     $sessionId = (string) $session['id'];
     $viewToken = str_starts_with($token, 'view-') ? $token : ScanSessionRepository::viewTokenFromHash($sessionId, hash('sha256', $token));
     $floorPlan['tour'] = [
@@ -948,7 +967,7 @@ function authorizeSession(ScanSessionRepository $repo, string $sessionId, string
             401,
             'token_expired',
             $action === 'rotate_token'
-                ? "This token expired more than {$graceDays} days ago, past the rotation grace period. There is no recovery path once that window closes — a new session is needed."
+                ? "This token expired more than {$graceDays} days ago, past the rotation grace period. There is no recovery path once that window closes. A new session is needed."
                 : "Your access token has expired. Call POST /scan-sessions/{id}/rotate-token with your current token within {$graceDays} days of expiry to get a new one."
         );
         return null;
@@ -1062,10 +1081,7 @@ if ($method === 'GET' && ($path === '/tour' || str_starts_with($path, '/tour/'))
     header('Content-Type: text/html; charset=utf-8');
     header('Cache-Control: no-store');
     header("Content-Security-Policy: default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none';");
-    $tourLang = $settings->exportLanguage();
-    if (isset($_GET['lang']) && is_string($_GET['lang']) && ExportLanguage::isSupported($_GET['lang'])) {
-        $tourLang = $_GET['lang'];
-    }
+    $tourLang = tourLanguage($settings);
     $shellHtml = versionTourAssets((string) @file_get_contents($indexFile), $tourDir);
     $shellHtml = preg_replace(
         '#<body(\s[^>]*)?>#',
@@ -1111,7 +1127,7 @@ if ($method === 'POST' && $path === '/scan-sessions') {
     $tooLong = first_too_long($body, ['property_id' => 200, 'unit_id' => 200, 'organisation_id' => 200]);
     if ($tooLong !== null) {
         [$tooLongField, $tooLongMax] = $tooLong;
-        respondError(422, 'field_too_long', "'$tooLongField' is too long — please keep it to $tooLongMax characters or fewer.", ['field' => $tooLongField, 'max_length' => $tooLongMax]);
+        respondError(422, 'field_too_long', "'$tooLongField' is too long. Please keep it to $tooLongMax characters or fewer.", ['field' => $tooLongField, 'max_length' => $tooLongMax]);
         return;
     }
     $validPurposes = ['listing', 'check_in', 'check_out', 'renovation', 'other'];
@@ -1120,7 +1136,7 @@ if ($method === 'POST' && $path === '/scan-sessions') {
         return;
     }
     if (!is_bool($body['occupied'])) {
-        respondError(422, 'occupied_must_be_boolean', "Please specify whether the unit is currently occupied (true or false) — 'occupied' isn't optional, so a scan can't accidentally skip the consent check that depends on it.");
+        respondError(422, 'occupied_must_be_boolean', "Please specify whether the unit is currently occupied (true or false). 'occupied' isn't optional, so a scan can't accidentally skip the consent check that depends on it.");
         return;
     }
     $consentObtained = $body['consent_obtained'] ?? false;
@@ -1138,7 +1154,7 @@ if ($method === 'POST' && $path === '/scan-sessions') {
         respondError(
             422,
             'invalid_access_token_ttl_seconds',
-            'access_token_ttl_seconds must be between ' . ScanSessionRepository::MIN_TOKEN_TTL_SECONDS . ' and ' . ScanSessionRepository::MAX_TOKEN_TTL_SECONDS . ' seconds — omit it entirely to use the default.',
+            'access_token_ttl_seconds must be between ' . ScanSessionRepository::MIN_TOKEN_TTL_SECONDS . ' and ' . ScanSessionRepository::MAX_TOKEN_TTL_SECONDS . ' seconds. Omit it entirely to use the default.',
             ['min' => ScanSessionRepository::MIN_TOKEN_TTL_SECONDS, 'max' => ScanSessionRepository::MAX_TOKEN_TTL_SECONDS]
         );
         return;
@@ -1152,7 +1168,7 @@ if ($method === 'POST' && $path === '/scan-sessions') {
         }
         $trimmed = trim($body['floor']);
         if (mb_strlen($trimmed, 'UTF-8') > 60) {
-            respondError(422, 'field_too_long', "'floor' is too long — please keep it to 60 characters or fewer.", ['field' => 'floor', 'max_length' => 60]);
+            respondError(422, 'field_too_long', "'floor' is too long. Please keep it to 60 characters or fewer.", ['field' => 'floor', 'max_length' => 60]);
             return;
         }
         if (preg_match('/[\x00-\x1f\x7f]/', $trimmed) === 1) {
@@ -1307,7 +1323,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/default-floor$#',
     }
     $floor = is_string($body['floor']) ? trim($body['floor']) : '';
     if (mb_strlen($floor, 'UTF-8') > 60) {
-        respondError(422, 'field_too_long', "'floor' is too long — please keep it to 60 characters or fewer.", ['field' => 'floor', 'max_length' => 60]);
+        respondError(422, 'field_too_long', "'floor' is too long. Please keep it to 60 characters or fewer.", ['field' => 'floor', 'max_length' => 60]);
         return;
     }
     if (preg_match('/[\x00-\x1f\x7f]/', $floor) === 1) {
@@ -1363,7 +1379,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/rotate-token$#', 
         respondError(
             422,
             'invalid_access_token_ttl_seconds',
-            'access_token_ttl_seconds must be between ' . ScanSessionRepository::MIN_TOKEN_TTL_SECONDS . ' and ' . ScanSessionRepository::MAX_TOKEN_TTL_SECONDS . ' seconds — omit it entirely to use the default.',
+            'access_token_ttl_seconds must be between ' . ScanSessionRepository::MIN_TOKEN_TTL_SECONDS . ' and ' . ScanSessionRepository::MAX_TOKEN_TTL_SECONDS . ' seconds. Omit it entirely to use the default.',
             ['min' => ScanSessionRepository::MIN_TOKEN_TTL_SECONDS, 'max' => ScanSessionRepository::MAX_TOKEN_TTL_SECONDS]
         );
         return;
@@ -1392,7 +1408,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/capture$#', $path
     $holdsIdempotencyClaim = false;
     if (is_string($idempotencyKey) && $idempotencyKey !== '') {
         if (mb_strlen($idempotencyKey, 'UTF-8') > 200) {
-            respondError(422, 'idempotency_key_too_long', "The Idempotency-Key header is too long — please keep it to 200 characters or fewer.", ['max_length' => 200]);
+            respondError(422, 'idempotency_key_too_long', "The Idempotency-Key header is too long. Please keep it to 200 characters or fewer.", ['max_length' => 200]);
             return;
         }
 
@@ -1403,7 +1419,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/capture$#', $path
             respondError(
                 409,
                 'idempotency_key_reused',
-                'This Idempotency-Key was already used for a different capture on this session. Idempotency-Keys must be unique per distinct request — use a new key for a new capture.'
+                'This Idempotency-Key was already used for a different capture on this session. Idempotency-Keys must be unique per distinct request. Use a new key for a new capture.'
             );
             return;
         }
@@ -1452,7 +1468,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/capture$#', $path
         if ($holdsIdempotencyClaim) {
             $repo->releaseIdempotencyKey($session['id'], $idempotencyKey);
         }
-        respondError(422, 'field_too_long', "'capture_provider' is too long — please keep it to 200 characters or fewer.", ['field' => 'capture_provider', 'max_length' => 200]);
+        respondError(422, 'field_too_long', "'capture_provider' is too long. Please keep it to 200 characters or fewer.", ['field' => 'capture_provider', 'max_length' => 200]);
         return;
     }
 
@@ -1487,7 +1503,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/capture$#', $path
             if ($holdsIdempotencyClaim) {
                 $repo->releaseIdempotencyKey($session['id'], $idempotencyKey);
             }
-            respondError(422, 'field_too_long', "'floor' is too long — please keep it to 60 characters or fewer.", ['field' => 'floor', 'max_length' => 60]);
+            respondError(422, 'field_too_long', "'floor' is too long. Please keep it to 60 characters or fewer.", ['field' => 'floor', 'max_length' => 60]);
             return;
         }
         if (preg_match('/[\x00-\x1f\x7f]/', $trimmedFloor) === 1) {
@@ -1740,7 +1756,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/photos$#', $path,
     $tooLong = first_too_long($body, ['url' => 2000, 'caption' => 2000, 'taken_at' => 100]);
     if ($tooLong !== null) {
         [$tooLongField, $tooLongMax] = $tooLong;
-        respondError(422, 'field_too_long', "'$tooLongField' is too long — please keep it to $tooLongMax characters or fewer.", ['field' => $tooLongField, 'max_length' => $tooLongMax]);
+        respondError(422, 'field_too_long', "'$tooLongField' is too long. Please keep it to $tooLongMax characters or fewer.", ['field' => $tooLongField, 'max_length' => $tooLongMax]);
         return;
     }
     if (array_key_exists('room_id', $body) && $body['room_id'] !== null && !is_string($body['room_id'])) {
@@ -1816,7 +1832,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/photo-uploads$#',
         respondError(
             422,
             $tooLarge ? 'photo_too_large' : 'photo_upload_failed',
-            $tooLarge ? 'The uploaded photo is too large.' : 'The photo upload failed — please try again.',
+            $tooLarge ? 'The uploaded photo is too large.' : 'The photo upload failed. Please try again.',
             ['upload_error_code' => (int) $file['error']]
         );
         return;
@@ -1906,7 +1922,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/photos-360$#', $p
         return;
     }
     if (mb_strlen($idempotencyKey, 'UTF-8') > 200) {
-        respondError(422, 'idempotency_key_too_long', 'The Idempotency-Key header is too long — please keep it to 200 characters or fewer.', ['max_length' => 200]);
+        respondError(422, 'idempotency_key_too_long', 'The Idempotency-Key header is too long. Please keep it to 200 characters or fewer.', ['max_length' => 200]);
         return;
     }
 
@@ -1930,7 +1946,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/photos-360$#', $p
         respondError(
             422,
             $tooLarge ? 'photo_too_large' : 'photo_upload_failed',
-            $tooLarge ? 'The uploaded photo is too large.' : 'The photo upload failed — please try again.',
+            $tooLarge ? 'The uploaded photo is too large.' : 'The photo upload failed. Please try again.',
             ['upload_error_code' => (int) $file['error']]
         );
         return;
@@ -1973,7 +1989,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/photos-360$#', $p
     $roomId = isset($_POST['room_id']) && is_string($_POST['room_id']) ? trim($_POST['room_id']) : '';
     if ($roomId === '') {
         $repo->logAccess($sessionId, 'upload_photo_360', 'rejected_missing_room');
-        respondError(422, 'missing_room_id', "A tour photo must be attached to a room — include a 'room_id' field.");
+        respondError(422, 'missing_room_id', "A tour photo must be attached to a room. Include a 'room_id' field.");
         return;
     }
 
@@ -2218,7 +2234,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/notes$#', $path, 
     $tooLong = first_too_long($body, ['text' => 5000]);
     if ($tooLong !== null) {
         [$tooLongField, $tooLongMax] = $tooLong;
-        respondError(422, 'field_too_long', "'$tooLongField' is too long — please keep it to $tooLongMax characters or fewer.", ['field' => $tooLongField, 'max_length' => $tooLongMax]);
+        respondError(422, 'field_too_long', "'$tooLongField' is too long. Please keep it to $tooLongMax characters or fewer.", ['field' => $tooLongField, 'max_length' => $tooLongMax]);
         return;
     }
     if (array_key_exists('room_id', $body) && $body['room_id'] !== null && !is_string($body['room_id'])) {
@@ -2358,7 +2374,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/notes/([^/]+)$#',
     $tooLong = first_too_long($body, ['text' => 5000]);
     if ($tooLong !== null) {
         [$tooLongField, $tooLongMax] = $tooLong;
-        respondError(422, 'field_too_long', "'$tooLongField' is too long — please keep it to $tooLongMax characters or fewer.", ['field' => $tooLongField, 'max_length' => $tooLongMax]);
+        respondError(422, 'field_too_long', "'$tooLongField' is too long. Please keep it to $tooLongMax characters or fewer.", ['field' => $tooLongField, 'max_length' => $tooLongMax]);
         return;
     }
     $tags = null;
@@ -2725,7 +2741,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/floorplan\.
 
     $floorPlan = $repo->findFloorPlan($session['id']);
     if ($floorPlan === null) {
-        respondError(404, 'no_floor_plan_yet', 'This session doesn\'t have a captured floor plan yet — capture at least one room before exporting.');
+        respondError(404, 'no_floor_plan_yet', 'This session doesn\'t have a captured floor plan yet. Capture at least one room before exporting.');
         return;
     }
     if ($floorPlan['rooms'] === []) {
@@ -2746,7 +2762,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/floorplan\.
     }
     $label = isset($_GET['label']) ? trim((string) $_GET['label']) : null;
     if ($label !== null && mb_strlen($label, 'UTF-8') > 120) {
-        respondError(422, 'field_too_long', "'label' is too long — please keep it to 120 characters or fewer.", ['field' => 'label', 'max_length' => 120]);
+        respondError(422, 'field_too_long', "'label' is too long. Please keep it to 120 characters or fewer.", ['field' => 'label', 'max_length' => 120]);
         return;
     }
     if (isset($_GET['floor'])) {
@@ -2807,7 +2823,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/floorplan\.
 
     $floorPlan = $repo->findFloorPlan($session['id']);
     if ($floorPlan === null) {
-        respondError(404, 'no_floor_plan_yet', 'This session doesn\'t have a captured floor plan yet — capture at least one room before exporting.');
+        respondError(404, 'no_floor_plan_yet', 'This session doesn\'t have a captured floor plan yet. Capture at least one room before exporting.');
         return;
     }
     if ($floorPlan['rooms'] === []) {
@@ -2828,7 +2844,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/floorplan\.
     }
     $label = isset($_GET['label']) ? trim((string) $_GET['label']) : null;
     if ($label !== null && mb_strlen($label, 'UTF-8') > 120) {
-        respondError(422, 'field_too_long', "'label' is too long — please keep it to 120 characters or fewer.", ['field' => 'label', 'max_length' => 120]);
+        respondError(422, 'field_too_long', "'label' is too long. Please keep it to 120 characters or fewer.", ['field' => 'label', 'max_length' => 120]);
         return;
     }
     $planStyle = parseFloorPlanStyleFromQuery($settings->planStyleFor((string) $session['purpose']) === 'full' ? 'default' : 'funda');
@@ -3065,7 +3081,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/dollhouse\.
     }
     $floorPlan = $repo->findFloorPlan($session['id']);
     if ($floorPlan === null) {
-        respondError(404, 'no_floor_plan_yet', 'This session doesn\'t have a captured floor plan yet — capture at least one room before exporting.');
+        respondError(404, 'no_floor_plan_yet', 'This session doesn\'t have a captured floor plan yet. Capture at least one room before exporting.');
         return;
     }
     if ($floorPlan['rooms'] === []) {
@@ -3126,7 +3142,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/floorplan\.
 
     $floorPlan = $repo->findFloorPlan($session['id']);
     if ($floorPlan === null) {
-        respondError(404, 'no_floor_plan_yet', 'This session doesn\'t have a captured floor plan yet — capture at least one room before exporting.');
+        respondError(404, 'no_floor_plan_yet', 'This session doesn\'t have a captured floor plan yet. Capture at least one room before exporting.');
         return;
     }
 
@@ -3143,7 +3159,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/floorplan\.
     }
     $label = isset($_GET['label']) ? trim((string) $_GET['label']) : null;
     if ($label !== null && mb_strlen($label, 'UTF-8') > 120) {
-        respondError(422, 'field_too_long', "'label' is too long — please keep it to 120 characters or fewer.", ['field' => 'label', 'max_length' => 120]);
+        respondError(422, 'field_too_long', "'label' is too long. Please keep it to 120 characters or fewer.", ['field' => 'label', 'max_length' => 120]);
         return;
     }
     $planStyle = parseFloorPlanStyleFromQuery($settings->planStyleFor((string) $session['purpose']) === 'full' ? 'default' : 'funda');
@@ -3211,7 +3227,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/compare$#', $path,
     return;
 }
 
-const CLIENT_EVENT_KINDS = ['photo_step_summary'];
+const CLIENT_EVENT_KINDS = ['photo_step_summary', 'app_session_report'];
 const MAX_CLIENT_EVENT_BYTES = 64 * 1024;
 
 if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/client-events$#', $path, $m)) {
@@ -3559,10 +3575,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/tour\.json$#', $pa
     }
 
     $base = publicBaseUrl();
-    $tourLang = $settings->exportLanguage();
-    if (isset($_GET['lang']) && is_string($_GET['lang']) && ExportLanguage::isSupported($_GET['lang'])) {
-        $tourLang = $_GET['lang'];
-    }
+    $tourLang = tourLanguage($settings);
     $planImageUrl = $base . "/scan-sessions/{$sessionId}/export/floorplan.png?style=auto&lang=" . urlencode($tourLang) . "&unit=metric";
     $viewerUrl = $base . '/tour/' . rawurlencode($sessionId) . '?token=' . rawurlencode((string) ($repo->viewToken($session) ?? '')) . '&lang=' . rawurlencode($tourLang);
 
@@ -3700,14 +3713,14 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/vuuroscan$#
 
     $floorPlan = $repo->findFloorPlan($session['id']);
     if ($floorPlan === null) {
-        respondError(404, 'no_floor_plan_yet', 'This session doesn\'t have a captured floor plan yet — capture at least one room before exporting.');
+        respondError(404, 'no_floor_plan_yet', 'This session doesn\'t have a captured floor plan yet. Capture at least one room before exporting.');
         return;
     }
 
     $bundleStyle = FloorPlanStyle::from($settings->planStyleFor((string) $session['purpose']) === 'full' ? 'default' : 'funda');
     $pngBytes = null;
     try {
-        $pngBytes = ExportLanguage::run($settings->exportLanguage(), static fn () => (new FloorPlanImageRenderer())->render($floorPlan, 'auto', null, \VuuroScan\Export\UnitFormatter::METRIC, null, $bundleStyle));
+        $pngBytes = ExportLanguage::run(defaultExportLanguage($settings), static fn () => (new FloorPlanImageRenderer())->render($floorPlan, 'auto', null, \VuuroScan\Export\UnitFormatter::METRIC, null, $bundleStyle));
     } catch (\Throwable $e) {
         $pngBytes = null;
     }
@@ -3718,7 +3731,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/vuuroscan$#
             $filePath = ownedPhotoFilePath($session['id'], $url);
             return $filePath !== null ? file_get_contents($filePath) : null;
         };
-        $pdfBytes = ExportLanguage::run($settings->exportLanguage(), static fn () => (new FloorPlanPdfRenderer())->render($floorPlan, 'auto', null, \VuuroScan\Export\UnitFormatter::METRIC, null, $photoLoader, $bundleStyle));
+        $pdfBytes = ExportLanguage::run(defaultExportLanguage($settings), static fn () => (new FloorPlanPdfRenderer())->render($floorPlan, 'auto', null, \VuuroScan\Export\UnitFormatter::METRIC, null, $photoLoader, $bundleStyle));
     } catch (\Throwable $e) {
         $pdfBytes = null;
     }
@@ -3770,7 +3783,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/vuuroscan$#
         ];
     } else {
         $bundle['signature'] = null;
-        $bundle['signature_note'] = 'No SCAN_SERVICE_EXPORT_SECRET configured on this Scan Service — this bundle is unsigned.';
+        $bundle['signature_note'] = 'No SCAN_SERVICE_EXPORT_SECRET configured on this Scan Service. This bundle is unsigned.';
     }
 
     $safeProp = preg_replace('/[^A-Za-z0-9_\-]/', '-', (string) $session['property_id']);

@@ -10113,14 +10113,8 @@
                 }
             }
         },
-        "Moment not saved": {
+        "Moment not saved. Try again.": {
             "localizations": {
-                "en": {
-                    "stringUnit": {
-                        "state": "translated",
-                        "value": "Moment not saved. Try again."
-                    }
-                },
                 "nl": {
                     "stringUnit": {
                         "state": "translated",

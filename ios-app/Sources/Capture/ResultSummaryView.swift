@@ -650,6 +650,8 @@ struct ResultSummaryView: View {
                 VuuroBadge("\(currentFloorPlan.rooms.count) room\(currentFloorPlan.rooms.count == 1 ? "" : "s")", style: .info)
             }
 
+            FloorTotalsList(rooms: currentFloorPlan.rooms, identifierPrefix: "result")
+
             if PlanBlock.blocks(for: currentFloorPlan.rooms).count >= 2 {
                 PlanBlocksCarousel(
                     blocks: PlanBlock.blocks(for: currentFloorPlan.rooms),

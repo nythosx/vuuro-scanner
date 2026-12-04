@@ -324,7 +324,7 @@ struct RoomResultCard: View {
     }
 
     private var heightText: String {
-        guard let height = room.heightM, height > 0 else { return "\u{2014}" }
+        guard let height = room.heightM, height > 0 else { return "-" }
         return String(format: "%.1f", height)
     }
 

@@ -184,13 +184,13 @@ struct VuuroLiveStatsRow: View {
     let stats: CaptureLiveStats
 
     private var heightText: String {
-        guard let height = stats.heightM, height > 0 else { return "—" }
+        guard let height = stats.heightM, height > 0 else { return "-" }
         return String(format: "%.1f", height)
     }
 
     private var areaText: String {
         if stats.areaM2 <= 0.01 {
-            return "—"
+            return "-"
         }
         return String(format: "%.1f", stats.areaM2)
     }

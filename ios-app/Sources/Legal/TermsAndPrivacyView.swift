@@ -38,7 +38,7 @@ struct TermsAndPrivacyView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: VuuroMetrics.contentSpacing) {
-                    Text("Version \(LegalDocument.currentVersion) — effective \(LegalDocument.effectiveDate)")
+                    Text("Version \(LegalDocument.currentVersion), effective \(LegalDocument.effectiveDate)")
                         .font(VuuroFont.body(12, weight: .semibold))
                         .foregroundStyle(VuuroColor.textSecondary)
 

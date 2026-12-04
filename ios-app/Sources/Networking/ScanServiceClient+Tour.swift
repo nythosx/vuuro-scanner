@@ -2,10 +2,18 @@ import CryptoKit
 import Foundation
 
 extension ScanServiceClient {
+    static func withLanguage(_ url: URL, _ language: String) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var items = (components.queryItems ?? []).filter { $0.name != "lang" }
+        items.append(URLQueryItem(name: "lang", value: language))
+        components.queryItems = items
+        return components.url ?? url
+    }
+
     func webTourURL(session: ScanSessionResponse, floorPlan: FloorPlan?) -> URL? {
         if let raw = floorPlan?.tour?.viewerUrl ?? session.tour?.viewerUrl,
            let url = URL(string: raw) {
-            return url
+            return Self.withLanguage(url, AppLanguageSettings.exportLanguageCode)
         }
         guard isConfigured else { return nil }
         let base = baseURL

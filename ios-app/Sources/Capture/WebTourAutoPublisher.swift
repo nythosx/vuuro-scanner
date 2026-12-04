@@ -35,6 +35,7 @@ final class WebTourAutoPublisher: ObservableObject {
 
     static let lockName = "the web tour 3D build"
     static let coolDownSeconds: UInt64 = 180
+    static let captureWaitSeconds: UInt64 = 1800
 
     func publish(captureURL: URL?, planRooms: Int) {
         guard let captureURL else { return }
@@ -70,7 +71,9 @@ final class WebTourAutoPublisher: ObservableObject {
                 DiagnosticsLog.shared.record("Auto web tour: \(text)", category: .state)
             case .failure(let error):
                 let message: String
-                if error is CancellationError || expired {
+                if let later = error as? BuildLaterError {
+                    message = later.message
+                } else if error is CancellationError || expired {
                     message = "The web tour 3D model stopped because the app was in the background too long."
                 } else {
                     message = "The web tour 3D model was not sent: \(error.localizedDescription)"
@@ -99,15 +102,33 @@ final class WebTourAutoPublisher: ObservableObject {
         status = Status(capture: capture, phase: .working(text))
     }
 
+    static let stepPrefix = "auto web tour"
+
     private func checkPhone(before step: String, capture: String) async throws {
+        CrashWatch.shared.replaceSteps(prefix: Self.stepPrefix, with: "\(Self.stepPrefix), \(step)")
+        var captureWait: UInt64 = 0
+        while CaptureActivity.isRunning {
+            guard captureWait < Self.captureWaitSeconds else {
+                DiagnosticsLog.shared.record("Auto web tour stopped waiting: a capture still runs before \(step)", category: .state)
+                throw BuildLaterError(message: "\(HeavyBuildGuard.later) Tap Retry when the capture is finished.")
+            }
+            if captureWait == 0 {
+                DiagnosticsLog.shared.record("Auto web tour waits: a capture is running before \(step)", category: .state)
+            }
+            show("Waiting for the capture to finish before \(step)", capture: capture)
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            captureWait += 5
+        }
         var waited: UInt64 = 0
         while let block = HeavyBuildGuard.current() {
             switch block {
             case .lowMemory:
-                throw PlainError(message: "\(block.text) before \(step). Close other apps and tap Retry.")
+                DiagnosticsLog.shared.record("Auto web tour waits: \(block.text) before \(step)", category: .error)
+                throw BuildLaterError(message: "\(HeavyBuildGuard.later) Close any open 3D view, then tap Retry.")
             case .hot:
                 guard waited < Self.coolDownSeconds else {
-                    throw PlainError(message: "\(block.text) before \(step). Let it cool down and tap Retry.")
+                    DiagnosticsLog.shared.record("Auto web tour waits: \(block.text) before \(step)", category: .error)
+                    throw BuildLaterError(message: "\(HeavyBuildGuard.later) Let the phone cool down and tap Retry.")
                 }
                 show("Waiting for the phone to cool down before \(step)", capture: capture)
                 try await Task.sleep(nanoseconds: 10_000_000_000)
@@ -122,6 +143,7 @@ final class WebTourAutoPublisher: ObservableObject {
         var lockId: UUID?
         defer {
             if let lockId { HeavyBuildLock.shared.release(lockId) }
+            CrashWatch.shared.finishSteps(prefix: Self.stepPrefix, name: "the auto web tour build")
         }
         do {
             let manifest = try LidarCaptureLibrary.manifest(at: captureURL)

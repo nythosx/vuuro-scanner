@@ -23,7 +23,7 @@ extension ScanServiceError: LocalizedError {
         case .noFloorPlanYet:
             return "This session hasn't captured a room yet. Capture a room before attaching photos or notes."
         case .notConfigured:
-            return "Scan Service isn't configured for this build — it would otherwise point at itself (127.0.0.1/localhost). Set a real Scan Service URL before testing on a device."
+            return "Scan Service isn't configured for this build. It would otherwise point at itself (127.0.0.1/localhost). Set a real Scan Service URL before testing on a device."
         }
     }
 }

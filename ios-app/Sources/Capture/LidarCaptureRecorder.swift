@@ -339,6 +339,7 @@ final class LidarCaptureRecorder {
 
     func start(session: ARSession) {
         stopPolling()
+        CaptureActivity.started(self)
         self.session = session
         ensureDirectory()
         watchAppEvents()
@@ -408,6 +409,7 @@ final class LidarCaptureRecorder {
     }
 
     func stop() {
+        CaptureActivity.stopped(self)
         guard pollTask != nil else { return }
         stopPolling()
         stopWatchingAppEvents()

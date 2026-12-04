@@ -303,7 +303,7 @@ enum DepthMeshFusion {
             limit = min(limit, available / (bytesPerVoxel * memoryHeadroom))
         }
         guard limit >= 100_000 else {
-            return .failure(PlainError(message: "Not enough free memory on this phone to build the mesh. Close other apps and open this screen again."))
+            return .failure(PlainError(message: "3D builds later. The mesh was not built now. Close this screen and open it again."))
         }
         while dims.0 * dims.1 * dims.2 > limit {
             voxel *= 1.1

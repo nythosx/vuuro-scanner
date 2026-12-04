@@ -70,14 +70,14 @@ final class ScanHistoryViewTests: XCTestCase {
         let message = ScanHistoryView.bulkDownloadSummaryMessage(
             isPDF: false, downloaded: 0, skippedNetwork: 0, skippedMissingToken: 4
         )
-        XCTAssertEqual(message, "No floor plan images were downloaded — 4 sessions are missing their access token on this device.")
+        XCTAssertEqual(message, "No floor plan images were downloaded: 4 sessions are missing their access token on this device.")
     }
 
     func testSingleMissingTokenWithNoDownloads() {
         let message = ScanHistoryView.bulkDownloadSummaryMessage(
             isPDF: true, downloaded: 0, skippedNetwork: 0, skippedMissingToken: 1
         )
-        XCTAssertEqual(message, "No floor plan PDFs were downloaded — 1 session are missing their access token on this device.")
+        XCTAssertEqual(message, "No floor plan PDFs were downloaded: 1 session is missing their access token on this device.")
     }
 
     func testAllNetworkSkipsMeansNothingDownloaded() {

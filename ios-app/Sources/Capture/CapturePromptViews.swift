@@ -95,7 +95,7 @@ struct UploadRejectedView: View {
                 .padding(.top, 12)
                 .frame(maxWidth: 340)
             } else {
-                Text("The server rejected this capture's data — retrying the same upload won't change that. Rescanning this room is the way forward.")
+                Text("The server rejected this capture's data, so retrying the same upload won't change that. Rescanning this room is the way forward.")
                     .font(.system(size: 13))
                     .lineSpacing(4)
                     .foregroundStyle(VuuroColor.textSecondary)

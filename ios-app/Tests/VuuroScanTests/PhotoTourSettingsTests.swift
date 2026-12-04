@@ -2,7 +2,7 @@ import XCTest
 @testable import VuuroScan
 
 final class PhotoTourSettingsTests: XCTestCase {
-    func testPhotoStepIsOffByDefault() {
+    func testPhotoStepIsOffWhenTurnedOff() {
         XCTAssertFalse(PhotoTourSettings.showsStep(photosAfterRoom: false, walkthrough: false))
     }
 
@@ -11,9 +11,14 @@ final class PhotoTourSettingsTests: XCTestCase {
         XCTAssertTrue(PhotoTourSettings.showsStep(photosAfterRoom: false, walkthrough: true))
     }
 
-    func testDefaultIsOffWhenNothingIsStored() {
-        let defaults = UserDefaults(suiteName: "PhotoTourSettingsTests")!
+    func testDefaultIsOnWhenNothingIsStored() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PhotoTourSettingsTests"))
         defaults.removePersistentDomain(forName: "PhotoTourSettingsTests")
-        XCTAssertFalse(defaults.bool(forKey: PhotoTourSettings.afterRoomKey))
+        XCTAssertTrue(PhotoTourSettings.afterRoomDefault)
+        XCTAssertTrue(PhotoTourSettings.afterRoom(defaults))
+        XCTAssertTrue(PhotoTourSettings.showsStep(photosAfterRoom: PhotoTourSettings.afterRoom(defaults), walkthrough: false))
+        defaults.set(false, forKey: PhotoTourSettings.afterRoomKey)
+        XCTAssertFalse(PhotoTourSettings.afterRoom(defaults))
+        defaults.removePersistentDomain(forName: "PhotoTourSettingsTests")
     }
 }

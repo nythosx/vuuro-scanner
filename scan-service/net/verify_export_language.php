@@ -43,7 +43,7 @@ check('a room is captured', $captureStatus === 200, "got HTTP $captureStatus");
 
 echo "== ?lang= on the exports ==\n";
 [$nlStatus, $nlPdf] = export_get($baseUrl, $id, $token, 'floorplan.pdf', '?style=default&lang=nl');
-check('the Dutch PDF is Dutch', $nlStatus === 200 && str_contains($nlPdf, '(Maten van de plattegrond)') && !str_contains($nlPdf, '(Floor Plan Metrics)'), "got HTTP $nlStatus");
+check('lang=nl still gives an English PDF while Dutch is off', $nlStatus === 200 && str_contains($nlPdf, '(Floor Plan Metrics)') && !str_contains($nlPdf, '(Maten van de plattegrond)'), "got HTTP $nlStatus");
 [$enStatus, $enPdf] = export_get($baseUrl, $id, $token, 'floorplan.pdf', '?style=default&lang=en');
 check('the English PDF is English', $enStatus === 200 && str_contains($enPdf, '(Floor Plan Metrics)'), "got HTTP $enStatus");
 [$plainStatus, $plainPdf] = export_get($baseUrl, $id, $token, 'floorplan.pdf', '?style=default');
@@ -54,14 +54,14 @@ check('an unknown language is refused', $badStatus === 422 && str_contains($bad,
 check('the language code is exact on the PNG too', $badPngStatus === 422, "got HTTP $badPngStatus");
 [$nlPngStatus, $nlPng] = export_get($baseUrl, $id, $token, 'floorplan.png', '?style=default&lang=nl');
 [$enPngStatus, $enPng] = export_get($baseUrl, $id, $token, 'floorplan.png', '?style=default&lang=en');
-check('the Dutch PNG is drawn differently', $nlPngStatus === 200 && $enPngStatus === 200 && $nlPng !== $enPng);
+check('lang=nl gives the same English PNG while Dutch is off', $nlPngStatus === 200 && $enPngStatus === 200 && $nlPng === $enPng);
 [$nlSvgStatus, $nlSvg] = export_get($baseUrl, $id, $token, 'floorplan.svg', '?style=default&lang=nl');
-check('the Dutch SVG has the Dutch footer', $nlSvgStatus === 200 && str_contains($nlSvg, 'niet gecertificeerd'), "got HTTP $nlSvgStatus");
+check('lang=nl gives the English SVG footer while Dutch is off', $nlSvgStatus === 200 && str_contains($nlSvg, 'not certified') && !str_contains($nlSvg, 'niet gecertificeerd'), "got HTTP $nlSvgStatus");
 
 echo "\n== Admin default for older app builds ==\n";
 [$setStatus] = net_http_json_ex('POST', "$baseUrl/admin/settings", ['export_language' => 'nl'], null, ['X-Admin-Api-Key' => $adminKey]);
 [, $defaultPdf] = export_get($baseUrl, $id, $token, 'floorplan.pdf', '?style=default');
-check('without lang the admin default is used', $setStatus === 200 && str_contains($defaultPdf, '(Maten van de plattegrond)'), "got HTTP $setStatus");
+check('an admin default of nl still gives English while Dutch is off', $setStatus === 200 && str_contains($defaultPdf, '(Floor Plan Metrics)') && !str_contains($defaultPdf, '(Maten van de plattegrond)'), "got HTTP $setStatus");
 [, $pinnedPdf] = export_get($baseUrl, $id, $token, 'floorplan.pdf', '?style=default&lang=en');
 check('lang from the app wins over the admin default', str_contains($pinnedPdf, '(Floor Plan Metrics)'));
 [$resetStatus] = net_http_json_ex('POST', "$baseUrl/admin/settings", ['export_language' => 'en'], null, ['X-Admin-Api-Key' => $adminKey]);

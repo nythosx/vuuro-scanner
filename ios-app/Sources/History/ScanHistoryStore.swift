@@ -168,7 +168,7 @@ final class ScanHistoryStore {
         guard let entries = try? JSONDecoder().decode([ScanHistoryEntry].self, from: data) else {
             defaults.set(data, forKey: corruptedBackupKey)
             defaults.removeObject(forKey: key)
-            DiagnosticsLog.shared.record("Scan history blob failed to decode — backed up under \(corruptedBackupKey) and cleared", category: .error)
+            DiagnosticsLog.shared.record("Scan history blob failed to decode, backed up under \(corruptedBackupKey) and cleared", category: .error)
             return []
         }
         return entries

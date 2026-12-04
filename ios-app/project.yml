@@ -48,7 +48,6 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         CFBundleLocalizations:
           - en
-          - nl
         CFBundleDevelopmentRegion: en
     settings:
       base:

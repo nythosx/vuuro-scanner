@@ -7,7 +7,7 @@ enum PhotoTourStrings {
     static var ready: String { vuuroLocalized("You can finish. Tap Finish when ready.") }
     static var lastWall: String { vuuroLocalized("Aim at the last uncovered wall, marked in red.") }
     static func wallsLeft(_ n: Int) -> String {
-        String(format: vuuroLocalized("Aim at the red walls on the minimap \u{2014} %d left."), n)
+        String(format: vuuroLocalized("Aim at the red walls on the minimap. %d left."), n)
     }
     static func finishAnywayWalls(_ n: Int) -> String {
         n == 1

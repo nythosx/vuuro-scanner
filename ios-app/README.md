@@ -35,13 +35,12 @@ the read-only scan report). Wire any remaining screen to
 
 ## Localization
 
-`Resources/Localizable.xcstrings` is a SwiftUI String Catalog (English source + Dutch),
-registered as a target resource in `project.yml`. A dropdown in the top-right corner of
-the first screen (New scan) lets the user pick System default / English / Nederlands at
-runtime — `VuuroScanApp` stores the choice in `@AppStorage` and applies it app-wide via
-`.environment(\.locale, ...)`, no relaunch needed. Existing `Text("literal")` calls need
-no code change — SwiftUI resolves plain string literals against the catalog
-automatically; anything not yet in the catalog just falls back to its English text.
+The app ships in English only for now. The String Catalog with the Dutch strings is kept at
+`Localization/Localizable.xcstrings`, outside the target sources, so it is not built into the
+app, and `project.yml` lists only `en` in `CFBundleLocalizations`. `AppLanguageSettings.dutchEnabled`
+is `false`, so the app language, the date locale and the `lang` sent with exports and the web tour
+are always English. To switch Dutch on: move the catalog back under `Resources/`, add `nl` to
+`CFBundleLocalizations` and set `dutchEnabled` to `true`.
 
 Coverage: as of 2026-09-16, every static (non-interpolated) string passed to
 `Text`/`Button`/`Label`/`Toggle`/`TextField`/`.navigationTitle` across `Sources/` has a

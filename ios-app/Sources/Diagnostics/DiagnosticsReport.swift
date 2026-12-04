@@ -32,6 +32,11 @@ enum DiagnosticsReport {
         lines.append("Locale: \(Locale.current.identifier), app language: \(AppLanguageSettings.effectiveLocale.identifier)")
         lines.append("Time zone: \(TimeZone.current.identifier)")
         lines.append("Free storage: \(freeStorageDescription())")
+        lines.append("Phone memory: \(MemoryProbe.deviceMB) MB, now \(MemoryProbe.read().text)")
+        lines.append("Heat: \(MemoryProbe.thermalName(ProcessInfo.processInfo.thermalState)), Low Power Mode: \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "on" : "off")")
+        lines.append("")
+        lines.append("== Settings ==")
+        lines.append(CrashWatch.settingsText())
         lines.append("")
         lines.append("== Network ==")
         lines.append("Connected: \(NetworkMonitor.shared.isConnected ? "yes" : "no")")
@@ -39,6 +44,22 @@ enum DiagnosticsReport {
         lines.append("")
         lines.append("== Local data ==")
         lines.append("Scans in history: \(historyEntries.count)")
+        lines.append("")
+        lines.append("== Last session ==")
+        lines.append(CrashWatch.shared.lastSessionEnd ?? "No marker left: the last session ended normally, or this is the first start.")
+        lines.append("Memory now: \(MemoryProbe.read().text)")
+        lines.append("")
+        let crashes = MetricKitReceiver.savedSummaries(in: CrashWatch.metricKitFolder, limit: MetricKitReceiver.keptReports)
+        lines.append("== Crash and hang reports, MetricKit (\(crashes.count)) ==")
+        if crashes.isEmpty {
+            lines.append("None received yet. iOS delivers them on a later app start.")
+        } else {
+            lines.append(contentsOf: crashes)
+            if let latest = MetricKitReceiver.latestReport(in: CrashWatch.metricKitFolder, maxCharacters: 6000) {
+                lines.append("Latest report (JSON, first 6000 characters):")
+                lines.append(latest)
+            }
+        }
         lines.append("")
 
         let errors = entries.filter { $0.category == .error }

@@ -72,7 +72,7 @@ enum KeychainTokenStore {
         deleteAll()
         UserDefaults.standard.set(true, forKey: key)
         Task { @MainActor in
-            DiagnosticsLog.shared.record("First launch after install/reinstall detected — cleared any leftover Keychain tokens from a previous install", category: .info)
+            DiagnosticsLog.shared.record("First launch after install/reinstall detected, cleared any leftover Keychain tokens from a previous install", category: .info)
         }
     }
 }

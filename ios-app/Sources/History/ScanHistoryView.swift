@@ -541,7 +541,7 @@ struct ScanHistoryView: View {
         guard let code = ScanShareCode.encode(entry) else { return }
         let source = ShareCodeItemSource(
             code: code,
-            subject: "Vuuro Scan access — \(entry.propertyId) / \(entry.unitId)",
+            subject: "Vuuro Scan access: \(entry.propertyId) / \(entry.unitId)",
             messageBody: "In Vuuro Scan, open History → Actions → \"Add a shared scan\" and paste this message or the code below to get full access to this scan: view, export, add rooms or floors to continue the walk, and delete. Only share it with someone you trust."
         )
         ShareSheetPresenter.present(items: [source])
@@ -832,7 +832,7 @@ struct ScanHistoryView: View {
             return "No floor plan \(plural) were available to download."
         }
         if downloaded == 0 {
-            return "No floor plan \(plural) were downloaded — \(skippedMissingToken) \(sessionWord(skippedMissingToken)) are missing their access token on this device."
+            return "No floor plan \(plural) were downloaded: \(skippedMissingToken) \(sessionWord(skippedMissingToken)) \(skippedMissingToken == 1 ? "is" : "are") missing their access token on this device."
         }
         if skippedNetwork == 0 && skippedMissingToken == 0 {
             return nil
@@ -1060,7 +1060,7 @@ private struct HistoryCard: View {
         if let nickname = entry.nickname, !nickname.isEmpty {
             return nickname
         }
-        return "\(entry.propertyId) — \(entry.unitId)"
+        return "\(entry.propertyId) · \(entry.unitId)"
     }
 
     private var metaLine: String {
@@ -1311,7 +1311,7 @@ private struct ImportScanView: View {
 
     private func importScan() {
         guard let decoded = ScanShareCode.decode(code) else {
-            error = "That code doesn't look right — check that you copied the whole thing."
+            error = "That code doesn't look right. Check that you copied the whole thing."
             return
         }
         error = nil

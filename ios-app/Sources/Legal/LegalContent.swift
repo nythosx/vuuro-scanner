@@ -14,15 +14,15 @@ enum LegalDocument {
     static let termsOfService: [LegalSection] = [
         LegalSection(
             heading: "1. Acceptance of these Terms",
-            body: "By starting a scan with Vuuro Scan, you agree to these Terms of Service and to the Privacy Policy below. If you do not agree, do not use the app to capture, upload, or export a scan. These Terms apply to whoever operates the app in the field — the \"user\" — separately from any tenant or occupant whose consent is captured for a specific unit, which is addressed in Section 3."
+            body: "By starting a scan with Vuuro Scan, you agree to these Terms of Service and to the Privacy Policy below. If you do not agree, do not use the app to capture, upload, or export a scan. These Terms apply to whoever operates the app in the field (the \"user\"), separately from any tenant or occupant whose consent is captured for a specific unit, which is addressed in Section 3."
         ),
         LegalSection(
             heading: "2. What this app does",
-            body: "Vuuro Scan uses Apple RoomPlan and your device's LiDAR sensor to capture the geometry of a room or unit, and turns that capture into a floor plan with area, perimeter, and related measurements, plus any photos and notes you attach. These measurements are indicative and NEN2580-inspired — they are not a certified survey, and must not be relied on as one for legal, tax, valuation, or regulatory purposes without independent verification."
+            body: "Vuuro Scan uses Apple RoomPlan and your device's LiDAR sensor to capture the geometry of a room or unit, and turns that capture into a floor plan with area, perimeter, and related measurements, plus any photos and notes you attach. These measurements are indicative and NEN2580-inspired. They are not a certified survey, and must not be relied on as one for legal, tax, valuation, or regulatory purposes without independent verification."
         ),
         LegalSection(
             heading: "3. Occupant consent",
-            body: "If a unit is occupied, you confirm — before scanning — that you have obtained the occupant's consent to be scanned, in whatever form is required by your organisation's policy and applicable local law. Vuuro Scan records that you toggled this confirmation on; it does not itself obtain, verify, or store proof of the occupant's consent beyond that flag. Getting real, valid consent is your responsibility, not the app's."
+            body: "If a unit is occupied, you confirm, before scanning, that you have obtained the occupant's consent to be scanned, in whatever form is required by your organisation's policy and applicable local law. Vuuro Scan records that you toggled this confirmation on; it does not itself obtain, verify, or store proof of the occupant's consent beyond that flag. Getting real, valid consent is your responsibility, not the app's."
         ),
         LegalSection(
             heading: "4. Your account for this scan",
@@ -53,7 +53,7 @@ enum LegalDocument {
     static let privacyPolicy: [LegalSection] = [
         LegalSection(
             heading: "1. What we collect",
-            body: "When you use Vuuro Scan, the app collects: the property, unit, and organisation identifiers you enter; room geometry captured by RoomPlan (walls, floors, openings, and object positions); any photos and notes you attach; the device location (latitude, longitude and accuracy as reported by the phone) at the time of a scan, if you allow it (this is optional — declining it only skips the location, the scan still works); and technical data needed to operate the session, such as your access token and diagnostic logs stored on your own device."
+            body: "When you use Vuuro Scan, the app collects: the property, unit, and organisation identifiers you enter; room geometry captured by RoomPlan (walls, floors, openings, and object positions); any photos and notes you attach; the device location (latitude, longitude and accuracy as reported by the phone) at the time of a scan, if you allow it (this is optional: declining it only skips the location, the scan still works); and technical data needed to operate the session, such as your access token and diagnostic logs stored on your own device."
         ),
         LegalSection(
             heading: "2. How it's used",
@@ -61,15 +61,15 @@ enum LegalDocument {
         ),
         LegalSection(
             heading: "3. Where it's stored",
-            body: "Scan data is stored on the Scan Service instance your organisation operates or has configured this app to point at — not on a Vuuro-operated cloud, unless your organisation's Scan Service happens to be hosted by Vuuro. Ask your organisation where that is if you need to know. Your device also keeps a local, on-device record of scans you've made (History), independent of the server."
+            body: "Scan data is stored on the Scan Service instance your organisation operates or has configured this app to point at, not on a Vuuro-operated cloud, unless your organisation's Scan Service happens to be hosted by Vuuro. Ask your organisation where that is if you need to know. Your device also keeps a local, on-device record of scans you've made (History), independent of the server."
         ),
         LegalSection(
             heading: "4. Sharing",
-            body: "A scan is only accessible with its access token. If you generate a share code to give someone else access, they receive full access to that scan (view, export, and delete) — only share it with someone you trust. We do not sell scan data or share it with third parties outside your organisation's own Scan Service."
+            body: "A scan is only accessible with its access token. If you generate a share code to give someone else access, they receive full access to that scan (view, export, and delete), so only share it with someone you trust. We do not sell scan data or share it with third parties outside your organisation's own Scan Service."
         ),
         LegalSection(
             heading: "5. Retention and deletion",
-            body: "You can remove a scan from your device's local History at any time (this doesn't delete it from the server), or delete it permanently from the server if you have access to that scan — this removes its rooms, photos, and notes and cannot be undone. Your organisation's own retention policy governs how long server-side data is kept beyond that."
+            body: "You can remove a scan from your device's local History at any time (this doesn't delete it from the server), or delete it permanently from the server if you have access to that scan. This removes its rooms, photos, and notes and cannot be undone. Your organisation's own retention policy governs how long server-side data is kept beyond that."
         ),
         LegalSection(
             heading: "6. Security",

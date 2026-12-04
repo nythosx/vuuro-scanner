@@ -76,7 +76,17 @@ final class ScanServiceClientTourTests: XCTestCase {
         )
         let plan = try floorPlan(tour: planTour)
         let url = client().webTourURL(session: session(tour: sessionTour), floorPlan: plan)
-        XCTAssertEqual(url?.absoluteString, planTour.viewerUrl)
+        XCTAssertEqual(url?.absoluteString, planTour.viewerUrl + "?lang=en")
+    }
+
+    func testAServerTourLinkInDutchOpensInEnglish() throws {
+        let tour = TourMetadata(
+            viewerUrl: "https://scan.example.test/tour/s-1?token=server&lang=nl",
+            planImageUrl: "https://scan.example.test/plan.png",
+            dollhouseGlbUrl: nil
+        )
+        let url = client().webTourURL(session: session(tour: tour), floorPlan: nil)
+        XCTAssertEqual(url?.absoluteString, "https://scan.example.test/tour/s-1?token=server&lang=en")
     }
 
     func testConstructsFallbackWhenNoTourMetadataExists() throws {
@@ -105,7 +115,7 @@ final class ScanServiceClientTourTests: XCTestCase {
             dollhouseGlbUrl: nil
         )
         let url = client(configured: false).webTourURL(session: session(tour: tour), floorPlan: nil)
-        XCTAssertEqual(url?.absoluteString, tour.viewerUrl)
+        XCTAssertEqual(url?.absoluteString, tour.viewerUrl + "&lang=en")
     }
 
     func testFallbackIgnoresFloorPlanWithoutTour() throws {

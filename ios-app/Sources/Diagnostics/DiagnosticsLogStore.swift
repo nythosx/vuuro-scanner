@@ -13,7 +13,13 @@ struct DiagnosticsLogStore {
     let maxLines: Int
     let maxBytes: Int
 
+    private static let sharedFormatter = makeFormatter()
+
     private static func formatter() -> ISO8601DateFormatter {
+        sharedFormatter
+    }
+
+    private static func makeFormatter() -> ISO8601DateFormatter {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter

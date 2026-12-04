@@ -46,6 +46,10 @@ struct MeshViewer: View {
     @State private var fillProgress: Double = 0
     @State private var holeFillNote: String?
     @State private var waitingFor: String?
+    @State private var photoDetails: String?
+    @State private var textureDetails: String?
+    @State private var showDetails = false
+    @AppStorage(MeshViewer.hintSeenKey) private var hintSeen = false
 
     enum Mode: String, CaseIterable, Identifiable {
         case clay = "Clay"
@@ -85,6 +89,11 @@ struct MeshViewer: View {
                         .padding(.horizontal, 12)
                         .padding(.top, hasFilledFloor ? 92 : 52)
                         .accessibilityIdentifier("meshViewer.resetView")
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if !hintSeen, frameIndex == nil, !isLoading {
+                        firstHint
                     }
                 }
             } else {
@@ -156,23 +165,27 @@ struct MeshViewer: View {
             .disabled(isLoading || texturing)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .background(.ultraThinMaterial)
+            .background(Color(white: 0.11))
+            .environment(\.colorScheme, .dark)
             .overlay(alignment: .bottom) {
                 VStack(spacing: 0) {
                     Toggle("Show ceiling", isOn: $showCeiling)
-                        .font(.system(size: 13))
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 6)
-                        .background(.ultraThinMaterial)
+                        .background(Color(white: 0.11))
                         .accessibilityIdentifier("meshViewer.showCeiling")
                     if hasFilledFloor {
                         Toggle("Show floor filled where the camera did not see", isOn: $showFilledFloor)
-                            .font(.system(size: 13))
+                            .font(.system(size: 15))
+                            .foregroundStyle(.white)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
-                            .background(.ultraThinMaterial)
+                            .background(Color(white: 0.11))
                     }
                 }
+                .environment(\.colorScheme, .dark)
                 .offset(y: hasFilledFloor ? 80 : 40)
             }
         }
@@ -205,6 +218,27 @@ struct MeshViewer: View {
                 .disabled(built == nil || texturing || exporting || sending)
                 .accessibilityIdentifier("meshViewer.sendToWeb")
             }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showDetails = true
+                } label: {
+                    Label("About this 3D view", systemImage: "info.circle")
+                }
+                .disabled(!hasDetails)
+                .accessibilityIdentifier("meshViewer.detailsButton")
+            }
+        }
+        .sheet(isPresented: $showDetails) {
+            detailsSheet
+        }
+        .task(id: hintSeen) {
+            guard !hintSeen else { return }
+            do {
+                try await Task.sleep(nanoseconds: Self.hintSeconds * 1_000_000_000)
+            } catch {
+                return
+            }
+            hintSeen = true
         }
         .onChange(of: mode) { old, new in
             if old == .photo, new != .photo {
@@ -222,6 +256,7 @@ struct MeshViewer: View {
             moveCamera()
         }
         .task(id: mode) {
+            CrashWatch.shared.screen("3D mesh, \(mode.rawValue)")
             if mode == .texture { await colorize() }
             if mode == .photo { await photoTexture() }
         }
@@ -262,75 +297,55 @@ struct MeshViewer: View {
     static let startViewNote = "Send to web tour opens the web 3D scan from the view you see now."
     static let orbitHint = "Drag to turn, pinch to zoom, two fingers to move. Double tap a spot to go closer, or empty space to reset."
 
+    private var statusText: String? {
+        if let sendError { return sendError }
+        if let exportError { return exportError }
+        if mode == .photo, let photoNote { return photoNote }
+        if mode == .texture, let textureNote { return textureNote }
+        if let frameError { return frameError }
+        return sendNote
+    }
+
+    private var hasDetails: Bool {
+        holeFillNote != nil || photoDetails != nil || textureDetails != nil || skippedFrames > 0 || built != nil
+    }
+
     @ViewBuilder
     private var pathControls: some View {
-        VStack(spacing: 10) {
-            if let holeFillNote, frameIndex == nil {
-                Text(holeFillNote)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("meshViewer.holeFillNote")
+        VStack(alignment: .leading, spacing: 12) {
+            if frameIndex == nil, let statusText {
+                let parts = MeshViewerStatus.split(statusText)
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: parts.later ? "clock" : "info.circle")
+                        .foregroundStyle(VuuroColor.accent)
+                        .font(.system(size: 17, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let title = parts.title {
+                            Text(title)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        Text(parts.body)
+                            .font(.system(size: 14))
+                            .foregroundStyle(Color(white: 0.84))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("meshViewer.status")
             }
-            if let textureNote, mode == .texture {
-                Text(textureNote)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-            if let photoNote, mode == .photo {
-                Text(photoNote)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-            if let exportError {
-                Text(exportError)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.red)
-            }
-            if let sendError {
-                Text(sendError)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.red)
-                    .accessibilityIdentifier("meshViewer.sendError")
-            }
-            if photoBuild != nil, frameIndex == nil, !sending {
-                Text(Self.startViewNote)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .accessibilityIdentifier("meshViewer.startViewNote")
-            }
-            if let sendNote {
-                Text(sendNote)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("meshViewer.sendNote")
-            }
-            if let sentModelURL {
+            if let sentModelURL, frameIndex == nil {
                 Link(destination: sentModelURL) {
                     Label("Open the 3D scan in the web tour", systemImage: "safari")
                         .font(.system(size: 15, weight: .semibold))
                 }
                 .accessibilityIdentifier("meshViewer.openWebModel")
             }
-            if let frameError {
-                Text(frameError)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            } else if skippedFrames > 0 {
-                Text("\(skippedFrames) frames could not be read")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-            if frameIndex == nil {
-                Text(Self.orbitHint)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .accessibilityIdentifier("meshViewer.orbitHint")
-            }
             if let frameIndex, !frames.isEmpty {
                 Text("Frame \(frameIndex + 1) of \(frames.count)")
                     .font(.system(size: 17, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
                 HStack(spacing: 12) {
                     Button {
                         leavePath()
@@ -361,6 +376,7 @@ struct MeshViewer: View {
                 }
                 Toggle("Show the photo of this frame", isOn: $showPhoto)
                     .font(.system(size: 15))
+                    .foregroundStyle(.white)
             } else if !frames.isEmpty {
                 Button {
                     enterPath()
@@ -369,12 +385,78 @@ struct MeshViewer: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(.ultraThinMaterial)
+        .padding(.vertical, 14)
+        .background(Color(white: 0.11))
+        .overlay(alignment: .top) {
+            Rectangle().fill(Color(white: 0.22)).frame(height: 1)
+        }
+        .environment(\.colorScheme, .dark)
     }
+
+    private var detailsSheet: some View {
+        NavigationStack {
+            List {
+                if let holeFillNote {
+                    Section("Mesh") {
+                        Text(holeFillNote)
+                    }
+                }
+                if mode == .photo, let photoDetails {
+                    Section("Photo") {
+                        Text(photoDetails)
+                    }
+                }
+                if mode == .texture, let textureDetails {
+                    Section("Texture") {
+                        Text(textureDetails)
+                    }
+                }
+                if skippedFrames > 0 {
+                    Section("Frames") {
+                        Text("\(skippedFrames) frames could not be read")
+                    }
+                }
+                Section("How to move") {
+                    Text(Self.orbitHint)
+                    if photoBuild != nil {
+                        Text(Self.startViewNote)
+                    }
+                }
+            }
+            .font(.system(size: 15))
+            .navigationTitle("About this 3D view")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showDetails = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .accessibilityIdentifier("meshViewer.details")
+    }
+
+    private var firstHint: some View {
+        Text(Self.firstHintText)
+            .font(.system(size: 13))
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color(white: 0.11, opacity: 0.82), in: RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 24)
+            .padding(.bottom, 14)
+            .onTapGesture { hintSeen = true }
+            .accessibilityIdentifier("meshViewer.orbitHint")
+    }
+
+    static let firstHintText = "Drag to turn, pinch to zoom, two fingers to move."
+    static let hintSeenKey = "meshViewerHintSeen"
+    static let hintSeconds: UInt64 = 6
 
     private func usableFrames(_ built: MeshSceneBuilder.Built) async -> PoseResetRealigner.Outcome {
         if let usableCache { return usableCache }
@@ -435,8 +517,9 @@ struct MeshViewer: View {
 
     static let modeMinimumMemoryBytes = 500 * 1_048_576
 
-    static let textureLowMemoryNote = "The phone is low on memory, so Texture cannot color the mesh now. Close other apps, then close and open the mesh again."
+    static let textureLowMemoryNote = "3D builds later. Texture did not start now. Close the mesh and open it again."
     static let photoViewName = "View 3D mesh (Photo)"
+    static let textureName = "View 3D mesh (Texture)"
     static let sendName = "Send to web tour"
     static let holeFillName = "View 3D mesh"
 
@@ -450,6 +533,7 @@ struct MeshViewer: View {
         photoTextured = false
         photoBuild = nil
         photoNote = nil
+        photoDetails = nil
     }
 
     private func waitForLock(_ name: String) async -> UUID? {
@@ -475,12 +559,26 @@ struct MeshViewer: View {
             textureNote = "This capture has no frame photos to color the mesh with."
             return
         }
+        if CaptureActivity.isRunning {
+            textureNote = HeavyBuildGuard.captureRunning(step: "Texture")
+            DiagnosticsLog.shared.record("Texture not built: a capture is running", category: .state)
+            return
+        }
+        guard let lockId = await waitForLock(Self.textureName) else { return }
+        defer { HeavyBuildLock.shared.release(lockId) }
+        if case .hot? = HeavyBuildGuard.current() {
+            textureNote = HeavyBuildGuard.refusal(.hot, step: "Texture")
+            DiagnosticsLog.shared.record("Texture not built: the phone is hot", category: .state)
+            return
+        }
         if Self.lowMemoryForMode(available: Int(os_proc_available_memory())) {
             textureNote = Self.textureLowMemoryNote
             DiagnosticsLog.shared.record("Texture not built: the phone is low on memory", category: .error)
             return
         }
         texturing = true
+        CrashWatch.shared.beginStep("Texture")
+        defer { CrashWatch.shared.endStep("Texture") }
         let inputs = built.parts.map { MeshTexturer.PartInput(vertices: $0.vertices, vertexCount: $0.vertexCount, transform: $0.transform) }
         let usable = await usableFrames(built)
         let frameList = usable.frames
@@ -512,7 +610,8 @@ struct MeshViewer: View {
             if output.framesFailed > 0 {
                 note += ", \(Self.photos(output.framesFailed)) could not be opened"
             }
-            textureNote = note
+            textureDetails = note
+            textureNote = nil
             applyMode()
         case .failure(let error):
             if error is CancellationError { return }
@@ -529,12 +628,19 @@ struct MeshViewer: View {
         guard let lockId = await waitForLock(Self.photoViewName) else { return }
         defer { HeavyBuildLock.shared.release(lockId) }
         guard mode == .photo, !photoTextured else { return }
+        if CaptureActivity.isRunning {
+            photoNote = HeavyBuildGuard.captureRunning(step: "The Photo model")
+            DiagnosticsLog.shared.record("Photo texture not started: a capture is running", category: .state)
+            return
+        }
         if let block = HeavyBuildGuard.current() {
             photoNote = HeavyBuildGuard.refusal(block, step: "The Photo model")
             DiagnosticsLog.shared.record("Photo texture not started: \(block.text)", category: .error)
             return
         }
         texturing = true
+        CrashWatch.shared.beginStep("Photo model")
+        defer { CrashWatch.shared.endStep("Photo model") }
         let monitor = MeshPhotoTexturer.Monitor()
         photoMonitor = monitor
         photoProgress = 0
@@ -602,7 +708,8 @@ struct MeshViewer: View {
             photoTextured = true
             photoBuild = output
             let seconds = Int(Date().timeIntervalSince(started).rounded())
-            photoNote = Self.photoTextureNote(output, seconds: seconds, dropped: usable.dropped, total: frames.count, realigned: usable.realigned)
+            photoDetails = Self.photoTextureNote(output, seconds: seconds, dropped: usable.dropped, total: frames.count, realigned: usable.realigned)
+            photoNote = nil
             applyMode()
             let stages = monitor.stages + [MeshPhotoBuildLog.Stage(name: "3D scene", seconds: Date().timeIntervalSince(sceneStarted))]
             logPhotoBuild(.done, started: started, monitor: monitor, stages: stages, triangles: output.totalFaces, photosUsed: output.photosUsed, counts: output)
@@ -745,6 +852,11 @@ struct MeshViewer: View {
             DiagnosticsLog.shared.record("Web 3D model: the RoomPlan boxes of this capture could not be read, so it has no room labels", category: .error)
         }
         let rooms = LidarModelGlb.roomMarks(from: loadedBoxes.boxes)
+        if CaptureActivity.isRunning {
+            sendError = HeavyBuildGuard.captureRunning(step: "Send to web tour")
+            DiagnosticsLog.shared.record("Web 3D model not sent: a capture is running", category: .state)
+            return
+        }
         if let block = HeavyBuildGuard.current() {
             sendError = HeavyBuildGuard.refusal(block, step: "Send to web tour")
             DiagnosticsLog.shared.record("Web 3D model not sent: \(block.text)", category: .error)
@@ -756,10 +868,12 @@ struct MeshViewer: View {
         }
         sending = true
         sendProgress = 0
+        CrashWatch.shared.beginStep("Send to web tour")
         Task { @MainActor in
             defer {
                 sending = false
                 HeavyBuildLock.shared.release(lockId)
+                CrashWatch.shared.endStep("Send to web tour")
             }
             let encoded = await Task.detached(priority: .userInitiated) {
                 LidarModelGlb.encode(parts: parts, images: images, startView: startView, rooms: rooms, removeFragments: true)
@@ -843,9 +957,11 @@ struct MeshViewer: View {
         guard MeshHoleFill.needsRun(captureURL: url, manifest: manifest) else { return nil }
         if let block = HeavyBuildGuard.current() {
             DiagnosticsLog.shared.record("Mesh holes not filled: \(block.text)", category: .error)
-            return "\(block.text), so it was skipped this time. Close and open the mesh again to try."
+            return "\(HeavyBuildGuard.later) Filling the holes was skipped this time. Close and open the mesh again to try."
         }
         fillingHoles = true
+        CrashWatch.shared.beginStep("Fill mesh holes")
+        defer { CrashWatch.shared.endStep("Fill mesh holes") }
         fillProgress = 0
         let work = Task.detached(priority: .userInitiated) {
             DepthMeshFusion.run(captureURL: url, folder: MeshHoleFill.folder) { value in
@@ -1502,5 +1618,15 @@ enum MeshSceneBuilder {
             SIMD4<Float>(values[8], values[9], values[10], values[11]),
             SIMD4<Float>(values[12], values[13], values[14], values[15])
         )
+    }
+}
+
+enum MeshViewerStatus {
+    static func split(_ text: String) -> (title: String?, body: String, later: Bool) {
+        let later = HeavyBuildGuard.later
+        guard text.hasPrefix(later) else { return (nil, text, false) }
+        let rest = text.dropFirst(later.count).trimmingCharacters(in: .whitespaces)
+        let title = later.hasSuffix(".") ? String(later.dropLast()) : later
+        return (title, rest.isEmpty ? text : rest, true)
     }
 }

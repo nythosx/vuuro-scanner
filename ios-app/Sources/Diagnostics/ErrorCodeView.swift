@@ -36,7 +36,7 @@ struct ErrorCodeView: View {
             return "Cancelled."
         }
         if error.isLikelyRetryable {
-            return "Try again — this can happen on a spotty connection."
+            return "Try again. This can happen on a spotty connection."
         }
         return "Please try again in a moment."
     }

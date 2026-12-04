@@ -534,6 +534,8 @@ struct ScanResultsReportView: View {
                 )
             }
 
+            FloorTotalsList(rooms: floorPlan.rooms, identifierPrefix: "report")
+
             if PlanBlock.blocks(for: floorPlan.rooms).count >= 2 {
                 PlanBlocksCarousel(
                     blocks: PlanBlock.blocks(for: floorPlan.rooms),
@@ -663,7 +665,7 @@ struct ScanResultsReportView: View {
                 .padding(.bottom, 12)
         } else {
             if floorPlan.rooms.contains(where: { ($0.floor ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-                Text(vuuroLocalized("Some rooms have no floor yet — set it so areas add up"))
+                Text(vuuroLocalized("Some rooms have no floor yet. Set it so areas add up"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(VuuroColor.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1463,7 +1465,7 @@ struct ScanResultsReportView: View {
                 accessToken: entry.accessToken
             )
             deletionStatus = result
-            VuuroToast.shared.show(String(format: vuuroLocalized("Deletion requested — removed after %d days"), result.gracePeriodDays))
+            VuuroToast.shared.show(String(format: vuuroLocalized("Deletion requested, removed after %d days"), result.gracePeriodDays))
         } catch is CancellationError {
         } catch {
             appError = AppError(site: .historyServerDelete, underlying: error)

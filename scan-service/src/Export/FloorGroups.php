@@ -39,6 +39,39 @@ final class FloorGroups
         return array_map(static fn (string $key) => $groups[$key], $keys);
     }
 
+    public static function floorTotals(array $rooms): array
+    {
+        $totals = [];
+        foreach (self::split($rooms) as $group) {
+            $floor = $group['floor'];
+            $key = $floor === null ? "\x1Fnone" : mb_strtolower($floor, 'UTF-8');
+            if (!isset($totals[$key])) {
+                $totals[$key] = [
+                    'floor' => $floor,
+                    'label' => $floor ?? ExportLanguage::t('Floor not set'),
+                    'area_m2' => 0.0,
+                    'rooms' => 0,
+                ];
+            }
+            foreach ($group['rooms'] as $room) {
+                $totals[$key]['area_m2'] += (float) ($room['floor_area_m2'] ?? 0.0);
+                $totals[$key]['rooms']++;
+            }
+        }
+        return array_values($totals);
+    }
+
+    public static function floorTotalFor(array $rooms, array $room): ?array
+    {
+        $floor = self::floorName($room);
+        foreach (self::floorTotals($rooms) as $total) {
+            if ($floor === null ? $total['floor'] === null : ($total['floor'] !== null && mb_strtolower($total['floor'], 'UTF-8') === mb_strtolower($floor, 'UTF-8'))) {
+                return $total;
+            }
+        }
+        return null;
+    }
+
     public static function isFusable(array $rooms): bool
     {
         if (count($rooms) < 2) {

@@ -42,7 +42,7 @@ final class FloorPlanSvgRenderer
     private const FUNDA_GRID_LINE = '#e4e4e4';
     private const FUNDA_INK = '#111111';
     private const FONT = "'Open Sans', Arial, Helvetica, sans-serif";
-    private const FOOTER_TEXT = 'Indicative measurements — NEN2580-inspired, not certified. No rights can be derived from this plan.';
+    private const FOOTER_TEXT = 'Indicative measurements, NEN2580-inspired, not certified. No rights can be derived from this plan.';
 
     private const FALLBACK_FILLS = ['#ffe5d0', '#e6f4c8', '#e1f5ff', '#f0e7f7', '#e0f4f0'];
 
@@ -396,7 +396,7 @@ SVG;
                 $parts[] = ExportLanguage::t('%s indicative', UnitFormatter::volume($room['volume_m3_indicative'], $unit));
             }
             $parts[] = ExportLanguage::t('scan accuracy %s', ExportLanguage::t((string) $room['confidence']));
-            $lines[] = "  [{$this->displayLabel($room)}] " . implode(' — ', $parts);
+            $lines[] = "  [{$this->displayLabel($room)}] " . implode(' · ', $parts);
         }
         return $lines;
     }
@@ -961,14 +961,14 @@ SVG;
 
         if ($canvasWidth > self::MAX_CANVAS_DIMENSION_PX || $canvasHeight > self::MAX_CANVAS_DIMENSION_PX) {
             throw new \InvalidArgumentException(sprintf(
-                'Floor plan sheet would be %dx%d px, exceeding the %d px sanity bound — refusing to render it.',
+                'Floor plan sheet would be %dx%d px, exceeding the %d px sanity bound. Refusing to render it.',
                 $canvasWidth,
                 $canvasHeight,
                 self::MAX_CANVAS_DIMENSION_PX
             ));
         }
 
-        $body = $isFunda ? '' : $this->headerSvg(ExportLanguage::t('Vuuro Scan — indicative per-room floor plan sheet'), $subLines, $canvasWidth);
+        $body = $isFunda ? '' : $this->headerSvg(ExportLanguage::t('Vuuro Scan: indicative per-room floor plan sheet'), $subLines, $canvasWidth);
 
         $x = self::MARGIN;
         foreach ($rooms as $i => $room) {
@@ -1142,7 +1142,7 @@ SVG;
         if (!$this->planStyle->showMetrics) {
             return $out;
         }
-        $metrics = ExportLanguage::t('%s — %s perimeter — scan accuracy %s', UnitFormatter::area($room['floor_area_m2'], $unit), UnitFormatter::length($room['perimeter_m'], $unit), ExportLanguage::t((string) $room['confidence']));
+        $metrics = ExportLanguage::t('%s · %s perimeter · scan accuracy %s', UnitFormatter::area($room['floor_area_m2'], $unit), UnitFormatter::length($room['perimeter_m'], $unit), ExportLanguage::t((string) $room['confidence']));
         $out .= '<text x="0" y="' . ($labelY + 16) . '" font-size="10" fill="' . self::SUBTEXT . '">' . $this->esc($metrics) . '</text>';
         $lineY = $labelY + 32;
         if (($room['height_m'] ?? null) !== null) {
@@ -1181,7 +1181,7 @@ SVG;
 
         $subLines = [ExportLanguage::t('Room positions relative to each other, not independently verified beyond this capture.')];
         if ($overlapping !== []) {
-            $subLines[] = ExportLanguage::t('WARNING: rooms below overlap in captured position — verify against the real layout before use.');
+            $subLines[] = ExportLanguage::t('WARNING: rooms below overlap in captured position. Verify against the real layout before use.');
         }
         if ($label !== null && $label !== '') {
             $subLines[] = $label;
@@ -1212,7 +1212,7 @@ SVG;
 
         if ($canvasWidth > self::MAX_CANVAS_DIMENSION_PX || $canvasHeight > self::MAX_CANVAS_DIMENSION_PX) {
             throw new \InvalidArgumentException(sprintf(
-                'Fused floor plan would be %dx%d px, exceeding the %d px sanity bound — refusing to render it.',
+                'Fused floor plan would be %dx%d px, exceeding the %d px sanity bound. Refusing to render it.',
                 $canvasWidth,
                 $canvasHeight,
                 self::MAX_CANVAS_DIMENSION_PX
@@ -1229,7 +1229,7 @@ SVG;
 
         $body = '';
         if (!$isFunda) {
-            $body .= $this->headerSvg(ExportLanguage::t('Vuuro Scan — fused floor plan (rooms captured together)'), $subLines, $canvasWidth);
+            $body .= $this->headerSvg(ExportLanguage::t('Vuuro Scan: fused floor plan (rooms captured together)'), $subLines, $canvasWidth);
             $body .= '<rect x="' . $originPxX . '" y="' . $originPxY . '" width="' . $drawingWidth . '" height="' . $drawingHeight . '" fill="url(#grid)"/>';
         }
 

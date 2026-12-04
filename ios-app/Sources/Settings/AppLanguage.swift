@@ -27,9 +27,19 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 
 enum AppLanguageSettings {
     static let storageKey = "appLanguage"
+    static let dutchEnabled = false
 
     static var current: AppLanguage {
-        AppLanguage(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? AppLanguage.system.rawValue) ?? .system
+        language(for: UserDefaults.standard.string(forKey: storageKey))
+    }
+
+    static func language(for raw: String?, dutchEnabled: Bool = Self.dutchEnabled) -> AppLanguage {
+        guard dutchEnabled else { return .english }
+        return AppLanguage(rawValue: raw ?? AppLanguage.system.rawValue) ?? .system
+    }
+
+    static func locale(for raw: String?) -> Locale {
+        language(for: raw).locale ?? Locale.autoupdatingCurrent
     }
 
     static var effectiveLocale: Locale {

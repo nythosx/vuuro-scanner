@@ -58,8 +58,10 @@ final class HeavyBuildLockTests: XCTestCase {
     }
 
     func testRefusalTextSaysWhatToDo() {
-        XCTAssertEqual(HeavyBuildGuard.refusal(.hot, step: "Send to web tour"), "Send to web tour did not start because the phone is too warm. Let it cool down and try again.")
-        XCTAssertEqual(HeavyBuildGuard.refusal(.lowMemory(megabytes: 300), step: "The Photo model"), "The Photo model did not start because the phone has only 300 MB of memory free. Close other apps and try again.")
+        XCTAssertEqual(HeavyBuildGuard.refusal(.hot, step: "Send to web tour"), "3D builds later. Send to web tour did not start now. Let the phone cool down, then try again.")
+        XCTAssertEqual(HeavyBuildGuard.refusal(.lowMemory(megabytes: 300), step: "The Photo model"), "3D builds later. The Photo model did not start now. Close the 3D view and open it again, then try again.")
+        XCTAssertFalse(HeavyBuildGuard.refusal(.lowMemory(megabytes: 300), step: "Send to web tour").localizedCaseInsensitiveContains("memory"))
+        XCTAssertFalse(HeavyBuildGuard.refusal(.lowMemory(megabytes: 300), step: "Send to web tour").contains("MB"))
     }
 
     private func defaults() throws -> UserDefaults {
@@ -83,5 +85,23 @@ final class HeavyBuildLockTests: XCTestCase {
         let reason = WebTourModelOwners.keepReason(sessionId: "s1", capture: "capture-b", captureRooms: 1, planRooms: 3, defaults: store)
         XCTAssertEqual(reason, "This capture has 1 of the 3 rooms of the scan, so the web tour keeps its 3D model. Open View 3D mesh, Photo, and tap Send to replace it.")
         XCTAssertNil(WebTourModelOwners.keepReason(sessionId: "s1", capture: "capture-b", captureRooms: 0, planRooms: 1, defaults: store))
+    }
+
+    func testManualBuildWaitsWhileACaptureRuns() {
+        let recorder = NSObject()
+        XCTAssertFalse(CaptureActivity.isRunning)
+        CaptureActivity.started(recorder)
+        XCTAssertTrue(CaptureActivity.isRunning)
+        XCTAssertEqual(HeavyBuildGuard.captureRunning(step: "Send to web tour"), "3D builds later. Send to web tour starts when the capture is finished.")
+        CaptureActivity.stopped(recorder)
+        XCTAssertFalse(CaptureActivity.isRunning)
+    }
+
+    func testAGoneRecorderDoesNotBlockTheBuild() {
+        var recorder: NSObject? = NSObject()
+        CaptureActivity.started(recorder!)
+        XCTAssertTrue(CaptureActivity.isRunning)
+        recorder = nil
+        XCTAssertFalse(CaptureActivity.isRunning)
     }
 }

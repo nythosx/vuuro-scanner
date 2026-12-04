@@ -216,7 +216,6 @@ struct LiDARProofView: View {
                 row("Lowest free phone storage", "\(lowestFree) MB")
             }
             row("Hottest", thermalText(stats.worstThermalState))
-            row("Lowest free memory", "\(stats.lowestFreeMemoryMB) MB")
             row("Skipped while saving", "\(stats.skippedBusyFrames)")
             row("Save failures", "\(stats.writeFailures)")
             if let poseResets = stats.poseResets {
@@ -443,7 +442,7 @@ struct LiDARProofView: View {
     }
 
     private func captureLabel(_ capture: LidarCaptureMatch) -> String {
-        Self.captureLabel(capture, date: capture.createdAt.map { $0.formatted(date: .abbreviated, time: .shortened) })
+        Self.captureLabel(capture, date: capture.createdAt.map { $0.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(AppLanguageSettings.effectiveLocale)) })
     }
 
     static func captureLabel(_ capture: LidarCaptureMatch, date: String?) -> String {

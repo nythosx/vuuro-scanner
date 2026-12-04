@@ -137,7 +137,7 @@ struct AppError {
     var copyableDetails: String {
         var lines = [
             "Vuuro Scan error \(code)",
-            "When: \(occurredAt.formatted(date: .abbreviated, time: .standard))",
+            "When: \(occurredAt.formatted(Date.FormatStyle(date: .abbreviated, time: .standard).locale(AppLanguageSettings.effectiveLocale)))",
             "What: \(userMessage)",
         ]
         if let underlying {

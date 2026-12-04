@@ -54,7 +54,7 @@ enum MeshTexturer {
         for frameIndex in stride(from: 0, to: frames.count, by: step) {
             if Task.isCancelled { return .failure(CancellationError()) }
             if MeshPhotoTexturer.lowMemory(available: Int(os_proc_available_memory())) {
-                return .failure(PlainError(message: "The phone is low on memory for the Texture view. Close other apps, or go back to Clay or Mesh."))
+                return .failure(PlainError(message: "3D builds later. Texture stopped. Go back to Clay or Mesh, or close the 3D view and open it again."))
             }
             let frame = frames[frameIndex]
             guard let imageURL = frame.imageURL, let photo = loadPhoto(imageURL) else {

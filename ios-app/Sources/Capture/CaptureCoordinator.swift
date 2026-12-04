@@ -145,6 +145,12 @@ final class CaptureCoordinator: NSObject, ObservableObject {
     private let viewDelegate = RoomCaptureScreenViewDelegate()
     private var pendingRun = false
     private var isRunning = false
+    private let interruption = RoomInterruptionWatch()
+    private var interruptedParts: [CapturedRoom] = []
+    private var resumeWhenBack = false
+    private var finishRequested = false
+    private var finishHandled = false
+    private var resumes = 0
     private var cameraWatchdog: Task<Void, Never>?
     @Published private(set) var cameraFeedMissing = false
 
@@ -170,8 +176,11 @@ final class CaptureCoordinator: NSObject, ObservableObject {
             isRunning = false
             captureSession?.stop(pauseARSession: false)
         }
+        interruption.end()
+        resumeWhenBack = false
+        interruptedParts = []
         UIApplication.shared.isIdleTimerDisabled = false
-        DiagnosticsLog.shared.record("Capture view left the screen — capture session stopped, AR session left running for the photo step", category: .state)
+        DiagnosticsLog.shared.record("Capture view left the screen, capture session stopped, AR session left running for the photo step", category: .state)
     }
 
     private func runIfReady() {
@@ -189,7 +198,7 @@ final class CaptureCoordinator: NSObject, ObservableObject {
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             guard !Task.isCancelled, let self, self.isRunning, self.state == .scanning else { return }
             if self.arSession.currentFrame == nil {
-                DiagnosticsLog.shared.record("No camera frame 8s after the capture session started — surfacing an error", category: .error)
+                DiagnosticsLog.shared.record("No camera frame 8s after the capture session started, surfacing an error", category: .error)
                 self.cameraFeedMissing = true
             }
         }
@@ -211,19 +220,76 @@ final class CaptureCoordinator: NSObject, ObservableObject {
         liveUpdateThrottle.resetRoomTypeAnswered()
         startWalkPathTracking()
         lidarRecorder.start(session: arSession)
+        interruptedParts = []
+        resumeWhenBack = false
+        finishRequested = false
+        finishHandled = false
+        resumes = 0
+        interruption.onReturn = { [weak self] in
+            self?.resumeAfterLeaving()
+        }
+        interruption.begin()
 
         pendingRun = true
         runIfReady()
     }
 
+    private func keepScanningAfterLeaving(error: Error?) {
+        DiagnosticsLog.shared.record("Room scan ended while the app was away (\(error.map { String(describing: $0) } ?? "no error")), the same room goes on when the app is back, \(interruptedParts.count) part(s) kept", category: .state)
+        resumeWhenBack = true
+        resumeAfterLeaving()
+    }
+
+    private func resumeAfterLeaving() {
+        guard resumeWhenBack, !interruption.away, UIApplication.shared.applicationState == .active, state == .scanning, !isRunning, captureView.window != nil, let captureSession else { return }
+        resumeWhenBack = false
+        resumes += 1
+        isRunning = true
+        DiagnosticsLog.shared.record("Room scan goes on in the same room after the app was left, resume \(resumes) of \(RoomInterruption.maxResumes)", category: .state)
+        captureSession.run(configuration: RoomCaptureSession.Configuration())
+        startCameraWatchdog()
+        VuuroToast.shared.show(vuuroLocalized(RoomInterruption.resumedText), duration: 6)
+    }
+
+    private func finishFromParts() {
+        finishHandled = true
+        let parts = interruptedParts
+        interruptedParts = []
+        interruption.end()
+        guard let room = RoomInterruption.best(parts) else {
+            state = .failed(vuuroLocalized(RoomInterruption.nothingKeptText), partialRoomAvailable: false)
+            return
+        }
+        completeRoom(room, error: nil)
+    }
+
+    private func completeRoom(_ room: CapturedRoom, error: Error?) {
+        lidarRecorder.recordRoom(room)
+        capturedRoom = room
+        let hasUsableGeometry = !room.walls.isEmpty || !room.floors.isEmpty
+        if let error {
+            state = .failed(CaptureErrorText.message(for: error, partialAvailable: hasUsableGeometry, isUnitScan: false), partialRoomAvailable: hasUsableGeometry)
+        } else {
+            state = .finished(roomAvailable: hasUsableGeometry)
+        }
+    }
+
     func stop() {
         cameraWatchdog?.cancel()
+        let waitingToResume = resumeWhenBack && !isRunning
+        finishRequested = true
+        interruption.end()
+        resumeWhenBack = false
         pendingRun = false
         isRunning = false
         stopWalkPathTracking()
         lidarRecorder.stop()
         captureSession?.stop(pauseARSession: false)
         UIApplication.shared.isIdleTimerDisabled = false
+        if waitingToResume, state == .scanning {
+            DiagnosticsLog.shared.record("Finish while the room waited to go on after the app was left, finishing with the kept part", category: .state)
+            finishFromParts()
+        }
     }
 
     private func startWalkPathTracking() {
@@ -245,7 +311,7 @@ final class CaptureCoordinator: NSObject, ObservableObject {
     private func stopWalkPathTracking() {
         walkPathTask?.cancel()
         walkPathTask = nil
-        DiagnosticsLog.shared.record("Walk path tracking stopped — \(capturedRoomWalkPath.count) point(s) recorded", category: .info)
+        DiagnosticsLog.shared.record("Walk path tracking stopped, \(capturedRoomWalkPath.count) point(s) recorded", category: .info)
     }
 
     nonisolated static func computeStats(_ room: CapturedRoom) -> CaptureLiveStats {
@@ -377,19 +443,41 @@ extension CaptureCoordinator: RoomCaptureSessionDelegate {
     nonisolated func captureSession(_ session: RoomCaptureSession, didEndWith data: CapturedRoomData, error: Error?) {
         Task { @MainActor in
             self.isRunning = false
+            DiagnosticsLog.shared.record("Room scan ended: \(self.interruption.describe(error: error)), finish asked \(self.finishRequested), resumes \(self.resumes)", category: .state)
+            if self.finishHandled {
+                DiagnosticsLog.shared.record("Room scan end ignored: the room was already finished with the kept part", category: .state)
+                return
+            }
+            let leaving = self.state == .scanning && !self.finishRequested && self.resumes < RoomInterruption.maxResumes && self.interruption.endedByLeaving(error: error)
             self.lidarRecorder.recordSessionEnd(error: error)
-            do {
-                let room = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
-                self.lidarRecorder.recordRoom(room)
-                self.capturedRoom = room
-                let hasUsableGeometry = !room.walls.isEmpty || !room.floors.isEmpty
-                if let error {
-                    self.state = .failed(CaptureErrorText.message(for: error, partialAvailable: hasUsableGeometry, isUnitScan: false), partialRoomAvailable: hasUsableGeometry)
-                } else {
-                    self.state = .finished(roomAvailable: hasUsableGeometry)
+            if leaving {
+                do {
+                    let part = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
+                    if !part.walls.isEmpty || !part.floors.isEmpty {
+                        self.interruptedParts.append(part)
+                    }
+                } catch let buildError {
+                    DiagnosticsLog.shared.record("The part of the room before the app was left could not be built: \(buildError.localizedDescription)", category: .error)
                 }
-            } catch {
-                self.state = .failed(error.localizedDescription, partialRoomAvailable: false)
+                if self.finishRequested {
+                    self.finishFromParts()
+                } else {
+                    self.keepScanningAfterLeaving(error: error)
+                }
+                return
+            }
+            let parts = self.interruptedParts
+            self.interruptedParts = []
+            self.interruption.end()
+            do {
+                let built = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
+                self.completeRoom(RoomInterruption.pick(built, parts: parts), error: error)
+            } catch let buildError {
+                if let kept = RoomInterruption.best(parts) {
+                    self.completeRoom(kept, error: error)
+                } else {
+                    self.state = .failed(buildError.localizedDescription, partialRoomAvailable: false)
+                }
             }
         }
     }

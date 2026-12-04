@@ -30,7 +30,7 @@ struct VuuroScanApp: App {
         WindowGroup {
             VuuroRootView()
                 .tint(VuuroColor.accent)
-                .environment(\.locale, AppLanguage(rawValue: appLanguageRaw)?.locale ?? Locale.autoupdatingCurrent)
+                .environment(\.locale, AppLanguageSettings.locale(for: appLanguageRaw))
         }
     }
 }
@@ -121,6 +121,22 @@ struct ScanFlowView: View {
     @State private var showTerms = false
     @State private var showDiagnostics = false
     @AppStorage(AppLanguageSettings.storageKey) private var appLanguageRaw: String = AppLanguage.system.rawValue
+
+    private var crashWatchScreen: (name: String, sessionId: String?) {
+        if showHistory { return ("History", nil) }
+        if showSettings { return ("Settings", nil) }
+        switch stage {
+        case .home: return ("Home", nil)
+        case .resumingUpload: return ("Resume upload", nil)
+        case .capturing(_, let session, _): return ("Room capture", session?.id)
+        case .multiRoomCapturing(_, let session, _): return ("Multi-room capture", session?.id)
+        case .noteOnly: return ("Note only", nil)
+        case .attachments(let session, _, _): return ("Attachments", session.id)
+        case .summary(let session, _): return ("Result", session.id)
+        case .error(_, _, let session): return ("Error", session?.id)
+        case .multiRoomError(_, _, let session): return ("Error", session?.id)
+        }
+    }
 
     init() {
         if let pending = PendingUploadStore.load(), pending.skippedAt == nil {
@@ -270,6 +286,12 @@ struct ScanFlowView: View {
                 .toolbar(.hidden, for: .navigationBar)
             }
         }
+        .onAppear {
+            CrashWatch.shared.screen(crashWatchScreen.name, sessionId: crashWatchScreen.sessionId)
+        }
+        .onChange(of: crashWatchScreen.name + "|" + (crashWatchScreen.sessionId ?? "")) { _, _ in
+            CrashWatch.shared.screen(crashWatchScreen.name, sessionId: crashWatchScreen.sessionId)
+        }
         .sheet(isPresented: $showStartSheet) {
             StartScanSheet(
                 type: startType,
@@ -413,7 +435,7 @@ private struct RoomCaptureFlowStep: View {
     @State private var showHowToScan = false
     @State private var cameraDenied = CameraAccess.isDenied
     @AppStorage("walkthroughCaptureEnabled") private var walkthroughCaptureEnabled = false
-    @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom = false
+    @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom = PhotoTourSettings.afterRoomDefault
     @Environment(\.scenePhase) private var scenePhase
 
     private let client = ScanServiceClient()
@@ -575,12 +597,12 @@ private struct RoomCaptureFlowStep: View {
                     guard didRequestStop else { return }
                     try? await Task.sleep(nanoseconds: 45_000_000_000)
                     guard !Task.isCancelled, didRequestStop, coordinator.state == .scanning, !isUploading else { return }
-                    DiagnosticsLog.shared.record("Finish room got no result from RoomPlan within 45s — surfacing an error instead of spinning", category: .error)
+                    DiagnosticsLog.shared.record("Finish room got no result from RoomPlan within 45s, surfacing an error instead of spinning", category: .error)
                     onError(AppError(site: .captureFailed, underlying: PlainError(message: vuuroLocalized("Finishing the scan took too long. Please scan the room again."))), existingSession)
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background, coordinator.state == .scanning {
-                        DiagnosticsLog.shared.record("App backgrounded mid-scan — ARKit/RoomPlan behavior here is unverified.", category: .state)
+                        DiagnosticsLog.shared.record("App backgrounded mid-scan, ARKit/RoomPlan behavior here is unverified.", category: .state)
                     }
                 }
                 .captureInterruptionWarnings(isScanning: coordinator.state == .scanning)
@@ -662,7 +684,7 @@ private struct RoomCaptureFlowStep: View {
                 ScanHowToChip { showHowToScan = true }
                     .accessibilityIdentifier("capture.howToScan")
                 ScanMarkChip {
-                    VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved"))
+                    VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved. Try again."))
                 }
                 .accessibilityIdentifier("capture.markMoment")
                 Spacer()

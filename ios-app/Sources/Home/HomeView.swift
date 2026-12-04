@@ -194,11 +194,11 @@ struct HomeView: View {
         if let nickname = entry.nickname, !nickname.isEmpty {
             return nickname
         }
-        return "\(entry.propertyId) — \(entry.unitId)"
+        return "\(entry.propertyId) · \(entry.unitId)"
     }
 
     private func walkthroughName(_ state: WalkthroughState) -> String {
-        "\(state.identity.propertyId) — \(state.identity.unitId)"
+        "\(state.identity.propertyId) · \(state.identity.unitId)"
     }
 
     private func metaLine(for entry: ScanHistoryEntry) -> String {

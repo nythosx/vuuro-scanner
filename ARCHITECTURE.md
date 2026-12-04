@@ -133,7 +133,7 @@ This document serves as a critical, living template designed to equip agents wit
 │   │       └── TermsAndPrivacyView.swift # In-app reader, linked from the
 │   │                                     # bottom of the intake screen
 │   ├── Resources/
-│   │   └── Localizable.xcstrings  # String Catalog, en source + nl — VuuroScanApp
+│   │   └── Localizable.xcstrings  # Not built while the app is English only (see ios-app/Localization); VuuroScanApp
 │   │                               # applies the chosen language app-wide via
 │   │                               # .environment(\.locale, ...); falls back to
 │   │                               # the raw English literal for any string not

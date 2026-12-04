@@ -24,7 +24,7 @@ struct VuuroComponentsGallery: View {
                     }
                 }
 
-                section("Buttons — Primary") {
+                section("Buttons: Primary") {
                     VStack(spacing: 10) {
                         Button("Primary") { VuuroToast.shared.show("Primary tapped") }.buttonStyle(.vuuroPrimary)
                         Button("Primary Small") { VuuroToast.shared.show("Primary small") }.buttonStyle(.vuuroPrimarySmall)
@@ -33,7 +33,7 @@ struct VuuroComponentsGallery: View {
                     }
                 }
 
-                section("Buttons — Utility") {
+                section("Buttons: Utility") {
                     VStack(spacing: 10) {
                         Button("Ghost") { VuuroToast.shared.show("Ghost tapped") }.buttonStyle(.vuuroGhost)
                         Button("Ghost Small") { VuuroToast.shared.show("Ghost small") }.buttonStyle(.vuuroGhostSmall)
@@ -42,7 +42,7 @@ struct VuuroComponentsGallery: View {
                     }
                 }
 
-                section("Buttons — Destructive") {
+                section("Buttons: Destructive") {
                     VStack(spacing: 10) {
                         Button("Destructive") { VuuroToast.shared.show("Destructive tapped") }.buttonStyle(.vuuroDestructive)
                         Button("Destructive Small") { VuuroToast.shared.show("Destructive small") }.buttonStyle(.vuuroDestructiveSmall)

@@ -852,6 +852,22 @@ imagedestroy($pngImg);
 $pngResult = $embed->invoke(new FloorPlanPdfRenderer(), $png);
 x_check('a PNG is still converted to JPEG', is_array($pngResult) && str_starts_with($pngResult['jpeg'], "\xFF\xD8"));
 
+echo "\n== A two-floor home lists the total per floor and the property total ==\n";
+$twoFloorRooms = [
+    ['room_id' => 'g1', 'label' => 'Kitchen', 'floor' => 'Ground floor', 'floor_area_m2' => 12.5, 'perimeter_m' => 14.0, 'confidence' => 'high', 'bounding_dimensions_m' => ['width_m' => 3.5, 'length_m' => 3.6], 'outline_m' => [[0.0, 0.0], [3.5, 0.0], [3.5, 3.6], [0.0, 3.6]]],
+    ['room_id' => 'g2', 'label' => 'Living room', 'floor' => 'Ground floor', 'floor_area_m2' => 20.0, 'perimeter_m' => 18.0, 'confidence' => 'high', 'bounding_dimensions_m' => ['width_m' => 4.0, 'length_m' => 5.0], 'outline_m' => [[0.0, 0.0], [4.0, 0.0], [4.0, 5.0], [0.0, 5.0]]],
+    ['room_id' => 'f1', 'label' => 'Bedroom', 'floor' => '1st floor', 'floor_area_m2' => 15.25, 'perimeter_m' => 16.0, 'confidence' => 'high', 'bounding_dimensions_m' => ['width_m' => 3.8, 'length_m' => 4.0], 'outline_m' => [[0.0, 0.0], [3.8, 0.0], [3.8, 4.0], [0.0, 4.0]]],
+];
+$twoFloorPdf = $renderer->render(build_floor_plan($twoFloorRooms));
+x_check('PDF has a totals per floor section', str_contains($twoFloorPdf, 'Totals per floor'));
+x_check('PDF lists the ground floor total', str_contains($twoFloorPdf, 'Ground floor: 32.5'), 'ground floor line not found');
+x_check('PDF lists the 1st floor total', str_contains($twoFloorPdf, '1st floor: 15.'), '1st floor line not found');
+x_check('each floor drawing page names its floor total and the property total', str_contains($twoFloorPdf, 'Total Ground floor: 32.5') && str_contains($twoFloorPdf, 'Total 1st floor: 15.') && str_contains($twoFloorPdf, 'Property: 47.'));
+x_check('PDF keeps every room', str_contains($twoFloorPdf, 'Kitchen') && str_contains($twoFloorPdf, 'Living room') && str_contains($twoFloorPdf, 'Bedroom'));
+x_check_pdf_graph('two-floor PDF', $twoFloorPdf);
+$oneFloorPdf = $renderer->render(build_floor_plan([$twoFloorRooms[0], $twoFloorRooms[1]]));
+x_check('a one-floor PDF has no totals per floor section', !str_contains($oneFloorPdf, 'Totals per floor'));
+
 echo "\n" . count($failures) . " failure(s) out of $checks check(s).\n";
 if ($failures !== []) {
     fwrite(STDERR, "\nTEST VERDICT: RED\n");

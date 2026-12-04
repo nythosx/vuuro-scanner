@@ -438,7 +438,7 @@ private struct AttachmentRoomCard: View {
     private var noteEditor: some View {
         VStack(alignment: .leading, spacing: 6) {
             if notes.count > 1 {
-                Text("\(notes.count) notes attached — editing the first. Open the result screen to see all.")
+                Text("\(notes.count) notes attached, editing the first. Open the result screen to see all.")
                     .font(.system(size: 11))
                     .foregroundStyle(VuuroColor.warningText)
             }

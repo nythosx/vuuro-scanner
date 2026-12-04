@@ -93,9 +93,11 @@ enum MeshPhotoTexturer {
         func endStage(_ name: String) {
             let now = ProcessInfo.processInfo.systemUptime
             lock.lock()
-            finished.append(MeshPhotoBuildLog.Stage(name: name, seconds: now - stageStartedAt))
+            let seconds = now - stageStartedAt
+            finished.append(MeshPhotoBuildLog.Stage(name: name, seconds: seconds))
             stageStartedAt = now
             lock.unlock()
+            DiagnosticsLog.shared.record(String(format: "Photo model step %@ done in %.1f s, %@", name, seconds, MemoryProbe.read().text), category: .state, flush: true)
         }
 
         var fraction: Double {
@@ -356,7 +358,7 @@ enum MeshPhotoTexturer {
         for (slot, index) in kept.enumerated() {
             if stopped() { return .failure(CancellationError()) }
             if lowMemory(available: Int(os_proc_available_memory())) {
-                return .failure(PlainError(message: "The phone is low on memory for the photo texture. Close other apps and try again."))
+                return .failure(PlainError(message: "3D builds later. The Photo model stopped. Close the 3D view and open it again, then try again."))
             }
             if let url = candidates[index].imageURL, let image = loadImage(url) {
                 images.append(applyGain(gains[slot], to: image, context: context))

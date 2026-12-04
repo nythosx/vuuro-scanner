@@ -89,7 +89,7 @@ struct CapturedRoomsListView: View {
                             coordinator.removeCapturedRoom(at: index)
                         }
                         retryTargetId = nil
-                        VuuroToast.shared.show(vuuroLocalized("Room removed — rescan it now"))
+                        VuuroToast.shared.show(vuuroLocalized("Room removed. Rescan it now"))
                         DispatchQueue.main.async {
                             dismiss()
                         }
@@ -137,7 +137,7 @@ private struct RetryReasonSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Why are you retrying \(roomLabel)? Optional — leave blank and just tap Retry.")
+                Text("Why are you retrying \(roomLabel)? Optional: leave it blank and tap Retry.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 ZStack(alignment: .topLeading) {

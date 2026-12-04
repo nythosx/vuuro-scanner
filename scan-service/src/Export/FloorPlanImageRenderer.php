@@ -36,7 +36,7 @@ final class FloorPlanImageRenderer
     private const DOOR_LEAF_M = 0.8;
     private const WINDOW_WIDTH_M = 1.0;
     private const OPENING_WIDTH_M = 0.7;
-    private const FOOTER_TEXT = 'Indicative measurements - NEN2580-inspired, not certified. No rights can be derived from this plan.';
+    private const FOOTER_TEXT = 'Indicative measurements, NEN2580-inspired, not certified. No rights can be derived from this plan.';
     private const WALL_LABEL_INSET_M = 0.35;
     private const TTF_SIZE = [1 => 9.0, 2 => 10.0, 3 => 12.0, 4 => 14.0, 5 => 17.0];
 

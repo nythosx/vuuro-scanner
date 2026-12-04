@@ -21,14 +21,14 @@ final class DiagnosticsLog: ObservableObject {
 
     @MainActor @Published private(set) var entries: [DiagnosticsLogEntry] = []
 
-    private let maxEntries = 300
+    private let maxEntries = 1500
     private let store: DiagnosticsLogStore
     private let writer = DispatchQueue(label: "com.vuuro.scan.diagnostics-log")
 
     private init() {
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Diagnostics", isDirectory: true)
-        store = DiagnosticsLogStore(url: directory.appendingPathComponent("activity.log"), maxLines: 300, maxBytes: 200_000)
+        store = DiagnosticsLogStore(url: directory.appendingPathComponent("activity.log"), maxLines: 1500, maxBytes: 800_000)
         let restored = store.load().map {
             DiagnosticsLogEntry(timestamp: $0.timestamp, category: DiagnosticsLogEntry.Category(rawValue: $0.category) ?? .info, message: $0.message)
         }
@@ -39,7 +39,7 @@ final class DiagnosticsLog: ObservableObject {
         record(BuildInfo.summary, category: .info)
     }
 
-    nonisolated func record(_ rawMessage: String, category: DiagnosticsLogEntry.Category) {
+    nonisolated func record(_ rawMessage: String, category: DiagnosticsLogEntry.Category, flush: Bool = false) {
         let message = DiagnosticsRedactor.redact(rawMessage)
         #if DEBUG
         print("[VuuroScan][\(category.rawValue)] \(message)")
@@ -47,7 +47,11 @@ final class DiagnosticsLog: ObservableObject {
         let entry = DiagnosticsLogEntry(timestamp: Date(), category: category, message: message)
         let line = DiagnosticsLogStore.Line(timestamp: entry.timestamp, category: category.rawValue, message: message)
         let store = store
-        writer.async { store.append(line) }
+        if flush {
+            writer.sync { store.append(line) }
+        } else {
+            writer.async { store.append(line) }
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.entries.append(entry)

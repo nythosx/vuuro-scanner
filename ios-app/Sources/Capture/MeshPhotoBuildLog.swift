@@ -80,7 +80,7 @@ enum MeshPhotoBuildLog {
     }
 
     static func countsText(linedUp: Int, checked: Int, chosen: Int, limit: Int, inTexture: Int) -> String {
-        "\(inTexture) of \(linedUp) lined up \(linedUp == 1 ? "photo" : "photos") really in the texture (\(checked) checked, \(chosen) chosen, limit \(limit) for this mesh and memory)"
+        "\(inTexture) of \(linedUp) lined up \(linedUp == 1 ? "photo" : "photos") really in the texture (\(checked) checked, \(chosen) chosen, limit \(limit))"
     }
 
     static func stagesText(_ entry: Entry) -> String {

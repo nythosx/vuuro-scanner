@@ -32,7 +32,7 @@ struct SessionGalleryView: View {
                 floorPlanPreviewSection
 
                 if !isLoading, let floorPlan, !floorPlan.rooms.isEmpty {
-                    Text("Notes and photos below are per-room evidence — condition, damage, or anything worth flagging for whoever reviews this unit next. Note text and attached photos both print on the PDF export.")
+                    Text("Notes and photos below are per-room evidence, condition, damage, or anything worth flagging for whoever reviews this unit next. Note text and attached photos both print on the PDF export.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -60,7 +60,7 @@ struct SessionGalleryView: View {
             .padding()
         }
         .background(VuuroColor.surfaceMuted)
-        .navigationTitle(entry.nickname?.isEmpty == false ? entry.nickname! : "\(entry.propertyId) — \(entry.unitId)")
+        .navigationTitle(entry.nickname?.isEmpty == false ? entry.nickname! : "\(entry.propertyId) · \(entry.unitId)")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done") {

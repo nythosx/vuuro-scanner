@@ -161,7 +161,7 @@ final class FloorPlanPdfRenderer
                         $normalized,
                         [['text' => $drawingCaption, 'style' => 'captionBold']],
                         $pages === [] ? $this->headerLines($floorPlan, $label) : [],
-                        $this->drawingDescription($drawingPlan['rooms'], $unit, $roomId === null && count($floorPlan['rooms']) <= self::MAX_ROOM_PAGES)
+                        $this->drawingDescription($drawingPlan['rooms'], $unit, $roomId === null && count($floorPlan['rooms']) <= self::MAX_ROOM_PAGES, $roomId === null ? $floorPlan['rooms'] : [])
                     );
                 }
             } catch (\Throwable $e) {
@@ -293,13 +293,23 @@ final class FloorPlanPdfRenderer
         return $lines;
     }
 
-    private function drawingDescription(array $rooms, string $unit, bool $roomPagesFollow = true): array
+    private function drawingDescription(array $rooms, string $unit, bool $roomPagesFollow = true, array $allRooms = []): array
     {
         $total = array_sum(array_column($rooms, 'floor_area_m2'));
         $lines = [[
             'text' => ExportLanguage::t('%d room(s)  -  total indicative area %s', count($rooms), UnitFormatter::area($total, $unit)),
             'style' => 'body',
         ]];
+        $floorTotals = FloorGroups::floorTotals($allRooms);
+        if (count($floorTotals) > 1 && $rooms !== []) {
+            $floorTotal = FloorGroups::floorTotalFor($allRooms, $rooms[0]);
+            if ($floorTotal !== null) {
+                $lines[] = [
+                    'text' => ExportLanguage::t('Total %s: %s   Property: %s', $floorTotal['label'], UnitFormatter::area($floorTotal['area_m2'], $unit), UnitFormatter::area(array_sum(array_column($allRooms, 'floor_area_m2')), $unit)),
+                    'style' => 'body',
+                ];
+            }
+        }
         $shown = array_slice($rooms, 0, 12);
         foreach ($shown as $room) {
             $lines[] = [
@@ -632,6 +642,14 @@ final class FloorPlanPdfRenderer
             }
         }
         $add('');
+        $floorTotals = FloorGroups::floorTotals($floorPlan['rooms']);
+        if (count($floorTotals) > 1) {
+            $add(ExportLanguage::t('Totals per floor'), 'section');
+            foreach ($floorTotals as $floorTotal) {
+                $add(ExportLanguage::t('- %s: %s, %d room(s)', $floorTotal['label'], UnitFormatter::area($floorTotal['area_m2'], $unit), $floorTotal['rooms']), 'sub');
+            }
+            $add('');
+        }
         $add(ExportLanguage::t('Total indicative area: %s across %d room(s)', UnitFormatter::area($totalArea, $unit), count($floorPlan['rooms'])), 'small');
 
         if ($planStyle->showNotes) {

@@ -19,6 +19,9 @@ function ts_check(string $label, bool $pass, string $detail = ''): void
 
 $path = __DIR__ . '/../public/tour/tour-strings.js';
 ts_check('tour-strings.js exists', is_file($path));
+$englishOnlySource = (string) file_get_contents($path);
+ts_check('the web tour is English only while Dutch is off', str_contains($englishOnlySource, 'var DUTCH_ENABLED = false;') && preg_match("#if \(!DUTCH_ENABLED\) \{\s*return 'en';#", $englishOnlySource) === 1);
+ts_check('the Dutch strings stay in the file', str_contains($englishOnlySource, 'nl: {'));
 $src = (string) file_get_contents($path);
 
 $parts = preg_split('/\bnl\s*:\s*\{/', $src, 2);
