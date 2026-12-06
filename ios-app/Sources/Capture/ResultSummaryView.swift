@@ -615,6 +615,8 @@ struct ResultSummaryView: View {
             Text(summarySubtitle)
                 .font(.system(size: 15))
                 .foregroundStyle(VuuroColor.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 4)

@@ -132,6 +132,14 @@ s_check('objects go to the part they stand in', array_column($kept['objects'], '
 s_check('walk path points are split by part', count($kept['walk_path_m']) === 1 && $other['walk_path_m'] === [[1.0, 1.0]]);
 s_check('floor and walkthrough are kept on both parts', $other['floor'] === 'Attic' && $other['capture_group_id'] === 'walk-1');
 
+$sloped = $room;
+$sloped['headroom_area_m2'] = 20.0;
+$sloped['headroom_1_5m_share'] = 0.67;
+$slopedSplit = RoomSplitter::apply($sloped, [6, -1], [6, 4.5], [3, 1], 'split', 'room-01-abc-split-1', 'Room 2');
+s_check('a split sloped room shows no headroom area on either part, because the share is for the whole room', $slopedSplit[0]['headroom_area_m2'] === null && $slopedSplit[1]['headroom_area_m2'] === null);
+$flatSplit = RoomSplitter::apply($room, [6, -1], [6, 4.5], [3, 1], 'split', 'room-01-abc-split-1', 'Room 2');
+s_check('a flat room gets no headroom key when split', !array_key_exists('headroom_area_m2', $flatSplit[0]));
+
 $trimmed = RoomSplitter::apply($room, [6, -1], [6, 4.5], [7, 1], 'trim', 'unused', 'unused');
 s_check('trim keeps only the part with the keep point', count($trimmed) === 1 && $trimmed[0]['room_id'] === 'room-01-abc' && $trimmed[0]['floor_area_m2'] === 8.75);
 s_check('trim drops what stood in the other part', array_column($trimmed[0]['objects'], 'object_id') === ['table']);

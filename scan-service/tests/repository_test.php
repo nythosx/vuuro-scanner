@@ -586,6 +586,12 @@ r_check('the newest property is listed first', ($recent['property_ids'][0] ?? nu
 $byFilter = $sameSecondRepo->findByFilters('prop-', null, null, 5);
 r_check('the newest session comes first in a filtered lookup', ($byFilter[0]['id'] ?? null) === $newest['id'], 'got ' . ($byFilter[0]['property_id'] ?? 'none'));
 
+$pageOne = $sameSecondRepo->findByFilters('prop-', null, null, 10, 0);
+$pageTwo = $sameSecondRepo->findByFilters('prop-', null, null, 10, 10);
+$pageEnd = $sameSecondRepo->findByFilters('prop-', null, null, 10, 40);
+r_check('a second page continues after the first without overlap', count($pageOne) === 10 && count($pageTwo) === 10 && array_intersect(array_column($pageOne, 'id'), array_column($pageTwo, 'id')) === []);
+r_check('a page past the end is empty', $pageEnd === []);
+
 echo count($failures) . " failure(s) out of $checks check(s).\n";
 if ($failures !== []) {
     fwrite(STDERR, "\nTEST VERDICT: RED\n");

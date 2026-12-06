@@ -214,7 +214,8 @@
       rooms: rawRooms,
       dollhouse_glb_url: data.dollhouse_glb_url || null,
       plan_image_url: typeof data.plan_image_url === 'string' && data.plan_image_url ? data.plan_image_url : null,
-      lidar_model: data.lidar_model && typeof data.lidar_model.url === 'string' ? data.lidar_model : null
+      lidar_model: data.lidar_model && typeof data.lidar_model.url === 'string' ? data.lidar_model : null,
+      lidar_highlights: Array.isArray(data.lidar_highlights) ? data.lidar_highlights : []
     };
     state.features = data.features && typeof data.features === 'object' ? data.features : null;
     state.walkthroughMode = readWalkthroughMode();
@@ -688,6 +689,7 @@
 
   function viewerOptions() {
     return {
+      highlights: state.data.lidar_highlights || [],
       onView: markModelView,
       renderDrawing: function (container) {
         return window.TourPlan.renderPlan(container, state.data.rooms, function (index) {

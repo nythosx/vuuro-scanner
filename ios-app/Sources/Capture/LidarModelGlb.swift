@@ -181,8 +181,8 @@ enum LidarModelGlb {
         var fragmentReport = MeshFragmentFilter.Report()
         if clean {
             if let levels {
-                let above = CeilingCut.aboveCeiling(world: world, triangles: indices, alive: alive, levels: levels)
-                for face in 0..<faceCount where above[face] {
+                let beyond = CeilingCut.beyondCeiling(world: world, triangles: indices, alive: alive, levels: levels)
+                for face in 0..<faceCount where beyond[face] {
                     alive[face] = false
                     cutReport.facesCut += 1
                 }
@@ -199,9 +199,6 @@ enum LidarModelGlb {
                 kept.append(contentsOf: indices[(face * 3)..<(face * 3 + 3)])
             }
             ceilingReport = CeilingLine.trim(world: &world, indices: kept, levels: levels)
-        }
-        if clean {
-            cutReport.pointsSmoothed = CeilingCut.smoothBorder(world: &world, triangles: indices, alive: alive, levels: levels)
         }
         var dropped = parts.map { [Bool](repeating: false, count: $0.output.vertexCount) }
         for (face, start) in starts.enumerated() where face < faceCount && !alive[face] {

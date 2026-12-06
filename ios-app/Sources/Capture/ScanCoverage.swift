@@ -228,6 +228,7 @@ struct ScanCoverageGrid: Sendable {
     static let tallRoomM: Float = 4.0
     static let headroomM: Float = 1.5
     static let minimumHeadroomCells = 16
+    static let maximumUnknownHeadroomShare = 0.3
     static let maxWallLengthM: Float = 100
     static let cornerJoinM: Float = 0.35
     static let cornerMatchRadiusCells: Int32 = 1
@@ -537,7 +538,10 @@ struct ScanCoverageGrid: Sendable {
             floorUnderCeilingCells: floorUnderCeiling.count
         )
         if let floorY, !walls.isEmpty {
-            snapshot.headroomShare = Self.headroomShare(cells: floorUnderCeiling, ceilingLow: ceilingLow.compactMapValues { $0.robust }, floorY: floorY)
+            let lowestCeiling = ceilingLow.compactMapValues { $0.robust }
+            let floorSeen = snapshot.floor.subtracting(snapshot.furniture).subtracting(snapshot.stairs).subtracting(snapshot.wall).subtracting(earlierWall)
+            let unmeasured = floorSeen.filter { lowestCeiling[$0] == nil }.count
+            snapshot.headroomShare = Self.headroomShare(cells: floorUnderCeiling, ceilingLow: lowestCeiling, floorY: floorY, unmeasuredFloorCells: unmeasured)
         }
         let matchWall = snapshot.wall.union(earlierWall)
         snapshot.wallStrips = Self.strips(for: walls, meshWall: matchWall)
@@ -557,7 +561,7 @@ struct ScanCoverageGrid: Sendable {
         return snapshot
     }
 
-    static func headroomShare(cells: Set<CoverageCell>, ceilingLow: [CoverageCell: Float], floorY: Float) -> Double? {
+    static func headroomShare(cells: Set<CoverageCell>, ceilingLow: [CoverageCell: Float], floorY: Float, unmeasuredFloorCells: Int = 0) -> Double? {
         var measured = 0
         var high = 0
         for cell in cells {
@@ -568,6 +572,8 @@ struct ScanCoverageGrid: Sendable {
             }
         }
         guard measured >= minimumHeadroomCells else { return nil }
+        let unknown = Double(unmeasuredFloorCells) / Double(measured + unmeasuredFloorCells)
+        guard unknown <= maximumUnknownHeadroomShare else { return nil }
         return Double(high) / Double(measured)
     }
 

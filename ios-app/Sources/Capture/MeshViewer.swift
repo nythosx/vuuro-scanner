@@ -538,6 +538,8 @@ struct MeshViewer: View {
         guard let built, photoTextured || photoBuild != nil else { return }
         for part in built.parts {
             part.photo = nil
+            part.ceilingNode?.removeFromParentNode()
+            part.ceilingNode = nil
         }
         wallHider.clear()
         photoTextured = false
@@ -696,9 +698,11 @@ struct MeshViewer: View {
             }
             var cache: [Int: SCNMaterial] = [:]
             let slabs = FacingWallHide.slabs(from: DepthMeshFusion.loadBoxes(captureURL: captureURL).boxes)
+            let glbParts = zip(built.parts, output.parts).map { LidarModelGlb.Part(output: $1, transform: $0.transform) }
+            let ceilingLevels = LidarModelGlb.ceilingLevels(glbParts)
             var hidden: [(slab: FacingWallHide.Slab, node: SCNNode)] = []
             for (part, partOutput) in zip(built.parts, output.parts) where partOutput.vertexCount > 0 {
-                let photo = MeshSceneBuilder.photoGeometry(partOutput, transform: part.transform, slabs: slabs) { group in
+                let photo = MeshSceneBuilder.photoGeometry(partOutput, transform: part.transform, slabs: slabs, ceiling: ceilingLevels) { group in
                     let key = (group.slot + 1) * 256 + Int(group.classId)
                     if let cached = cache[key] { return cached }
                     let image: CGImage? = output.images.indices.contains(group.slot) ? output.images[group.slot] : nil
@@ -707,6 +711,14 @@ struct MeshViewer: View {
                     return material
                 }
                 part.photo = photo.main
+                part.ceilingNode?.removeFromParentNode()
+                part.ceilingNode = nil
+                if let ceilingGeometry = photo.ceiling {
+                    let ceilingNode = SCNNode(geometry: ceilingGeometry)
+                    ceilingNode.isHidden = !showCeiling
+                    part.node.addChildNode(ceilingNode)
+                    part.ceilingNode = ceilingNode
+                }
                 for wall in photo.walls {
                     let node = SCNNode(geometry: wall.geometry)
                     node.isHidden = true
@@ -1298,6 +1310,7 @@ enum MeshSceneBuilder {
         let transform: simd_float4x4
         var textured: SCNGeometry?
         var photo: SCNGeometry?
+        var ceilingNode: SCNNode?
 
         init(node: SCNNode, plain: SCNGeometry, vertices: Data, vertexCount: Int, faces: Data, faceCount: Int, classes: Data?, transform: simd_float4x4) {
             self.node = node
@@ -1468,6 +1481,10 @@ enum MeshSceneBuilder {
             if part.node.geometry !== geometry {
                 part.node.geometry = geometry
             }
+            let ceilingHidden = !(showCeiling && mode == .photo)
+            if let ceilingNode = part.ceilingNode, ceilingNode.isHidden != ceilingHidden {
+                ceilingNode.isHidden = ceilingHidden
+            }
             let colored = mode == .texture && part.textured != nil
             for material in part.plain.materials {
                 let classId = UInt8(material.name ?? "") ?? 0
@@ -1505,9 +1522,10 @@ enum MeshSceneBuilder {
     struct PhotoGeometry {
         let main: SCNGeometry
         let walls: [(slab: Int, geometry: SCNGeometry)]
+        let ceiling: SCNGeometry?
     }
 
-    static func photoGeometry(_ output: MeshPhotoTexturer.PartOutput, transform: simd_float4x4 = matrix_identity_float4x4, slabs: [FacingWallHide.Slab] = [], material: (MeshPhotoTexturer.Group) -> SCNMaterial) -> PhotoGeometry {
+    static func photoGeometry(_ output: MeshPhotoTexturer.PartOutput, transform: simd_float4x4 = matrix_identity_float4x4, slabs: [FacingWallHide.Slab] = [], ceiling: CeilingLine.Levels? = nil, material: (MeshPhotoTexturer.Group) -> SCNMaterial) -> PhotoGeometry {
         let vertex = SCNGeometrySource(data: output.positions, semantic: .vertex, vectorCount: output.vertexCount, usesFloatComponents: true, componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 0, dataStride: 12)
         let uv = SCNGeometrySource(data: output.uvs, semantic: .texcoord, vectorCount: output.vertexCount, usesFloatComponents: true, componentsPerVector: 2, bytesPerComponent: 4, dataOffset: 0, dataStride: 8)
         var sources = [vertex, uv]
@@ -1517,12 +1535,12 @@ enum MeshSceneBuilder {
         let groups = output.groups.filter { $0.count >= 3 }
         let materials = groups.map(material)
         let split: FacingWallHide.Split
-        if slabs.isEmpty {
+        if slabs.isEmpty && ceiling == nil {
             split = FacingWallHide.Split(main: groups.map { group in (group.start..<(group.start + group.count)).map { UInt32($0) } }, slabs: [:])
         } else {
             var positions = [Float](repeating: 0, count: output.positions.count / 4)
             _ = positions.withUnsafeMutableBytes { output.positions.copyBytes(to: $0) }
-            split = FacingWallHide.split(positions: positions, groups: groups, vertexCount: output.vertexCount, transform: transform, slabs: slabs)
+            split = FacingWallHide.split(positions: positions, groups: groups, vertexCount: output.vertexCount, transform: transform, slabs: slabs, ceiling: ceiling)
         }
         let main = FacingWallHide.geometry(sources: sources, lists: split.main, materials: materials) ?? {
             let empty = SCNGeometry(sources: sources, elements: [])
@@ -1533,7 +1551,8 @@ enum MeshSceneBuilder {
             guard let lists = split.slabs[slab], let geometry = FacingWallHide.geometry(sources: sources, lists: lists, materials: materials) else { return nil }
             return (slab, geometry)
         }
-        return PhotoGeometry(main: main, walls: walls)
+        let ceilingGeometry = FacingWallHide.geometry(sources: sources, lists: split.ceiling, materials: materials)
+        return PhotoGeometry(main: main, walls: walls, ceiling: ceilingGeometry)
     }
 
     static func photoMaterial(classId: UInt8, image: CGImage?) -> SCNMaterial {

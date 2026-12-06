@@ -76,6 +76,13 @@ check('the stored model has the uploaded bytes', file_get_contents((string) $sto
 check('the meta keeps the triangle count', $store->meta($session)['triangles'] ?? null, 1);
 check('the meta keeps the checksum', $store->meta($session)['sha256'] ?? null, hash('sha256', $model));
 
+$highlightDir = $root . '/' . $session;
+file_put_contents($highlightDir . '/highlight-001.jpg', "ÿØÿ");
+file_put_contents($highlightDir . '/highlights.json', '{}');
+$store->appendChunk($session, 0, $total, $model);
+$store->complete($session, $total, hash('sha256', $model), []);
+check('a new model removes the photos picked for the old one', [is_file($highlightDir . '/highlight-001.jpg'), is_file($highlightDir . '/highlights.json')], [false, false]);
+
 $restart = $store->appendChunk($session, 0, $total, substr($model, 0, $half));
 check('a new upload can start while a model is stored', $restart['ok'] ?? null, true);
 check('the old model stays until the new one completes', file_get_contents((string) $store->modelPath($session)), $model);

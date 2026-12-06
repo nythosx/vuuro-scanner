@@ -544,7 +544,11 @@ function signOut() {
   showLogin();
 }
 
-function renderSearchResults(sessions, filtered) {
+let searchLoaded = [];
+let searchHasMore = false;
+let searchQuery = '';
+
+function renderSearchResults(sessions, filtered, hasMore) {
   const container = $('#searchResults');
   if (!sessions || sessions.length === 0) {
     container.innerHTML = emptyHtml(filtered
@@ -567,12 +571,15 @@ function renderSearchResults(sessions, filtered) {
   container.innerHTML =
     '<p class="result-count">' + (filtered
       ? sessions.length + ' scan' + (sessions.length === 1 ? '' : 's') + ' found'
-      : (sessions.length >= 100 ? 'The newest 100 scans' : 'All ' + sessions.length + ' scan' + (sessions.length === 1 ? '' : 's') + ', newest first')) +
-      (sessions.length >= 100 ? ' (search to narrow down the rest)' : '') + '</p>' +
+      : (hasMore ? 'The newest ' + sessions.length + ' scans' : 'All ' + sessions.length + ' scan' + (sessions.length === 1 ? '' : 's') + ', newest first')) +
+      (hasMore && filtered ? ' (more match, load more or narrow the search)' : '') + '</p>' +
     wrapTable('<table class="data-table"><thead><tr>' +
     '<th>Property</th><th>Unit</th><th>Organisation</th><th>Purpose</th>' +
     '<th>Status</th><th>Created</th><th>Occupied</th><th></th>' +
-    '</tr></thead><tbody>' + rows + '</tbody></table>');
+    '</tr></thead><tbody>' + rows + '</tbody></table>') +
+    (hasMore ? '<p><button type="button" id="loadMoreBtn">Load more scans</button></p>' : '');
+  const more = container.querySelector('#loadMoreBtn');
+  if (more) more.addEventListener('click', loadMoreScans);
   container.querySelectorAll('.open-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.closest('tr').getAttribute('data-session-id');
@@ -582,6 +589,29 @@ function renderSearchResults(sessions, filtered) {
 }
 
 let searchRequest = 0;
+
+async function loadMoreScans() {
+  const request = ++searchRequest;
+  const more = $('#loadMoreBtn');
+  if (more) { more.disabled = true; more.textContent = 'Loading…'; }
+  try {
+    const params = new URLSearchParams(searchQuery);
+    params.set('offset', String(searchLoaded.length));
+    const data = await apiJson('/scan-sessions?' + params.toString());
+    if (request !== searchRequest) return;
+    const known = new Set(searchLoaded.map((item) => item.id));
+    searchLoaded = searchLoaded.concat((data.sessions || []).filter((item) => !known.has(item.id)));
+    searchHasMore = !!data.has_more;
+    renderSearchResults(searchLoaded, searchQuery !== '', searchHasMore);
+  } catch (err) {
+    if (request !== searchRequest) return;
+    renderSearchResults(searchLoaded, searchQuery !== '', searchHasMore);
+    const note = document.createElement('p');
+    note.className = 'error';
+    note.textContent = 'Could not load more: ' + err.message;
+    $('#searchResults').appendChild(note);
+  }
+}
 
 async function search(event) {
   if (event) event.preventDefault();
@@ -600,7 +630,10 @@ async function search(event) {
   try {
     const data = await apiJson('/scan-sessions' + (filtered ? '?' + params.toString() : ''));
     if (request !== searchRequest) return;
-    renderSearchResults(data.sessions || [], filtered);
+    searchLoaded = data.sessions || [];
+    searchHasMore = !!data.has_more;
+    searchQuery = params.toString();
+    renderSearchResults(searchLoaded, filtered, searchHasMore);
   } catch (err) {
     if (request !== searchRequest) return;
     renderError(container, 'Search failed: ' + err.message, () => search());

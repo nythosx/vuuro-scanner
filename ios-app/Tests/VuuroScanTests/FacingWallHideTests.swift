@@ -32,10 +32,10 @@ final class FacingWallHideTests: XCTestCase {
         XCTAssertTrue(front.contains(SIMD3(2, 1.2, -0.5)))
         XCTAssertTrue(front.contains(SIMD3(2, 1.2, 0.2)))
         XCTAssertTrue(front.contains(SIMD3(2, 2.7, 0.1)))
-        XCTAssertFalse(front.contains(SIMD3(2, 1.2, 0.4)))
-        XCTAssertFalse(front.contains(SIMD3(2, 1.2, -0.7)))
+        XCTAssertFalse(front.contains(SIMD3(2, 1.2, 0.7)))
+        XCTAssertFalse(front.contains(SIMD3(2, 1.2, -1.2)))
         XCTAssertFalse(front.contains(SIMD3(5, 1.2, 0)))
-        XCTAssertFalse(front.contains(SIMD3(2, 3.0, 0)))
+        XCTAssertFalse(front.contains(SIMD3(2, 3.3, 0)))
     }
 
     func testOnlyTheWallBetweenTheCameraAndTheRoomIsHidden() {

@@ -3,6 +3,7 @@ import Foundation
 enum CeilingCut {
     static let highMarginM: Float = 0.15
     static let beyondMarginM: Float = 0.02
+    static let beyondCutMarginM: Float = 0.15
     static let smoothRounds = 90
     static let lambda: Float = 0.5
     static let mu: Float = -0.53
@@ -42,6 +43,23 @@ enum CeilingCut {
                 continue
             }
             remove[face] = above(a, levels) && above(b, levels) && above(c, levels)
+        }
+        return remove
+    }
+
+    static func beyondCeiling(world: [Float], triangles: [UInt32], alive: [Bool], levels: CeilingLine.Levels) -> [Bool] {
+        let count = triangles.count / 3
+        var remove = [Bool](repeating: false, count: count)
+        for face in 0..<count where alive[face] {
+            var all = true
+            for corner in 0..<3 {
+                let p = point(world, triangles[face * 3 + corner])
+                guard let top = levels.height(x: p.x, y: p.y, z: p.z), p.y > top + beyondCutMarginM else {
+                    all = false
+                    break
+                }
+            }
+            remove[face] = all
         }
         return remove
     }

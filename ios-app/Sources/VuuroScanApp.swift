@@ -23,6 +23,7 @@ struct VuuroScanApp: App {
         #endif
         DispatchQueue.global(qos: .utility).async {
             KeychainTokenStore.resetIfReinstalled()
+            LidarCaptureLibrary.sweepStaleZips()
         }
     }
 

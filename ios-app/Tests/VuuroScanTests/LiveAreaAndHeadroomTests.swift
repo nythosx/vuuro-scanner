@@ -60,6 +60,20 @@ final class LiveAreaAndHeadroomTests: XCTestCase {
         XCTAssertEqual(share, 0.7, accuracy: 0.0001)
     }
 
+    func testHeadroomIsUnknownWhenTooMuchFloorHasNoCeilingReading() throws {
+        var cells: Set<CoverageCell> = []
+        var ceiling: [CoverageCell: Float] = [:]
+        for x in 0..<10 {
+            for z in 0..<4 {
+                let cell = CoverageCell(x: Int32(x), z: Int32(z))
+                cells.insert(cell)
+                ceiling[cell] = x < 3 ? 1.1 : 2.6
+            }
+        }
+        XCTAssertNotNil(ScanCoverageGrid.headroomShare(cells: cells, ceilingLow: ceiling, floorY: 0, unmeasuredFloorCells: 10))
+        XCTAssertNil(ScanCoverageGrid.headroomShare(cells: cells, ceilingLow: ceiling, floorY: 0, unmeasuredFloorCells: 40))
+    }
+
     func testHeadroomNeedsEnoughMeasuredCells() {
         let cell = CoverageCell(x: 0, z: 0)
         XCTAssertNil(ScanCoverageGrid.headroomShare(cells: [cell], ceilingLow: [cell: 2.5], floorY: 0))

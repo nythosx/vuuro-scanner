@@ -1204,7 +1204,7 @@ struct MultiRoomCaptureFlowView: View {
         if let joinId = continueState.joinTargetGroupId {
             export.joinedToGroupId = joinId
         }
-        guard export.hasUsableFloorOutline else { return }
+        guard existingSession == nil, export.hasUsableFloorOutline else { return }
         let roomFloor = coordinator.floor(forRoomAt: index).trimmingCharacters(in: .whitespacesAndNewlines)
         let previous = earlyPlanTask
         earlyPlanTask = Task {
@@ -1227,6 +1227,7 @@ struct MultiRoomCaptureFlowView: View {
                 session = try await client.createSession(identity: identity.withFloor(capturedFloor))
             } catch {
                 DiagnosticsLog.shared.record("Floor plan not sent after room \(roomNumber), it goes up at Finish: the scan could not be created: \(error.localizedDescription)", category: .error)
+                VuuroToast.shared.show(vuuroLocalized(Self.earlyPlanNotSentNotice))
                 return
             }
             earlyPlan = EarlyPlanUpload(session: session, floorPlan: nil, uploadedAreas: [])
@@ -1248,9 +1249,14 @@ struct MultiRoomCaptureFlowView: View {
         }
         let bodyJSON: Data
         do {
-            bodyJSON = try client.encodeCaptureBody(capture: export, location: capturedLocation, floor: floor)
+            let encoder = client
+            let location = capturedLocation
+            bodyJSON = try await Task.detached(priority: .utility) {
+                try encoder.encodeCaptureBody(capture: export, location: location, floor: floor)
+            }.value
         } catch {
             DiagnosticsLog.shared.record("Floor plan not sent after room \(roomNumber), it goes up at Finish: \(error.localizedDescription)", category: .error)
+            VuuroToast.shared.show(vuuroLocalized(Self.earlyPlanNotSentNotice))
             return
         }
         do {
@@ -1283,8 +1289,11 @@ struct MultiRoomCaptureFlowView: View {
                 earlyPlan = EarlyPlanUpload(session: session, floorPlan: nil, uploadedAreas: [])
             }
             DiagnosticsLog.shared.record("Floor plan not sent after room \(roomNumber), it goes up at Finish: \(error.localizedDescription)", category: .error)
+            VuuroToast.shared.show(vuuroLocalized(Self.earlyPlanNotSentNotice))
         }
     }
+
+    private static let earlyPlanNotSentNotice = "The floor plan is not sent yet. It goes up when you finish."
 
     @MainActor
     private func replaceEarlyPlan(

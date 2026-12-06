@@ -79,6 +79,17 @@ final class CeilingCutTests: XCTestCase {
         XCTAssertEqual(cut, [true, true, false, false])
     }
 
+    func testViewerHidesFlatPiecesNearTheCeilingAndWallPiecesOnlyAboveIt() throws {
+        let levels = try slopedLevels()
+        let top = slope(2)
+        let flatNear = [SIMD3<Float>(1.9, top - 0.2, 1.9), SIMD3<Float>(2.1, top - 0.2, 1.9), SIMD3<Float>(2.1, top - 0.2, 2.1)]
+        XCTAssertTrue(FacingWallHide.isCeilingZone(flatNear, levels))
+        let wallNear = [SIMD3<Float>(1.9, top - 0.4, 2), SIMD3<Float>(2.1, top - 0.4, 2), SIMD3<Float>(2.1, top - 0.1, 2)]
+        XCTAssertFalse(FacingWallHide.isCeilingZone(wallNear, levels))
+        let wallAbove = [SIMD3<Float>(1.9, top + 0.3, 2), SIMD3<Float>(2.1, top + 0.3, 2), SIMD3<Float>(2.1, top + 0.6, 2)]
+        XCTAssertTrue(FacingWallHide.isCeilingZone(wallAbove, levels))
+    }
+
     func testWallFaceThatOnlyReachesPastTheCeilingIsKept() throws {
         let levels = try slopedLevels()
         var mesh = Mesh()
@@ -121,7 +132,7 @@ final class CeilingCutTests: XCTestCase {
         XCTAssertLessThan(jaggedAfter, jaggedBefore / 4)
     }
 
-    func testWebFileLeavesOutAStripAboveTheCeiling() throws {
+    func testWebFileLeavesOutAStripAboveTheCeilingButKeepsTheCeilingSurface() throws {
         var groups: [(UInt8, [Float])] = []
         var ceiling: [Float] = []
         for i in 0..<40 {

@@ -128,7 +128,7 @@ final class ScanSessionRepository
         return '%' . addcslashes(trim($value), '\%_') . '%';
     }
 
-    public function findByFilters(?string $propertyId, ?string $unitId, ?string $organisationId, int $limit = 100): array
+    public function findByFilters(?string $propertyId, ?string $unitId, ?string $organisationId, int $limit = 100, int $offset = 0): array
     {
         $conditions = [];
         $params = [];
@@ -148,12 +148,13 @@ final class ScanSessionRepository
         $where = $conditions === [] ? '' : 'WHERE ' . implode(' AND ', $conditions);
         $stmt = $this->db->prepare(
             "SELECT id, property_id, unit_id, organisation_id, purpose, status, created_at, expires_at, occupied, default_floor
-             FROM scan_sessions $where ORDER BY created_at DESC, rowid DESC LIMIT :limit"
+             FROM scan_sessions $where ORDER BY created_at DESC, rowid DESC LIMIT :limit OFFSET :offset"
         );
         foreach ($params as $key => $value) {
             $stmt->bindValue(":$key", $value, PDO::PARAM_STR);
         }
         $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+        $stmt->bindValue(':offset', max(0, $offset), PDO::PARAM_INT);
         $stmt->execute();
         return array_map(
             static fn (array $row) => [...$row, 'occupied' => (bool) $row['occupied']],

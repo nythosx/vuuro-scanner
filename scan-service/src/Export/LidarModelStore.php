@@ -226,6 +226,11 @@ final class LidarModelStore
 
     private function forgetKtx2(string $sessionId): void
     {
+        foreach (glob($this->dir($sessionId) . '/highlight*') ?: [] as $stale) {
+            if (is_file($stale)) {
+                @unlink($stale);
+            }
+        }
         foreach ([self::KTX2, self::KTX2_PART, self::KTX2_STATUS] as $name) {
             $path = $this->dir($sessionId) . '/' . $name;
             if (is_file($path)) {

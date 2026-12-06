@@ -2,6 +2,7 @@ import * as THREE from './vendor/three/three.module.min.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { KTX2Loader } from './vendor/three/KTX2Loader.js';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
+import * as LiveRoute from './tour-live-route.js';
 
 var CEILING_CLASS = 3;
 var CEILING_TINT = 0xa8a59f;
@@ -17,6 +18,10 @@ var CAP_CELL_M = 0.2;
 var CAP_CLOSE_CELLS = 2;
 var CAP_BEHIND_M = 0.03;
 var CAP_MAX_CELLS = 400000;
+var CEIL_HIDE_M = 0.5;
+var CEIL_FLOOR_GUARD_M = 0.5;
+var CEIL_NONE_M = 1000000;
+var CEIL_BEYOND_M = 0.02;
 var OCCLUSION_IDLE_MS = 250;
 var OCCLUSION_SLOW_MS = 60;
 var OCCLUSION_GAP_M = 0.15;
@@ -44,6 +49,29 @@ var FLOOR_NORMAL_Y = 0.7;
 var STAND_STEP_M = 0.35;
 var WALK_GAP_M = 0.8;
 var WALK_FOV_DEFAULT = 65;
+var WALK_SPEED_MS = 1.5;
+var WALK_RUN_FACTOR = 2;
+var WALK_TURN_RAD_S = 1.6;
+var WALK_PROBE_MS = 70;
+var WALK_SIDE_ANGLE = 0.55;
+var WALK_SLIDE_ANGLE = 1.2;
+var WALK_LOOKAHEAD_M = 0.5;
+var WALK_HINT_MS = 6000;
+var FLIGHT_BASE_MS = 1500;
+var FLIGHT_MS_PER_M = 220;
+var FLIGHT_MAX_MS = 3600;
+var FLIGHT_LIFT_RATIO = 0.3;
+var FLIGHT_LIFT_MAX_M = 6;
+var LIVE_LOOK_MS = 9000;
+var LIVE_SWEEP_RAD = Math.PI * 1.5;
+var WALK_PITCH_START = -0.1;
+var LIVE_END_MS = 3500;
+var LIVE_INSET_M = 0.9;
+var LIVE_AHEAD_M = 2.5;
+var LIVE_SPEED_MS = 1.4;
+var LIVE_RAMP_S = 1.5;
+var LIVE_TURN_RATE = 3;
+var LIVE_MAX_TURN_RAD_S = 70 * Math.PI / 180;
 var ORBIT_BACK_M = 3.5;
 var ORBIT_UP_M = 3.2;
 var PICK_VERTEX = ['varying vec3 vP;', 'void main() {', '  vec4 mv = modelViewMatrix * vec4(position, 1.0);', '  vP = mv.xyz;', '  gl_Position = projectionMatrix * mv;', '}'].join(String.fromCharCode(10));
@@ -152,6 +180,18 @@ function classOf(material) {
   return typeof data.class === 'number' ? data.class : null;
 }
 
+var CEIL_DECLARE = ['uniform sampler2D uCeilTex;', 'uniform vec4 uCeilGrid;', 'uniform float uCeilOn;'].join('\n');
+var CEIL_TEST = [
+  'if (uCeilOn > 0.5) {',
+  '  ivec2 ceilCell = ivec2(int(floor(vHideWorld.x / ' + CAP_CELL_M.toFixed(3) + ')) - int(uCeilGrid.x), int(floor(vHideWorld.z / ' + CAP_CELL_M.toFixed(3) + ')) - int(uCeilGrid.y));',
+  '  if (ceilCell.x >= 0 && ceilCell.y >= 0 && ceilCell.x < int(uCeilGrid.z) && ceilCell.y < int(uCeilGrid.w)) {',
+  '    vec2 ceilLevel = texelFetch(uCeilTex, ceilCell, 0).rg;',
+  '    vec3 ceilNormal = normalize(cross(dFdx(vHideWorld), dFdy(vHideWorld)));',
+  '    float ceilLimit = abs(ceilNormal.y) >= 0.5 ? ceilLevel.r - ' + CEIL_HIDE_M.toFixed(3) + ' : ceilLevel.r + ' + CEIL_BEYOND_M.toFixed(3) + ';',
+  '    if (vHideWorld.y > ceilLimit && vHideWorld.y > ceilLevel.g + ' + CEIL_FLOOR_GUARD_M.toFixed(3) + ') { discard; }',
+  '  }',
+  '}'
+].join('\n');
 var HIDE_DECLARE = ['uniform vec4 uHideA[' + HIDE_SLOTS + '];', 'uniform vec4 uHideB[' + HIDE_SLOTS + '];', 'uniform vec3 uHideC[' + HIDE_SLOTS + '];', 'varying vec3 vHideWorld;'].join('\n');
 var HIDE_TEST = [
   'for (int i = 0; i < ' + HIDE_SLOTS + '; i++) {',
@@ -172,19 +212,23 @@ function patchHide(material, uniforms) {
     shader.uniforms.uHideA = uniforms.uHideA;
     shader.uniforms.uHideB = uniforms.uHideB;
     shader.uniforms.uHideC = uniforms.uHideC;
+    shader.uniforms.uCeilTex = uniforms.uCeilTex;
+    shader.uniforms.uCeilGrid = uniforms.uCeilGrid;
+    shader.uniforms.uCeilOn = uniforms.uCeilOn;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHideWorld;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHideWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + HIDE_DECLARE)
-      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + HIDE_TEST);
+      .replace('#include <common>', '#include <common>\n' + HIDE_DECLARE + '\n' + CEIL_DECLARE)
+      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + HIDE_TEST + '\n' + CEIL_TEST);
   };
-  material.customProgramCacheKey = function () { return 'wallhide' + HIDE_SLOTS; };
+  material.customProgramCacheKey = function () { return 'wallhide' + HIDE_SLOTS + 'ceil'; };
   material.needsUpdate = true;
 }
 
 function buildCeilingCap(parts) {
   var floorCells = {};
+  var floorLow = {};
   var ceilingTop = {};
   var minX = Infinity;
   var minZ = Infinity;
@@ -218,6 +262,7 @@ function buildCeilingCap(parts) {
       var key = Math.floor(cx / CAP_CELL_M) + ',' + Math.floor(cz / CAP_CELL_M);
       if (part.classId === FLOOR_CLASS) {
         floorCells[key] = true;
+        floorLow[key] = Math.min(floorLow[key] === undefined ? Infinity : floorLow[key], cy);
       } else {
         ceilingTop[key] = Math.max(ceilingTop[key] === undefined ? -Infinity : ceilingTop[key], top);
         any = true;
@@ -252,6 +297,19 @@ function buildCeilingCap(parts) {
   inside = closeCells(inside, w, h, CAP_CLOSE_CELLS);
   fillEnclosed(inside, w, h);
   spreadHeights(inside, height, w, h);
+  var field = new Float32Array(w * h * 2);
+  for (var f = 0; f < w * h; f++) {
+    field[f * 2] = inside[f] && isFinite(height[f]) ? height[f] : CEIL_NONE_M;
+    field[f * 2 + 1] = -CEIL_NONE_M;
+  }
+  Object.keys(floorLow).forEach(function (key) {
+    var ij = key.split(',');
+    field[((Number(ij[1]) - j0) * w + (Number(ij[0]) - i0)) * 2 + 1] = floorLow[key];
+  });
+  var fieldTexture = new THREE.DataTexture(field, w, h, THREE.RGFormat, THREE.FloatType);
+  fieldTexture.minFilter = THREE.NearestFilter;
+  fieldTexture.magFilter = THREE.NearestFilter;
+  fieldTexture.needsUpdate = true;
 
   var vertexHeight = function (vi, vj) {
     var sum = 0;
@@ -294,6 +352,7 @@ function buildCeilingCap(parts) {
   var tint = new THREE.MeshLambertMaterial({ color: CEILING_TINT, side: THREE.DoubleSide });
   var cap = new THREE.Mesh(geometry, tint);
   cap.userData.tint = tint;
+  cap.userData.field = { texture: fieldTexture, grid: new THREE.Vector4(i0, j0, w, h) };
   return cap;
 }
 
@@ -720,9 +779,6 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
   this.loadPlan = loadPlan;
   this.planRoot = null;
   this.planWalls = [];
-  this.planPath = null;
-  this.pathBar = null;
-  this.pathMarker = null;
   this.disposed = false;
   this.showCeiling = false;
   this.showLabels = true;
@@ -771,7 +827,18 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
   this.clay = new THREE.MeshLambertMaterial({ color: 0xd1d1d1, side: THREE.DoubleSide });
   this.wire = new THREE.MeshBasicMaterial({ color: 0x7373ff, wireframe: true });
   this.hideSlabs = [];
-  this.hideUniforms = { uHideA: { value: [] }, uHideB: { value: [] }, uHideC: { value: [] } };
+  var emptyField = new THREE.DataTexture(new Float32Array([CEIL_NONE_M, -CEIL_NONE_M]), 1, 1, THREE.RGFormat, THREE.FloatType);
+  emptyField.needsUpdate = true;
+  var capField = this.ceilingCap && this.ceilingCap.userData.field ? this.ceilingCap.userData.field : null;
+  this.ceilingFieldTextures = capField ? [capField.texture, emptyField] : [emptyField];
+  this.hideUniforms = {
+    uHideA: { value: [] },
+    uHideB: { value: [] },
+    uHideC: { value: [] },
+    uCeilTex: { value: capField ? capField.texture : emptyField },
+    uCeilGrid: { value: capField ? capField.grid : new THREE.Vector4(0, 0, 1, 1) },
+    uCeilOn: { value: 0 }
+  };
   for (var slot = 0; slot < HIDE_SLOTS; slot++) {
     this.hideUniforms.uHideA.value.push(new THREE.Vector4());
     this.hideUniforms.uHideB.value.push(new THREE.Vector4());
@@ -879,17 +946,26 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
   }
   this.buildBar();
   this.buildWalkButton();
+  this.buildWalkPad();
   this.buildReel(matched, rooms, options);
   if (options && typeof options.enterRoom === 'number') {
-    this.enterRoom(options.enterRoom, matched, Array.isArray(rooms) ? rooms.length : 0);
+    var entering = options.enterRoom;
+    window.requestAnimationFrame(function () {
+      if (!self.disposed && !self.flyIntoRoom(entering)) {
+        self.enterRoom(entering, matched, Array.isArray(rooms) ? rooms.length : 0);
+      }
+    });
   }
   if (!planOnly && this.loadPlan) {
     this.planLoad = this.loadPlan();
-    this.planLoad.then(function (gltf) { self.setupHide(gltf); }, function () { self.planLoad = null; });
+    this.planLoad.then(function (gltf) { self.setupHide(gltf); self.syncPhotosButton(); }, function () { self.planLoad = null; });
   }
   var loop = function () {
     self.frameId = requestAnimationFrame(loop);
-    self.controls.update();
+    if (!self.updateFlight()) {
+      self.controls.update();
+    }
+    self.updateLive();
     self.updateWalk();
     self.updatePlanWalls();
     self.updateHide();
@@ -988,8 +1064,7 @@ Viewer.prototype.openRoomFromDrawing = function (roomIndex, photoIndex) {
     }
   }
   this.closeDrawing();
-  var room = this.reelRooms ? this.reelRooms[roomIndex] : null;
-  if (typeof photoIndex === 'number' && room && Array.isArray(room.photos) && room.photos.length > 0) {
+  if (typeof photoIndex === 'number' && this.roomPhotos(roomIndex).length > 0) {
     this.openReelPhoto(roomIndex, photoIndex);
   }
 };
@@ -1002,15 +1077,13 @@ Viewer.prototype.applyLayer = function () {
   }
   this.hemi.intensity = plan ? PLAN_HEMI : SCAN_HEMI;
   this.sun.intensity = plan ? PLAN_SUN : SCAN_SUN;
-  if (this.pathBar) {
-    this.pathBar.hidden = !plan;
-  }
   this.apply();
 };
 
 Viewer.prototype.setupPlan = function () {
   var self = this;
   this.planWalls = [];
+  this.liveLoopData = null;
   this.planRoot.traverse(function (object) {
     var data = object.userData || {};
     if (object.isMesh && data.wall && data.inward && data.mid) {
@@ -1018,55 +1091,12 @@ Viewer.prototype.setupPlan = function () {
       self.planWalls.push({ mesh: object, mid: data.mid, inward: data.inward, fade: 1 });
     }
   });
-  var extras = this.planRoot.userData || {};
-  var points = Array.isArray(extras.path) ? extras.path.filter(function (p) { return Array.isArray(p) && p.length >= 6; }) : [];
-  if (points.length < 2) {
-    return;
-  }
-  this.planPath = { points: points, total: Math.max(Number(extras.path_total) || points.length, points.length) };
-  var marker = new THREE.Group();
-  var material = new THREE.MeshBasicMaterial({ color: 0x6b5bff, depthTest: false, transparent: true });
-  var body = new THREE.Mesh(new THREE.SphereGeometry(0.1, 16, 12), material);
-  var cone = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.28, 12), material);
-  cone.rotation.x = Math.PI / 2;
-  cone.position.z = 0.22;
-  body.renderOrder = 10;
-  cone.renderOrder = 10;
-  marker.add(body);
-  marker.add(cone);
-  this.pathMarker = marker;
-  this.planRoot.add(marker);
-  var bar = document.createElement('div');
-  bar.className = 'tour-model-path';
-  var slider = document.createElement('input');
-  slider.type = 'range';
-  slider.min = '0';
-  slider.max = String(points.length - 1);
-  slider.value = '0';
-  slider.step = '1';
-  slider.setAttribute('data-model-path', 'slider');
-  var label = document.createElement('span');
-  label.className = 'tour-model-path-label';
-  bar.appendChild(slider);
-  bar.appendChild(label);
-  var update = function () { self.showPathPoint(Number(slider.value), label); };
-  slider.addEventListener('input', update);
-  this.stage.appendChild(bar);
-  this.pathBar = bar;
-  update();
-};
-
-Viewer.prototype.showPathPoint = function (index, label) {
-  var path = this.planPath;
-  var point = path.points[Math.max(0, Math.min(index, path.points.length - 1))];
-  this.pathMarker.position.set(point[1], point[2], point[3]);
-  this.pathMarker.rotation.y = Math.atan2(point[4], point[5]);
-  var count = Math.round(index * (path.total - 1) / Math.max(path.points.length - 1, 1)) + 1;
-  label.textContent = t('model_path_label', { n: count, total: path.total });
 };
 
 Viewer.prototype.setupHide = function (gltf) {
   var slabs = [];
+  this.planScene = gltf.scene;
+  this.liveLoopData = null;
   gltf.scene.updateMatrixWorld(true);
   var point = new THREE.Vector3();
   gltf.scene.traverse(function (object) {
@@ -1125,8 +1155,9 @@ Viewer.prototype.updatePlanWalls = function () {
     return;
   }
   var camera = this.camera.position;
+  var walking = this.nav === 'walk';
   this.planWalls.forEach(function (wall) {
-    var outside = (camera.x - wall.mid[0]) * wall.inward[0] + (camera.z - wall.mid[1]) * wall.inward[1] < -0.05;
+    var outside = !walking && (camera.x - wall.mid[0]) * wall.inward[0] + (camera.z - wall.mid[1]) * wall.inward[1] < -0.05;
     var target = outside ? 0 : 1;
     wall.fade += (target - wall.fade) * 0.25;
     if (Math.abs(target - wall.fade) < 0.02) {
@@ -1150,6 +1181,7 @@ Viewer.prototype.apply = function () {
     part.mesh.material = self.mode === 'photo' ? part.photo : self.mode === 'clay' ? self.clay : self.wire;
     part.mesh.visible = part.classId !== CEILING_CLASS || self.showCeiling || self.mode === 'mesh';
   });
+  this.hideUniforms.uCeilOn.value = this.ceilingCap && this.renderer.capabilities.isWebGL2 && !this.showCeiling && this.mode !== 'mesh' ? 1 : 0;
   if (this.ceilingCap) {
     this.ceilingCap.visible = this.showCeiling && this.mode !== 'mesh';
     this.ceilingCap.material = this.mode === 'clay' ? this.clay : this.ceilingCap.userData.tint;
@@ -1289,6 +1321,10 @@ Viewer.prototype.renderPick = function (camera, withNormal) {
   }
   this.reticle.visible = false;
   this.marker.visible = false;
+  var wallShown = this.layer === 'plan' && this.planWalls ? this.planWalls.map(function (wall) { return wall.mesh.visible; }) : null;
+  if (wallShown) {
+    this.planWalls.forEach(function (wall) { wall.mesh.visible = true; });
+  }
   scene.background = null;
   renderer.setClearColor(0xffffff, 1);
   var side = this.layer === 'plan' ? THREE.DoubleSide : THREE.FrontSide;
@@ -1300,6 +1336,9 @@ Viewer.prototype.renderPick = function (camera, withNormal) {
   scene.overrideMaterial = null;
   renderer.setRenderTarget(null);
   renderer.setClearColor(clear, clearAlpha);
+  if (wallShown) {
+    this.planWalls.forEach(function (wall, index) { wall.mesh.visible = wallShown[index]; });
+  }
   scene.background = background;
   this.reticle.visible = shownReticle;
   this.marker.visible = shownMarker;
@@ -1552,6 +1591,222 @@ Viewer.prototype.setupWalk = function (canvas, center, box) {
   canvas.addEventListener('pointerleave', leave);
   canvas.addEventListener('wheel', wheel, { passive: false });
   this.walkListeners = { down: down, move: move, up: up, wheel: wheel, leave: leave };
+  this.setupWalkKeys();
+};
+
+Viewer.prototype.setupWalkKeys = function () {
+  var self = this;
+  this.walkKeys = {};
+  this.walkProbe = null;
+  this.walkClock = performance.now();
+  var codes = { KeyW: 'f', ArrowUp: 'f', KeyS: 'b', ArrowDown: 'b', KeyA: 'l', KeyD: 'r', ArrowLeft: 'tl', ArrowRight: 'tr', ShiftLeft: 'run', ShiftRight: 'run' };
+  var typing = function (event) {
+    var node = event.target;
+    return node && node.tagName && (/^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName) || node.isContentEditable === true);
+  };
+  var keydown = function (event) {
+    if (self.nav !== 'walk' || self.disposed || typing(event) || event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    var key = codes[event.code];
+    if (!key) {
+      return;
+    }
+    event.preventDefault();
+    self.stopReelPlay();
+    self.walkKeys[key] = true;
+    self.glide = null;
+    self.hideWalkHint();
+  };
+  var keyup = function (event) {
+    var key = codes[event.code];
+    if (key) {
+      delete self.walkKeys[key];
+    }
+  };
+  var clear = function () {
+    self.walkKeys = {};
+  };
+  document.addEventListener('keydown', keydown);
+  document.addEventListener('keyup', keyup);
+  window.addEventListener('blur', clear);
+  this.walkKeyListeners = { keydown: keydown, keyup: keyup, blur: clear };
+};
+
+Viewer.prototype.buildWalkPad = function () {
+  var self = this;
+  var pad = document.createElement('div');
+  pad.className = 'tour-model-pad';
+  pad.hidden = true;
+  var layout = [
+    ['f', 'walk_forward', '▲', 'is-forward'],
+    ['l', 'walk_left', '◀', 'is-left'],
+    ['b', 'walk_back', '▼', 'is-back'],
+    ['r', 'walk_right', '▶', 'is-right']
+  ];
+  layout.forEach(function (item) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'tour-model-pad-key ' + item[3];
+    button.textContent = item[2];
+    button.setAttribute('aria-label', t(item[1]));
+    var release = function () {
+      delete self.walkKeys[item[0]];
+      button.classList.remove('is-held');
+    };
+    button.addEventListener('pointerdown', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      self.stopReelPlay();
+      button.setPointerCapture(event.pointerId);
+      self.walkKeys[item[0]] = true;
+      self.glide = null;
+      self.hideWalkHint();
+      button.classList.add('is-held');
+    });
+    button.addEventListener('pointerup', release);
+    button.addEventListener('pointercancel', release);
+    button.addEventListener('lostpointercapture', release);
+    pad.appendChild(button);
+  });
+  this.stage.appendChild(pad);
+  this.walkPad = pad;
+  var hint = document.createElement('div');
+  hint.className = 'tour-model-walk-hint';
+  hint.hidden = true;
+  hint.textContent = t('walk_hint');
+  this.stage.appendChild(hint);
+  this.walkHint = hint;
+  var badge = document.createElement('div');
+  badge.className = 'tour-model-live-badge';
+  badge.hidden = true;
+  badge.setAttribute('role', 'status');
+  this.stage.appendChild(badge);
+  this.liveBadge = badge;
+};
+
+Viewer.prototype.showLiveBadge = function (key, ms) {
+  var badge = this.liveBadge;
+  if (!badge) {
+    return;
+  }
+  window.clearTimeout(this.liveBadgeTimer);
+  badge.textContent = t(key);
+  badge.classList.toggle('is-live', key === 'live_on');
+  badge.hidden = false;
+  if (ms) {
+    var self = this;
+    this.liveBadgeTimer = window.setTimeout(function () { self.hideLiveBadge(); }, ms);
+  }
+};
+
+Viewer.prototype.hideLiveBadge = function () {
+  window.clearTimeout(this.liveBadgeTimer);
+  if (this.liveBadge) {
+    this.liveBadge.hidden = true;
+  }
+};
+
+Viewer.prototype.showWalkHint = function () {
+  if (!this.walkHint || this.walkHintShown || this.live) {
+    return;
+  }
+  this.walkHintShown = true;
+  var self = this;
+  this.walkHint.hidden = false;
+  window.clearTimeout(this.walkHintTimer);
+  this.walkHintTimer = window.setTimeout(function () { self.hideWalkHint(); }, WALK_HINT_MS);
+};
+
+Viewer.prototype.hideWalkHint = function () {
+  if (this.walkHint) {
+    this.walkHint.hidden = true;
+  }
+  window.clearTimeout(this.walkHintTimer);
+};
+
+Viewer.prototype.freeDistance = function (dir, eye) {
+  var far = WALK_GAP_M + WALK_LOOKAHEAD_M;
+  var free = far;
+  var probe = new THREE.Vector3();
+  var offsets = [0, WALK_SIDE_ANGLE, -WALK_SIDE_ANGLE];
+  for (var i = 0; i < offsets.length; i++) {
+    var c = Math.cos(offsets[i]);
+    var s = Math.sin(offsets[i]);
+    probe.set(dir.x * c - dir.z * s, 0, dir.x * s + dir.z * c);
+    var hit = this.gpuRay(eye, probe, far, false);
+    if (hit) {
+      free = Math.min(free, hit.distance * c - WALK_GAP_M);
+    }
+  }
+  return Math.max(0, free);
+};
+
+Viewer.prototype.floorAhead = function (dir, ahead) {
+  var spot = new THREE.Vector3(this.stand.x + dir.x * ahead, this.stand.y + WALK_EYE_M, this.stand.z + dir.z * ahead);
+  var hit = this.gpuRay(spot, new THREE.Vector3(0, -1, 0), WALK_EYE_M + STAND_STEP_M, false);
+  if (!hit || Math.abs(hit.point.y - this.stand.y) > STAND_STEP_M) {
+    return null;
+  }
+  return hit.point.y;
+};
+
+Viewer.prototype.probeWalk = function (dir) {
+  var eye = new THREE.Vector3(this.stand.x, this.stand.y + WALK_EYE_M, this.stand.z);
+  var free = this.freeDistance(dir, eye);
+  var useDir = dir;
+  var scale = 1;
+  if (free < 0.04) {
+    var best = 0;
+    var turn = [WALK_SLIDE_ANGLE, -WALK_SLIDE_ANGLE];
+    for (var i = 0; i < turn.length; i++) {
+      var c = Math.cos(turn[i]);
+      var s = Math.sin(turn[i]);
+      var side = new THREE.Vector3(dir.x * c - dir.z * s, 0, dir.x * s + dir.z * c);
+      var room = this.freeDistance(side, eye);
+      if (room > best) {
+        best = room;
+        useDir = side;
+      }
+    }
+    free = best;
+    scale = 0.5;
+  }
+  var floorY = free > 0.02 ? this.floorAhead(useDir, Math.min(free, WALK_LOOKAHEAD_M)) : null;
+  if (floorY === null) {
+    free = 0;
+  }
+  this.walkProbe = { dir: useDir, want: dir.clone(), free: free, floorY: floorY === null ? this.stand.y : floorY, scale: scale, at: performance.now() };
+};
+
+Viewer.prototype.stepWalk = function (dt) {
+  var keys = this.walkKeys;
+  var forward = (keys.f ? 1 : 0) - (keys.b ? 1 : 0);
+  var strafe = (keys.r ? 1 : 0) - (keys.l ? 1 : 0);
+  var turn = (keys.tr ? 1 : 0) - (keys.tl ? 1 : 0);
+  if (turn !== 0) {
+    this.yaw -= turn * WALK_TURN_RAD_S * dt;
+    this.save();
+  }
+  if (forward === 0 && strafe === 0) {
+    this.walkProbe = null;
+    return;
+  }
+  var dir = new THREE.Vector3(-Math.sin(this.yaw) * forward + Math.cos(this.yaw) * strafe, 0, -Math.cos(this.yaw) * forward - Math.sin(this.yaw) * strafe).normalize();
+  var probe = this.walkProbe;
+  if (!probe || performance.now() - probe.at > WALK_PROBE_MS || probe.want.dot(dir) < 0.98) {
+    this.probeWalk(dir);
+    probe = this.walkProbe;
+  }
+  var step = Math.min(WALK_SPEED_MS * (keys.run ? WALK_RUN_FACTOR : 1) * probe.scale * dt, probe.free);
+  if (step <= 0) {
+    return;
+  }
+  probe.free -= step;
+  this.stand.x += probe.dir.x * step;
+  this.stand.z += probe.dir.z * step;
+  this.stand.y += (probe.floorY - this.stand.y) * Math.min(1, dt * 8);
+  this.save();
 };
 
 Viewer.prototype.buildWalkButton = function () {
@@ -1564,7 +1819,7 @@ Viewer.prototype.buildWalkButton = function () {
   btn.setAttribute('aria-label', t('model_nav_walk'));
   btn.setAttribute('data-tip', t('model_nav_walk'));
   btn.setAttribute('data-model-nav', 'walk');
-  btn.addEventListener('click', function () { self.setNav(self.nav === 'walk' ? 'orbit' : 'walk'); });
+  btn.addEventListener('click', function () { self.toggleWalk(); });
   this.stage.appendChild(btn);
   this.walkButton = btn;
   this.syncWalkButton();
@@ -1574,7 +1829,7 @@ Viewer.prototype.syncWalkButton = function () {
   if (!this.walkButton) {
     return;
   }
-  var walking = this.nav === 'walk';
+  var walking = this.nav === 'walk' && !this.live;
   this.walkButton.classList.toggle('is-active', walking);
   this.walkButton.setAttribute('aria-pressed', walking ? 'true' : 'false');
   this.walkButton.setAttribute('aria-label', t(walking ? 'model_nav_orbit' : 'model_nav_walk'));
@@ -1626,8 +1881,16 @@ Viewer.prototype.setNav = function (nav) {
     this.hasStand = true;
   }
   this.nav = nav;
+  this.walkKeys = {};
+  this.walkProbe = null;
+  if (this.walkPad) {
+    this.walkPad.hidden = nav !== 'walk' || !!this.live;
+  }
   if (nav === 'walk') {
     this.closeDrawing();
+    this.showWalkHint();
+  } else {
+    this.hideWalkHint();
   }
   this.showCeiling = nav === 'walk';
   this.apply();
@@ -1648,20 +1911,17 @@ Viewer.prototype.setNav = function (nav) {
       this.marker.visible = true;
       this.marker.position.copy(this.stand);
       this.marker.rotation.y = this.yaw;
-      var target = this.stand.clone();
-      target.y += 1;
-      var back = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+      var orbit = this.orbitPose();
       this.atHome = false;
-      this.controls.target.copy(target);
-      this.camera.position.copy(target).addScaledVector(back, ORBIT_BACK_M);
-      this.camera.position.y += ORBIT_UP_M;
+      this.controls.target.copy(orbit.target);
+      this.camera.position.copy(orbit.pos);
       this.controls.update();
     }
   }
   this.save();
 };
 
-Viewer.prototype.enterRoom = function (roomIndex, matched, roomCount) {
+Viewer.prototype.roomEntryPose = function (roomIndex, matched, roomCount) {
   var mark = null;
   for (var i = 0; i < matched.length; i++) {
     if (matched[i].room === roomIndex) {
@@ -1670,12 +1930,12 @@ Viewer.prototype.enterRoom = function (roomIndex, matched, roomCount) {
     }
   }
   if (!mark && roomCount !== 1) {
-    return;
+    return null;
   }
   var seed = this.standSeed;
   var center = mark ? new THREE.Vector3(mark[0], mark[1], mark[2]) : seed.center;
-  this.stand.copy(this.clearance(this.defaultStand(center, seed.box)));
-  var eye = new THREE.Vector3(this.stand.x, this.stand.y + WALK_EYE_M, this.stand.z);
+  var stand = this.clearance(this.defaultStand(center, seed.box));
+  var eye = new THREE.Vector3(stand.x, stand.y + WALK_EYE_M, stand.z);
   var dir = new THREE.Vector3();
   var bestYaw = 0;
   var bestRoom = -1;
@@ -1689,10 +1949,360 @@ Viewer.prototype.enterRoom = function (roomIndex, matched, roomCount) {
       bestYaw = yaw;
     }
   }
-  this.yaw = bestYaw;
-  this.pitch = -0.1;
+  return { stand: stand, yaw: bestYaw };
+};
+
+Viewer.prototype.enterRoom = function (roomIndex, matched, roomCount) {
+  var pose = this.roomEntryPose(roomIndex, matched, roomCount);
+  if (!pose) {
+    return;
+  }
+  this.stand.copy(pose.stand);
+  this.yaw = pose.yaw;
+  this.pitch = WALK_PITCH_START;
   this.hasStand = true;
   this.setNav('walk');
+};
+
+Viewer.prototype.orbitPose = function () {
+  var target = this.stand.clone();
+  target.y += 1;
+  var back = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+  var pos = target.clone().addScaledVector(back, ORBIT_BACK_M);
+  pos.y += ORBIT_UP_M;
+  return { pos: pos, target: target };
+};
+
+Viewer.prototype.lookQuaternion = function (position, target) {
+  var probe = new THREE.PerspectiveCamera();
+  probe.position.copy(position);
+  probe.up.set(0, 1, 0);
+  probe.lookAt(target);
+  return probe.quaternion.clone();
+};
+
+Viewer.prototype.cancelFlight = function (snap) {
+  var flight = this.flight;
+  if (!flight) {
+    return;
+  }
+  this.flight = null;
+  if (snap) {
+    flight.commit();
+  }
+};
+
+Viewer.prototype.flyTo = function (pose, commit, done) {
+  this.cancelFlight(true);
+  var camera = this.camera;
+  var distance = camera.position.distanceTo(pose.pos);
+  var fromInside = this.nav === 'walk';
+  if (fromInside) {
+    this.nav = 'orbit';
+    this.walkKeys = {};
+    this.walkProbe = null;
+    this.showCeiling = false;
+    this.apply();
+    this.syncWalkButton();
+    if (this.walkPad) {
+      this.walkPad.hidden = true;
+    }
+  }
+  this.hideWalkHint();
+  this.glide = null;
+  this.reticle.visible = false;
+  this.marker.visible = false;
+  this.controls.enabled = false;
+  this.flight = {
+    fromPos: camera.position.clone(),
+    fromQuat: camera.quaternion.clone(),
+    fromFov: camera.fov,
+    pose: pose,
+    lift: pose.lift && fromInside ? Math.min(FLIGHT_LIFT_MAX_M, distance * FLIGHT_LIFT_RATIO) : 0,
+    start: performance.now(),
+    ms: Math.min(FLIGHT_MAX_MS, FLIGHT_BASE_MS + distance * FLIGHT_MS_PER_M),
+    commit: commit,
+    done: done || null
+  };
+};
+
+Viewer.prototype.updateFlight = function () {
+  var flight = this.flight;
+  if (!flight) {
+    return false;
+  }
+  var k = Math.min(1, (performance.now() - flight.start) / flight.ms);
+  var eased = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+  var camera = this.camera;
+  camera.position.lerpVectors(flight.fromPos, flight.pose.pos, eased);
+  camera.position.y += flight.lift * Math.sin(Math.PI * eased);
+  camera.quaternion.copy(flight.fromQuat).slerp(flight.pose.quat, eased);
+  camera.fov = flight.fromFov + (flight.pose.fov - flight.fromFov) * eased;
+  camera.updateProjectionMatrix();
+  if (k >= 1) {
+    this.flight = null;
+    flight.commit();
+    if (flight.done) {
+      flight.done();
+    }
+  }
+  return true;
+};
+
+Viewer.prototype.flyToStand = function (stand, yaw, done) {
+  var self = this;
+  var landing = stand.clone();
+  if (this.nav === 'walk' && !this.flight) {
+    this.stand.copy(landing);
+    this.yaw = yaw;
+    this.pitch = WALK_PITCH_START;
+    this.hasStand = true;
+    this.hideWalkHint();
+    this.setNav('walk');
+    if (done) {
+      done();
+    }
+    return;
+  }
+  this.flyTo({
+    pos: new THREE.Vector3(landing.x, landing.y + WALK_EYE_M, landing.z),
+    quat: new THREE.Quaternion().setFromEuler(new THREE.Euler(WALK_PITCH_START, yaw, 0, 'YXZ')),
+    fov: this.fov,
+    lift: true
+  }, function () {
+    self.stand.copy(landing);
+    self.yaw = yaw;
+    self.pitch = WALK_PITCH_START;
+    self.hasStand = true;
+    self.setNav('walk');
+  }, done);
+};
+
+Viewer.prototype.flyIntoRoom = function (roomIndex, done) {
+  var pose = this.roomEntryPose(roomIndex, this.reelMatched || [], this.reelRooms ? this.reelRooms.length : 0);
+  if (!pose) {
+    return false;
+  }
+  this.flyToStand(pose.stand, pose.yaw, done);
+  return true;
+};
+
+Viewer.prototype.flyHome = function (done) {
+  var self = this;
+  var home = this.home;
+  this.flyTo({
+    pos: home.position.clone(),
+    quat: this.lookQuaternion(home.position, home.target),
+    fov: 50,
+    lift: false
+  }, function () {
+    self.setNav('orbit');
+    self.atHome = true;
+    self.camera.position.copy(self.home.position);
+    self.controls.target.copy(self.home.target);
+    self.controls.update();
+  }, done);
+};
+
+Viewer.prototype.stayHere = function () {
+  var flying = !!this.flight;
+  this.live = null;
+  this.hideLiveBadge();
+  this.flight = null;
+  if (flying) {
+    var euler = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ');
+    this.stand.set(this.camera.position.x, this.camera.position.y - WALK_EYE_M, this.camera.position.z);
+    this.yaw = euler.y;
+    this.pitch = Math.max(-1.3, Math.min(1.3, euler.x));
+    this.hasStand = true;
+    this.setNav('walk');
+  }
+  if (this.reelPlay) {
+    this.reelPlay.classList.remove('is-active');
+    this.reelPlay.innerHTML = PLAY_ICON;
+    setControlLabel(this.reelPlay, t('model_reel_play'));
+  }
+  if (this.walkPad) {
+    this.walkPad.hidden = this.nav !== 'walk';
+  }
+  this.syncWalkButton();
+};
+
+Viewer.prototype.toggleWalk = function () {
+  if (this.live) {
+    this.stayHere();
+    return;
+  }
+  this.stopReelPlay();
+  this.cancelFlight(true);
+  if (this.nav === 'walk') {
+    var self = this;
+    var orbit = this.orbitPose();
+    this.flyTo({
+      pos: orbit.pos,
+      quat: this.lookQuaternion(orbit.pos, orbit.target),
+      fov: 50,
+      lift: false
+    }, function () { self.setNav('orbit'); });
+    return;
+  }
+  if (this.hasStand) {
+    this.flyToStand(this.stand, this.yaw);
+    return;
+  }
+  var seed = this.standSeed;
+  var forward = this.controls.target.clone().sub(this.camera.position);
+  this.flyToStand(this.clearance(this.defaultStand(seed.center, seed.box)), Math.atan2(-forward.x, -forward.z));
+};
+
+Viewer.prototype.startLive = function () {
+  var queue = [];
+  (this.reelItems || []).forEach(function (item, index) {
+    if (item.kind === 'room' && item.reachable) {
+      queue.push({ room: item.room, index: index });
+    }
+  });
+  if (queue.length === 0) {
+    return false;
+  }
+  this.live = { queue: queue, at: -1, phase: 'fly', start: 0, yaw: 0 };
+  this.hideWalkHint();
+  this.showLiveBadge('live_on', 0);
+  this.syncWalkButton();
+  if (this.walkPad) {
+    this.walkPad.hidden = true;
+  }
+  this.liveNext();
+  return true;
+};
+
+Viewer.prototype.liveNext = function () {
+  var self = this;
+  var live = this.live;
+  if (!live) {
+    return;
+  }
+  live.at += 1;
+  live.phase = 'fly';
+  if (live.at >= live.queue.length) {
+    this.stopReelPlay();
+    this.showLiveBadge('live_end', LIVE_END_MS);
+    return;
+  }
+  var entry = live.queue[live.at];
+  this.markReel(entry.index);
+  var target = this.liveEntry(entry.room);
+  if (!target) {
+    this.liveNext();
+    return;
+  }
+  this.flyToStand(target.stand, target.yaw, function () {
+    if (self.live !== live) {
+      return;
+    }
+    live.phase = target.route ? 'route' : 'look';
+    live.start = performance.now();
+    live.last = live.start;
+    live.yaw = self.yaw;
+    live.travelled = 0;
+    live.target = target;
+  });
+};
+
+Viewer.prototype.liveLoops = function () {
+  if (this.liveLoopData) {
+    return this.liveLoopData;
+  }
+  var walls = [];
+  var root = this.planRoot || this.planScene;
+  if (root) {
+    root.updateMatrixWorld(true);
+    var corner = new THREE.Vector3();
+    root.traverse(function (mesh) {
+      var data = mesh.userData || {};
+      if (!mesh.isMesh || !data.wall || !data.inward || !data.mid) {
+        return;
+      }
+      var position = mesh.geometry.getAttribute('position');
+      if (!position) {
+        return;
+      }
+      var along = [-data.inward[1], data.inward[0]];
+      var low = Infinity;
+      var high = -Infinity;
+      for (var i = 0; i < position.count; i++) {
+        corner.fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld);
+        var t = (corner.x - data.mid[0]) * along[0] + (corner.z - data.mid[1]) * along[1];
+        low = Math.min(low, t);
+        high = Math.max(high, t);
+      }
+      if (isFinite(low) && isFinite(high)) {
+        walls.push({
+          mid: data.mid,
+          inward: data.inward,
+          a: [data.mid[0] + along[0] * low, data.mid[1] + along[1] * low],
+          b: [data.mid[0] + along[0] * high, data.mid[1] + along[1] * high]
+        });
+      }
+    });
+  }
+  var data = { walls: walls, loops: LiveRoute.chainLoops(walls) };
+  if (walls.length > 0) {
+    this.liveLoopData = data;
+  }
+  return data;
+};
+
+Viewer.prototype.liveEntry = function (roomIndex) {
+  var pose = this.roomEntryPose(roomIndex, this.reelMatched || [], this.reelRooms ? this.reelRooms.length : 0);
+  if (!pose) {
+    return null;
+  }
+  var data = this.liveLoops();
+  var loop = LiveRoute.pickLoop(data.loops, [pose.stand.x, pose.stand.z]);
+  var route = loop ? LiveRoute.buildRoute(loop, data.walls, LIVE_INSET_M) : null;
+  if (!route) {
+    return { stand: pose.stand, yaw: pose.yaw, route: null };
+  }
+  var s0 = LiveRoute.nearestS(route, [pose.stand.x, pose.stand.z]);
+  var start = LiveRoute.pointAt(route, s0);
+  return {
+    stand: new THREE.Vector3(start[0], pose.stand.y, start[1]),
+    yaw: LiveRoute.headingAt(route, s0, LIVE_AHEAD_M),
+    route: route,
+    s0: s0
+  };
+};
+
+Viewer.prototype.updateLive = function () {
+  var live = this.live;
+  if (!live || this.nav !== 'walk' || this.flight) {
+    return;
+  }
+  var now = performance.now();
+  if (live.phase === 'look') {
+    var k = Math.min(1, (now - live.start) / LIVE_LOOK_MS);
+    this.yaw = live.yaw - k * LIVE_SWEEP_RAD;
+    if (k >= 1) {
+      this.liveNext();
+    }
+    return;
+  }
+  if (live.phase !== 'route') {
+    return;
+  }
+  var dt = Math.min(0.1, Math.max(0, (now - live.last) / 1000));
+  live.last = now;
+  var ramp = Math.min(1, (now - live.start) / 1000 / LIVE_RAMP_S);
+  live.travelled += LIVE_SPEED_MS * ramp * dt;
+  var route = live.target.route;
+  var s = live.target.s0 + live.travelled;
+  var point = LiveRoute.pointAt(route, s);
+  this.stand.set(point[0], live.target.stand.y, point[1]);
+  this.yaw = LiveRoute.turnToward(this.yaw, LiveRoute.headingAt(route, s, LIVE_AHEAD_M), dt * LIVE_TURN_RATE, dt * LIVE_MAX_TURN_RAD_S);
+  if (live.travelled >= route.length) {
+    this.liveNext();
+  }
 };
 
 Viewer.prototype.applyWalkPose = function () {
@@ -1701,7 +2311,9 @@ Viewer.prototype.applyWalkPose = function () {
 };
 
 Viewer.prototype.updateWalk = function () {
-  if (this.hoverAt && this.nav === 'walk' && this.pointers.size === 0) {
+  var now = performance.now();
+  var dt = Math.min(0.1, Math.max(0, (now - this.walkClock) / 1000));
+  this.walkClock = now;  if (this.hoverAt && this.nav === 'walk' && this.pointers.size === 0) {
     var spot = this.hoverAt;
     this.hoverAt = null;
     this.showReticle(this.surfaceAt(spot.x, spot.y, false), 0);
@@ -1716,6 +2328,7 @@ Viewer.prototype.updateWalk = function () {
   if (this.nav !== 'walk') {
     return;
   }
+  this.stepWalk(dt);
   if (this.glide) {
     var k = Math.min(1, (performance.now() - this.glide.start) / WALK_GLIDE_MS);
     var eased = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
@@ -1760,10 +2373,8 @@ Viewer.prototype.resize = function () {
 
 Viewer.prototype.dispose = function () {
   this.disposed = true;
-  if (this.reelTimer) {
-    window.clearInterval(this.reelTimer);
-    this.reelTimer = 0;
-  }
+  this.live = null;
+  this.flight = null;
   if (this.onReelInterrupt) {
     this.renderer.domElement.removeEventListener('pointerdown', this.onReelInterrupt);
   }
@@ -1778,6 +2389,17 @@ Viewer.prototype.dispose = function () {
   canvasNode.removeEventListener('pointercancel', listeners.up);
   canvasNode.removeEventListener('pointerleave', listeners.leave);
   canvasNode.removeEventListener('wheel', listeners.wheel);
+  document.removeEventListener('keydown', this.walkKeyListeners.keydown);
+  document.removeEventListener('keyup', this.walkKeyListeners.keyup);
+  window.removeEventListener('blur', this.walkKeyListeners.blur);
+  window.clearTimeout(this.walkHintTimer);
+  window.clearTimeout(this.liveBadgeTimer);
+  if (this.ceilingFieldTextures) {
+    this.ceilingFieldTextures.forEach(function (texture) { texture.dispose(); });
+  }
+  if (this.pickTarget) {
+    this.pickTarget.dispose();
+  }
   cancelAnimationFrame(this.frameId);
   window.removeEventListener('resize', this.onResize);
   this.renderer.domElement.removeEventListener('dblclick', this.onDoubleClick);
@@ -1818,7 +2440,7 @@ var PLAY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-
 var PAUSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"></path></svg>';
 var PHOTOS_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="2"></rect><circle cx="12" cy="13" r="3.5"></circle><path d="M8 6l1.5-2h5L16 6"></path></svg>';
 var MORE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.2"></circle><circle cx="12" cy="12" r="1.2"></circle><circle cx="12" cy="19" r="1.2"></circle></svg>';
-var REEL_PLAY_MS = 5000;
+var HIGHLIGHTS_PER_ROOM = 8;
 var REEL_THUMB_W = 160;
 var REEL_THUMB_H = 100;
 
@@ -1862,6 +2484,10 @@ Viewer.prototype.buildReel = function (matched, rooms, options) {
   this.reelIndex = 0;
   this.reelMatched = matched;
   this.reelRooms = Array.isArray(rooms) ? rooms : [];
+  this.highlights = options && Array.isArray(options.highlights) ? options.highlights.filter(function (item) {
+    return item && typeof item.url === 'string' && Array.isArray(item.position_m) && item.position_m.length === 3;
+  }) : [];
+  this.highlightsByRoom = {};
   this.reelBuildUrl = options && typeof options.buildUrl === 'function' ? options.buildUrl : function (u) { return u; };
   var reel = document.createElement('div');
   reel.className = 'tour-model-reel';
@@ -2001,19 +2627,60 @@ Viewer.prototype.fillReelShots = function () {
   this.renderer.render(this.scene, this.camera);
 };
 
+function bestHighlights(list) {
+  var ranked = list.slice().sort(function (a, b) {
+    return (Number(a.rank) || 0) - (Number(b.rank) || 0);
+  }).slice(0, HIGHLIGHTS_PER_ROOM);
+  return ranked.sort(function (a, b) {
+    return (Number(a.frame) || 0) - (Number(b.frame) || 0);
+  });
+}
+
+Viewer.prototype.roomPhotos = function (roomIndex) {
+  var room = this.reelRooms ? this.reelRooms[roomIndex] : null;
+  if (!room) {
+    return [];
+  }
+  if (Array.isArray(room.photos) && room.photos.length > 0) {
+    return room.photos;
+  }
+  if (this.highlights.length === 0) {
+    return [];
+  }
+  if (this.reelRooms.length === 1) {
+    return bestHighlights(this.highlights);
+  }
+  if (this.highlightsByRoom[roomIndex]) {
+    return this.highlightsByRoom[roomIndex];
+  }
+  var data = this.liveLoops();
+  var pose = this.roomEntryPose(roomIndex, this.reelMatched || [], this.reelRooms.length);
+  if (!pose || data.loops.length === 0) {
+    return [];
+  }
+  var loop = LiveRoute.pickLoop(data.loops, [pose.stand.x, pose.stand.z]);
+  var shape = loop ? LiveRoute.polygon(loop) : null;
+  var list = shape ? bestHighlights(this.highlights.filter(function (item) {
+    return LiveRoute.contains(shape, [item.position_m[0], item.position_m[2]]);
+  })) : [];
+  this.highlightsByRoom[roomIndex] = list;
+  return list;
+};
+
 Viewer.prototype.currentReelRoom = function () {
   var item = this.reelItems[this.reelIndex];
   if (item && item.kind === 'room') {
     return item.room;
   }
-  var withPhotos = this.reelItems.filter(function (each) { return each.kind === 'room' && each.photos > 0; });
-  return withPhotos.length === 1 ? withPhotos[0].room : -1;
+  var self = this;
+  var withPhotos = this.reelItems.filter(function (each) { return each.kind === 'room' && self.roomPhotos(each.room).length > 0; });
+  return withPhotos.length > 0 ? withPhotos[0].room : -1;
 };
 
 Viewer.prototype.syncPhotosButton = function () {
   var roomIndex = this.currentReelRoom();
   var room = roomIndex >= 0 ? this.reelRooms[roomIndex] : null;
-  var count = room && Array.isArray(room.photos) ? room.photos.length : 0;
+  var count = roomIndex >= 0 ? this.roomPhotos(roomIndex).length : 0;
   this.reelPhotosButton.disabled = count === 0;
   this.reelPhotosCount.textContent = count > 0 ? String(count) : '';
   setControlLabel(this.reelPhotosButton, count > 0
@@ -2078,14 +2745,16 @@ Viewer.prototype.goToReel = function (index) {
   this.setMoreOpen(false);
   this.markReel(index);
   if (item.kind === 'overview') {
-    this.resetView();
+    this.flyHome();
     return;
   }
   if (!item.reachable) {
     this.openReelPhoto(item.room, 0);
     return;
   }
-  this.enterRoom(item.room, this.reelMatched, this.reelRooms.length);
+  if (!this.flyIntoRoom(item.room)) {
+    this.enterRoom(item.room, this.reelMatched, this.reelRooms.length);
+  }
 };
 
 Viewer.prototype.openReelPhoto = function (roomIndex, photoIndex) {
@@ -2100,11 +2769,12 @@ Viewer.prototype.openReelPhoto = function (roomIndex, photoIndex) {
     this.reelPhoto.className = 'tour-model-photo';
     this.stage.appendChild(this.reelPhoto);
   }
-  var photos = Array.isArray(room.photos) ? room.photos : [];
+  var photos = this.roomPhotos(roomIndex);
+  var shown = Object.assign({}, room, { photos: photos });
   var show = function (index) {
     var wrapped = (index + photos.length) % photos.length;
     clearNode(self.reelPhoto);
-    window.TourPhoto.render(self.reelPhoto, room, wrapped, {
+    window.TourPhoto.render(self.reelPhoto, shown, wrapped, {
       buildPhotoUrl: self.reelBuildUrl,
       onPrev: function () { self.stepReelPhoto(roomIndex, wrapped - 1); },
       onNext: function () { self.stepReelPhoto(roomIndex, wrapped + 1); },
@@ -2112,15 +2782,50 @@ Viewer.prototype.openReelPhoto = function (roomIndex, photoIndex) {
       onClose: function () { self.stopReelPlay(); self.closeReelPhoto(); },
       onBackToPlan: function () { self.closeReelPhoto(); }
     });
+    self.appendPhotoRooms(roomIndex);
   };
   this.reelPhoto.hidden = false;
   show(photoIndex);
 };
 
+Viewer.prototype.appendPhotoRooms = function (activeRoom) {
+  var self = this;
+  var entries = [];
+  this.reelRooms.forEach(function (room, index) {
+    var count = self.roomPhotos(index).length;
+    if (count > 0) {
+      entries.push({ index: index, count: count, label: String(room && room.label ? room.label : t('model_reel_room', { n: index + 1 })) });
+    }
+  });
+  if (entries.length < 2) {
+    return;
+  }
+  var bar = document.createElement('div');
+  bar.className = 'tour-model-photo-rooms';
+  entries.forEach(function (entry) {
+    var chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'tour-model-photo-room' + (entry.index === activeRoom ? ' is-active' : '');
+    chip.setAttribute('aria-pressed', entry.index === activeRoom ? 'true' : 'false');
+    chip.textContent = entry.label + ' (' + entry.count + ')';
+    chip.addEventListener('click', function () {
+      if (entry.index !== activeRoom) {
+        self.stopReelPlay();
+        self.openReelPhoto(entry.index, 0);
+      }
+    });
+    bar.appendChild(chip);
+  });
+  this.reelPhoto.appendChild(bar);
+  var active = bar.querySelector('.is-active');
+  if (active && active.scrollIntoView) {
+    active.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }
+};
+
 Viewer.prototype.stepReelPhoto = function (roomIndex, photoIndex) {
   this.stopReelPlay();
-  var room = this.reelRooms[roomIndex];
-  var count = room && Array.isArray(room.photos) ? room.photos.length : 0;
+  var count = this.roomPhotos(roomIndex).length;
   if (count === 0) {
     return;
   }
@@ -2135,32 +2840,34 @@ Viewer.prototype.closeReelPhoto = function () {
 };
 
 Viewer.prototype.toggleReelPlay = function () {
-  if (this.reelTimer) {
+  if (this.live) {
     this.stopReelPlay();
     return;
   }
-  var self = this;
   this.closeReelPhoto();
   this.closeDrawing();
+  this.cancelFlight(true);
+  if (!this.startLive()) {
+    return;
+  }
   this.reelPlay.classList.add('is-active');
   this.reelPlay.innerHTML = PAUSE_ICON;
   setControlLabel(this.reelPlay, t('model_reel_pause'));
-  var next = function () {
-    self.goToReel((self.reelIndex + 1) % self.reelItems.length);
-  };
-  next();
-  this.reelTimer = window.setInterval(next, REEL_PLAY_MS);
 };
 
 Viewer.prototype.stopReelPlay = function () {
-  if (!this.reelTimer) {
+  if (!this.live && !this.flight) {
     return;
   }
-  window.clearInterval(this.reelTimer);
-  this.reelTimer = 0;
-  this.reelPlay.classList.remove('is-active');
-  this.reelPlay.innerHTML = PLAY_ICON;
-  setControlLabel(this.reelPlay, t('model_reel_play'));
+  this.live = null;
+  this.hideLiveBadge();
+  this.cancelFlight(true);
+  this.syncWalkButton();
+  if (this.reelPlay) {
+    this.reelPlay.classList.remove('is-active');
+    this.reelPlay.innerHTML = PLAY_ICON;
+    setControlLabel(this.reelPlay, t('model_reel_play'));
+  }
 };
 
 function caption(model) {

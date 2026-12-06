@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/../src/autoload.php';
+require_once __DIR__ . '/../src/auto_build.php';
 
 use VuuroScan\Adapters\RoomPlanSimulatorAdapter;
 use VuuroScan\Export\DollhouseGltfWriter;
@@ -222,6 +223,25 @@ function lidarModelStore(): \VuuroScan\Export\LidarModelStore
     return new \VuuroScan\Export\LidarModelStore(__DIR__ . '/../data/lidar-model');
 }
 
+function lidarHighlightStore(): \VuuroScan\Export\LidarHighlightStore
+{
+    return new \VuuroScan\Export\LidarHighlightStore(__DIR__ . '/../data/lidar-model');
+}
+
+function lidarHighlightList(string $sessionId): array
+{
+    $base = publicBaseUrl() . "/scan-sessions/{$sessionId}/export/lidar-highlight/";
+    return array_map(static fn (array $item): array => [
+        'url' => $base . $item['n'] . '.jpg',
+        'frame' => $item['frame'],
+        'rank' => $item['rank'],
+        'position_m' => $item['position_m'],
+        'forward' => $item['forward'],
+        'width' => $item['width'],
+        'height' => $item['height'],
+    ], lidarHighlightStore()->items($sessionId));
+}
+
 function lidarCaptureStore(): \VuuroScan\Export\LidarCaptureStore
 {
     return new \VuuroScan\Export\LidarCaptureStore(__DIR__ . '/../data/lidar-capture');
@@ -239,6 +259,7 @@ function lidarCaptureInfo(string $sessionId): ?array
         'uploaded_at' => (string) ($meta['uploaded_at'] ?? ''),
         'frames' => (int) ($meta['frames'] ?? 0),
         'has_mesh' => (bool) ($meta['has_mesh'] ?? false),
+        'build' => autoBuildState(__DIR__ . '/../data', $sessionId),
     ];
 }
 
@@ -1376,7 +1397,10 @@ if ($method === 'GET' && $path === '/scan-sessions') {
     $propertyId = isset($_GET['property_id']) && is_string($_GET['property_id']) && $_GET['property_id'] !== '' ? $_GET['property_id'] : null;
     $unitId = isset($_GET['unit_id']) && is_string($_GET['unit_id']) && $_GET['unit_id'] !== '' ? $_GET['unit_id'] : null;
     $organisationId = isset($_GET['organisation_id']) && is_string($_GET['organisation_id']) && $_GET['organisation_id'] !== '' ? $_GET['organisation_id'] : null;
-    respond(200, ['sessions' => $repo->findByFilters($propertyId, $unitId, $organisationId)]);
+    $pageSize = 100;
+    $offset = isset($_GET['offset']) && is_string($_GET['offset']) && ctype_digit($_GET['offset']) ? min((int) $_GET['offset'], 1000000) : 0;
+    $rows = $repo->findByFilters($propertyId, $unitId, $organisationId, $pageSize + 1, $offset);
+    respond(200, ['sessions' => array_slice($rows, 0, $pageSize), 'has_more' => count($rows) > $pageSize]);
     return;
 }
 
@@ -2979,6 +3003,9 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-capture/com
         return;
     }
     $repo->logAccess($session['id'], 'upload_lidar_capture', 'stored');
+    if (autoBuildEnabled()) {
+        $repo->logAccess($session['id'], 'auto_build', autoBuildSpawn(__DIR__ . '/../data', autoBuildOrigin()) ? 'started' : 'not_started');
+    }
     respond(201, ['lidar_capture' => lidarCaptureInfo($session['id'])]);
     return;
 }
@@ -3029,6 +3056,45 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-plan$#', $p
     }
     $repo->logAccess($session['id'], 'upload_lidar_plan', 'stored');
     respond(201, ['lidar_model' => lidarModelInfo($session['id'])]);
+    return;
+}
+
+if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-highlights$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'upload_lidar_model');
+    if ($session === null) {
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':upload_lidar_highlights', 30, 300)) {
+        return;
+    }
+    $result = lidarHighlightStore()->save($session['id'], $rawRequestBody);
+    if (!$result['ok']) {
+        $repo->logAccess($session['id'], 'upload_lidar_highlights', 'rejected_' . $result['code']);
+        respondError($result['status'], $result['code'], $result['message']);
+        return;
+    }
+    $repo->logAccess($session['id'], 'upload_lidar_highlights', 'stored');
+    respond(201, ['count' => $result['count']]);
+    return;
+}
+
+if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-highlight/([0-9]{1,3})\.jpg$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'export_lidar_model', true);
+    if ($session === null) {
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':' . clientIp() . ':export_lidar_highlight', 600, 300)) {
+        return;
+    }
+    $photoPath = lidarHighlightStore()->path($session['id'], (int) $m[2]);
+    if ($photoPath === null) {
+        respondError(404, 'no_lidar_highlight', 'This photo is not on this scan.');
+        return;
+    }
+    header('Content-Type: image/jpeg');
+    header('Content-Length: ' . (string) filesize($photoPath));
+    header('Cache-Control: private, max-age=86400');
+    readfile($photoPath);
     return;
 }
 
@@ -3738,6 +3804,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/tour\.json$#', $pa
         'plan_image_url' => $planImageUrl,
         'dollhouse_glb_url' => $floorPlan['rooms'] !== [] ? ($base . "/scan-sessions/{$sessionId}/export/dollhouse.glb") : null,
         'lidar_model' => lidarModelInfo($sessionId),
+        'lidar_highlights' => lidarHighlightList($sessionId),
         'rooms' => $rooms,
         'features' => ['walkthrough' => $standsResult['walkthrough']],
     ]);

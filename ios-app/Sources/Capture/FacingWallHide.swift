@@ -3,15 +3,16 @@ import SceneKit
 import simd
 
 enum FacingWallHide {
-    static let outsideM: Float = 0.5
-    static let depthM: Float = 0.2
-    static let heightM: Float = 0.3
+    static let outsideM: Float = 1.0
+    static let depthM: Float = 0.5
+    static let heightM: Float = 0.6
     static let belowM: Float = 0.05
     static let wallHalfM: Float = 0.05
     static let outsideCameraM: Float = 0.05
     static let minimumWallM: Float = 0.3
     static let fallbackHeightM: Float = 3
     static let maximumSlabs = 64
+    static let ceilingMarginM: Float = 0.5
 
     struct Slab: Equatable {
         var mid: SIMD2<Float>
@@ -84,26 +85,30 @@ enum FacingWallHide {
     struct Split {
         var main: [[UInt32]]
         var slabs: [Int: [[UInt32]]]
+        var ceiling: [[UInt32]] = []
     }
 
-    static func split(positions: [Float], groups: [MeshPhotoTexturer.Group], vertexCount: Int, transform: simd_float4x4, slabs: [Slab]) -> Split {
+    static func split(positions: [Float], groups: [MeshPhotoTexturer.Group], vertexCount: Int, transform: simd_float4x4, slabs: [Slab], ceiling: CeilingLine.Levels? = nil) -> Split {
         var main: [[UInt32]] = []
         var bySlab: [Int: [[UInt32]]] = [:]
         let usable = groups.filter { $0.count >= 3 }
+        var ceilingLists = [[UInt32]](repeating: [], count: usable.count)
         for (groupIndex, group) in usable.enumerated() {
             var kept: [UInt32] = []
             kept.reserveCapacity(group.count)
             let end = min(group.start + group.count - group.count % 3, vertexCount, positions.count / 3)
             var vertex = group.start
             while vertex + 3 <= end {
-                var centre = SIMD3<Float>(repeating: 0)
+                var corners: [SIMD3<Float>] = []
                 for corner in 0..<3 {
                     let at = (vertex + corner) * 3
-                    centre += SIMD3<Float>(positions[at], positions[at + 1], positions[at + 2])
+                    let moved = transform * SIMD4<Float>(positions[at], positions[at + 1], positions[at + 2], 1)
+                    corners.append(SIMD3<Float>(moved.x, moved.y, moved.z))
                 }
-                let world = transform * SIMD4<Float>(centre / 3, 1)
-                let point = SIMD3<Float>(world.x, world.y, world.z)
-                if let slab = slabs.firstIndex(where: { $0.contains(point) }) {
+                let point = (corners[0] + corners[1] + corners[2]) / 3
+                if let levels = ceiling, isCeilingZone(corners, levels) {
+                    ceilingLists[groupIndex].append(contentsOf: [UInt32(vertex), UInt32(vertex + 1), UInt32(vertex + 2)])
+                } else if let slab = slabs.firstIndex(where: { $0.contains(point) }) {
                     bySlab[slab, default: [[UInt32]](repeating: [], count: usable.count)][groupIndex].append(contentsOf: [UInt32(vertex), UInt32(vertex + 1), UInt32(vertex + 2)])
                 } else {
                     kept.append(UInt32(vertex))
@@ -114,7 +119,21 @@ enum FacingWallHide {
             }
             main.append(kept)
         }
-        return Split(main: main, slabs: bySlab)
+        return Split(main: main, slabs: bySlab, ceiling: ceilingLists)
+    }
+
+    static func isCeilingZone(_ corners: [SIMD3<Float>], _ levels: CeilingLine.Levels) -> Bool {
+        guard corners.count == 3 else { return false }
+        let centre = (corners[0] + corners[1] + corners[2]) / 3
+        guard let top = levels.height(x: centre.x, y: centre.y, z: centre.z), CeilingCut.movable(y: centre.y, levels: levels) else { return false }
+        let across = simd_cross(corners[1] - corners[0], corners[2] - corners[0])
+        let length = simd_length(across)
+        let flat = length > 1e-12 && abs(across.y) / length >= CeilingLine.wallNormalY
+        if flat {
+            return centre.y > top - ceilingMarginM
+        }
+        let lowest = min(corners[0].y, min(corners[1].y, corners[2].y))
+        return lowest > top + CeilingCut.beyondMarginM
     }
 
     static func geometry(sources: [SCNGeometrySource], lists: [[UInt32]], materials: [SCNMaterial]) -> SCNGeometry? {

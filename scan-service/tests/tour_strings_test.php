@@ -43,7 +43,7 @@ if (count($parts) === 2) {
     ts_check('every English key has a Dutch counterpart', $onlyEn === [], 'missing in nl: ' . implode(', ', $onlyEn));
     ts_check('every Dutch key has an English counterpart', $onlyNl === [], 'missing in en: ' . implode(', ', $onlyNl));
     ts_check('both tables have the same key count', count($en) === count($nl), count($en) . ' vs ' . count($nl));
-    ts_check('both tables declare the expected 75 keys', count($en) === 75 && count($nl) === 75, count($en) . ' and ' . count($nl));
+    ts_check('both tables declare the expected 81 keys', count($en) === 81 && count($nl) === 81, count($en) . ' and ' . count($nl));
 
     $enVars = [];
     $nlVars = [];

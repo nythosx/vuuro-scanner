@@ -12,6 +12,7 @@ import urllib.request
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import highlights
 import photo_model
 import plan3d
 
@@ -146,6 +147,12 @@ def upload_plan(base, session_id, auth, glb_path):
     call("POST", f"{base}/scan-sessions/{session_id}/lidar-plan", data, None, dict(auth, **{"Content-Type": "model/gltf-binary"}))
 
 
+def upload_highlights(base, session_id, auth, zip_path):
+    with open(zip_path, "rb") as handle:
+        data = handle.read()
+    call("POST", f"{base}/scan-sessions/{session_id}/lidar-highlights", data, None, dict(auth, **{"Content-Type": "application/zip"}))
+
+
 def read_options(path):
     if not path:
         return {}
@@ -236,6 +243,12 @@ def run(zip_path, folder, server, max_frames=0, status=None, log=print, options=
         upload_model(base, session_id, auth, photo_path, lambda done, total: status.detail(f"model {done * 100 // total}%"))
         upload_plan(base, session_id, auth, plan_path)
         created = None
+        try:
+            highlights_path = os.path.join(folder, "highlights.zip")
+            highlights.build(zip_path, highlights_path, log=status.detail)
+            upload_highlights(base, session_id, auth, highlights_path)
+        except Exception as highlight_error:
+            status.detail(f"The model and the plan are on the scan, but its photos were not added: {highlight_error}")
         status.step("upload", "done")
         try:
             _, tour = call("GET", f"{base}/scan-sessions/{session_id}/tour.json", None, None, auth)

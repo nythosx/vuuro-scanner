@@ -16,6 +16,8 @@ scan-service-net:
     - php tests/export_renderer_test.php
     - php tests/concurrency_test.php
     - php tests/room_split_test.php
+    - php tests/plan_compass_test.php
+    - php tests/lidar_highlight_store_test.php
     - php tests/service_settings_test.php
     - php tests/scan_comparison_test.php
     - php tests/export_language_test.php
@@ -40,6 +42,8 @@ scan-service-net:
     - php tests/lidar_model_store_test.php
     - php tests/lidar_model_ktx2_test.php
     - php tests/lidar_capture_store_test.php
+    - php tests/auto_build_test.php
+    - php tests/tour_walk_test.php
     - php net/run_all.php
   after_script:
     - Get-Process | Where-Object { $_.ProcessName -eq 'php' } | ForEach-Object { Stop-Process -Id $_.Id -Force }

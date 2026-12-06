@@ -532,6 +532,19 @@ enum LidarCaptureLibrary {
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
+    @discardableResult
+    static func sweepStaleZips(in directory: URL = FileManager.default.temporaryDirectory, olderThan age: TimeInterval = 3600, now: Date = Date()) -> Int {
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        guard let items = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return 0 }
+        var removed = 0
+        for item in items where item.lastPathComponent.hasPrefix("lidar-") && item.pathExtension == "zip" {
+            let modified = (try? item.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast
+            guard now.timeIntervalSince(modified) > age else { continue }
+            if (try? FileManager.default.removeItem(at: item)) != nil { removed += 1 }
+        }
+        return removed
+    }
+
     static func zip(_ folder: URL) -> Result<URL, Error> {
         let target = FileManager.default.temporaryDirectory.appendingPathComponent("lidar-\(folder.lastPathComponent).zip")
         var coordinatorError: NSError?
