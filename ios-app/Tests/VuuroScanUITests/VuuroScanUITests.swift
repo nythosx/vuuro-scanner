@@ -42,6 +42,11 @@ final class VuuroScanUITests: XCTestCase {
 
     private func tap(_ app: XCUIApplication, _ identifier: String) {
         let target = element(app, identifier)
+        var swipes = 0
+        while !target.waitForExistence(timeout: 3) && swipes < 8 {
+            app.swipeUp()
+            swipes += 1
+        }
         XCTAssertTrue(target.waitForExistence(timeout: timeout), "\(identifier) never appeared")
         scrollIntoView(app, target)
         target.tap()
