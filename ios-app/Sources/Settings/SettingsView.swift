@@ -11,10 +11,12 @@ struct SettingsView: View {
     @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom: Bool = PhotoTourSettings.afterRoomDefault
     @AppStorage(ModelQualitySettings.key) private var modelQualityRaw: String = ModelQualitySettings.defaultMode.rawValue
     @State private var roomTypeGuess = RoomTypeGuessSettings.isEnabled
+    @State private var shortExposure = ExposureCapSettings.isEnabled
     @State private var cacheSizeLabel: String = "-"
     @State private var darkModeLocal: Bool = false
     @State private var diagnosticsURL: URL?
     @State private var diagnosticsFailed = false
+    @State private var showCaptureStorage = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,7 +52,7 @@ struct SettingsView: View {
                         VuuroInputRow(
                             leadingIcon: "wand.and.stars",
                             label: "Room-type guessing",
-                            showsDivider: false
+                            showsDivider: true
                         ) {
                             Toggle("", isOn: $roomTypeGuess)
                                 .accessibilityIdentifier("settings.roomTypeGuess")
@@ -58,6 +60,19 @@ struct SettingsView: View {
                                 .tint(VuuroColor.lime)
                                 .onChange(of: roomTypeGuess) { _, newValue in
                                     RoomTypeGuessSettings.isEnabled = newValue
+                                }
+                        }
+                        VuuroInputRow(
+                            leadingIcon: "camera.aperture",
+                            label: vuuroLocalized("Shorter exposure for sharper photos"),
+                            showsDivider: false
+                        ) {
+                            Toggle("", isOn: $shortExposure)
+                                .accessibilityIdentifier("settings.shortExposure")
+                                .labelsHidden()
+                                .tint(VuuroColor.lime)
+                                .onChange(of: shortExposure) { _, newValue in
+                                    ExposureCapSettings.isEnabled = newValue
                                 }
                         }
                     }
@@ -153,6 +168,22 @@ struct SettingsView: View {
 
                         diagnosticsExportRow
 
+                        Button {
+                            showCaptureStorage = true
+                        } label: {
+                            VuuroInputRow(
+                                leadingIcon: "externaldrive",
+                                label: "Stored captures",
+                                showsDivider: true
+                            ) {
+                                Text("Manage")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(VuuroColor.textSecondary)
+                            }
+                        }
+                        .accessibilityIdentifier("settings.captureStorage")
+                        .buttonStyle(.plain)
+
                         Button(action: clearCache) {
                             VuuroInputRow(
                                 leadingIcon: "trash",
@@ -194,6 +225,9 @@ struct SettingsView: View {
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+        .sheet(isPresented: $showCaptureStorage) {
+            CaptureStorageView(onClose: { showCaptureStorage = false })
+        }
     }
 
     private var identity: some View {

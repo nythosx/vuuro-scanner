@@ -535,13 +535,13 @@ $headingTilePlan = build_floor_plan([
 ]);
 $headingTileSvg = $svgRenderer->render($headingTilePlan, 'tiles');
 x_check('a room with heading_deg = 0.0 (a real reading, not "absent") still draws the compass arrow', str_contains($headingTileSvg, '>N<'));
-x_check('heading_deg = 0.0 points the arrow straight up (rotate(180))', str_contains($headingTileSvg, 'rotate(180)'));
+x_check('heading_deg = 0.0 points the arrow straight up (rotate(0)), because the phone faced north and forward is up on the plan', str_contains($headingTileSvg, 'rotate(0)'));
 
 $headingRotatedPlan = build_floor_plan([
     build_room_with_outline('Room A', $squareOutline, null, [], null, null, null, 90.0),
 ]);
 $headingRotatedSvg = $svgRenderer->render($headingRotatedPlan, 'tiles');
-x_check('heading_deg = 90 rotates the arrow 90 degrees, not left at the default', str_contains($headingRotatedSvg, 'rotate(90)'));
+x_check('heading_deg = 90 points the arrow to the left (rotate(270)), because forward is east and north is to its left', str_contains($headingRotatedSvg, 'rotate(270)'));
 
 $headingFusedPlan = build_floor_plan([
     build_room_with_outline('Room A', $squareOutline, [0.0, 0.0], [], null, null, null, 45.0),

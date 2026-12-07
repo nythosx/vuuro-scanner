@@ -339,6 +339,43 @@ function sessionStorageBytes(string $sessionId): array
     return ['bytes' => array_sum($kinds), 'kinds' => $kinds];
 }
 
+const STORAGE_DELETABLE = ['models' => 'lidar-model', 'captures' => 'lidar-capture'];
+
+function storageOrphanFolders(ScanSessionRepository $repo): array
+{
+    $known = [];
+    foreach ($repo->listSessionSummaries() as $row) {
+        $known[(string) $row['id']] = true;
+    }
+    $folders = [];
+    foreach (STORAGE_KINDS as $folder) {
+        $base = __DIR__ . '/../data/' . $folder;
+        foreach (is_dir($base) ? (scandir($base) ?: []) : [] as $entry) {
+            $path = $base . '/' . $entry;
+            if ($entry === '.' || $entry === '..' || isset($known[$entry]) || is_link($path) || !is_dir($path) || preg_match('/^[a-zA-Z0-9\-]{1,64}$/', $entry) !== 1) {
+                continue;
+            }
+            $folders[] = $path;
+        }
+    }
+    return $folders;
+}
+
+function deleteStorageFolder(string $folder): int
+{
+    $bytes = storageFolderBytes($folder);
+    $items = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($folder, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST);
+    foreach ($items as $item) {
+        if ($item->isDir() && !$item->isLink()) {
+            @rmdir($item->getPathname());
+        } else {
+            @unlink($item->getPathname());
+        }
+    }
+    @rmdir($folder);
+    return $bytes;
+}
+
 function storageOverview(ScanSessionRepository $repo, int $limit): array
 {
     $sessions = [];
@@ -4119,6 +4156,53 @@ if ($method === 'GET' && ($path === '/admin/storage' || preg_match('#^/admin/sto
         return;
     }
     respond(200, ['id' => $storageSession['id']] + sessionStorageBytes((string) $storageSession['id']));
+    return;
+}
+
+if ($method === 'DELETE' && ($path === '/admin/storage/orphans' || preg_match('#^/admin/storage/([^/]+)/(models|captures)$#', $path, $storageDelete) === 1)) {
+    if (!adminAuthorized()) {
+        if (rateLimited($repo, clientIp() . ':denied_admin_auth:storage_delete', 20, 300)) {
+            return;
+        }
+        respondError(401, 'invalid_or_missing_admin_api_key', 'This request needs a valid admin key. Include the X-Admin-Api-Key header.');
+        return;
+    }
+    if (rateLimited($repo, clientIp() . ':admin_storage_delete', 30, 300)) {
+        return;
+    }
+    if ($path === '/admin/storage/orphans') {
+        $freed = 0;
+        $count = 0;
+        foreach (storageOrphanFolders($repo) as $folder) {
+            if ($repo->find(basename($folder)) !== null) {
+                continue;
+            }
+            $freed += deleteStorageFolder($folder);
+            $count++;
+        }
+        error_log('VuuroScan admin deleted ' . $count . ' folders that belong to no scan (' . $freed . ' bytes) from ' . clientIp());
+        respond(200, ['deleted' => true, 'folders' => $count, 'freed_bytes' => $freed]);
+        return;
+    }
+    $storageSession = $repo->find($storageDelete[1]);
+    if ($storageSession === null) {
+        respondError(404, 'session_not_found', 'There is no scan with that ID on this server.');
+        return;
+    }
+    $storageId = (string) $storageSession['id'];
+    if ((autoBuildState(__DIR__ . '/../data', $storageId)['state'] ?? '') === 'running') {
+        respondError(409, 'build_running', 'The computer is building this scan now. Wait until it is done, then delete.');
+        return;
+    }
+    $freed = sessionStorageBytes($storageId)['kinds'][$storageDelete[2]];
+    if ($storageDelete[2] === 'models') {
+        lidarModelStore()->deleteSession($storageId);
+    } else {
+        lidarCaptureStore()->deleteSession($storageId);
+    }
+    $repo->logAdminAction($storageDelete[2] === 'models' ? 'delete_lidar_model' : 'delete_lidar_capture', $storageSession, clientIp());
+    error_log('VuuroScan admin deleted the ' . $storageDelete[2] . ' of scan ' . $storageId . ' from ' . clientIp());
+    respond(200, ['deleted' => true, 'freed_bytes' => $freed] + sessionStorageBytes($storageId));
     return;
 }
 

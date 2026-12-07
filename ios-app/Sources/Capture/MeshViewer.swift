@@ -523,15 +523,27 @@ struct MeshViewer: View {
         wallHider.update(camera: built.cameraNode.simdWorldPosition)
     }
 
-    static let modeMinimumMemoryBytes = 500 * 1_048_576
+    static let modeMinimumMemoryBytes = HeavyBuildGuard.minimumMemoryBytes
 
     static let textureLowMemoryNote = "3D builds later. Texture did not start now. Close the mesh and open it again."
     static let photoViewName = "View 3D mesh (Photo)"
     static let textureName = "View 3D mesh (Texture)"
     static let sendName = "Send to web tour"
     static let sentForComputerNote = "3D builds later. The phone is busy with the 3D view, so the capture is being sent for a build on a computer. The status bar shows when it is sent."
+    static let freedForSendNote = "The Photo view was closed to free memory. Sending the 3D model now."
+    static let freeMemoryPollNanoseconds: UInt64 = 250_000_000
+    static let freeMemoryPolls = 12
     static let alreadySendingNote = "3D builds later. This capture is already being sent. The status bar shows when it is sent."
     static let holeFillName = "View 3D mesh"
+
+    private func freeColors() {
+        guard let built, textured else { return }
+        for part in built.parts {
+            part.textured = nil
+        }
+        textured = false
+        textureDetails = nil
+    }
 
     private func releasePhoto() {
         photoMonitor?.cancel()
@@ -865,7 +877,8 @@ struct MeshViewer: View {
             return
         }
         let parts = zip(built.parts, output.parts).map { LidarModelGlb.Part(output: $0.1, transform: $0.0.transform) }
-        let images = output.images
+        let imageBox = SendImages(output.images)
+        let sources = output.photoSources
         let capture = captureURL.lastPathComponent
         let pose = frameIndex == nil ? built.cameraNode.simdTransform : (orbitPose ?? built.cameraNode.simdTransform)
         let startView = LidarModelGlb.startView(cameraTransform: pose, lookingToward: SIMD3<Float>(Float(built.center.x), Float(built.center.y), Float(built.center.z)))
@@ -879,58 +892,95 @@ struct MeshViewer: View {
             DiagnosticsLog.shared.record("Web 3D model not sent: a capture is running", category: .state)
             return
         }
-        if let block = HeavyBuildGuard.current() {
-            switch block {
-            case .lowMemory:
-                let started = WebTourAutoPublisher.shared.publish(captureURL: captureURL, planRooms: 0, job: .sendCapture)
-                sendNote = started ? Self.sentForComputerNote : Self.alreadySendingNote
-                DiagnosticsLog.shared.record("Web 3D model not built on the phone: \(block.text), so the capture is sent for the computer build", category: .state)
-            case .hot:
-                sendError = HeavyBuildGuard.refusal(block, step: "Send to web tour")
-                DiagnosticsLog.shared.record("Web 3D model not sent: \(block.text)", category: .error)
-            }
-            return
-        }
-        guard let lockId = HeavyBuildLock.shared.tryAcquire(Self.sendName) else {
-            sendError = "Wait until \(HeavyBuildLock.shared.holder?.name ?? "the other 3D build") is done, then tap Send again."
-            return
-        }
-        sending = true
-        sendProgress = 0
-        CrashWatch.shared.beginStep("Send to web tour")
-        Task { @MainActor in
-            defer {
-                sending = false
-                HeavyBuildLock.shared.release(lockId)
-                CrashWatch.shared.endStep("Send to web tour")
-            }
-            let encoded = await Task.detached(priority: .userInitiated) {
-                LidarModelGlb.encode(parts: parts, images: images, startView: startView, rooms: rooms, removeFragments: true)
-            }.value
-            let model: LidarModelGlb.Encoded
-            switch encoded {
-            case .success(let value):
-                model = value
-            case .failure(let error):
-                sendError = "Could not build the 3D model for the web: \(error.localizedDescription)"
-                DiagnosticsLog.shared.record("Web 3D model not built: \(error.localizedDescription)", category: .error)
+        let start: @MainActor () -> Void = {
+            guard let lockId = HeavyBuildLock.shared.tryAcquire(Self.sendName) else {
+                sendError = "Wait until \(HeavyBuildLock.shared.holder?.name ?? "the other 3D build") is done, then tap Send again."
                 return
             }
-            do {
-                let client = ScanServiceClient()
-                let info = try await client.uploadLidarModel(sessionId: sessionId, accessToken: token, glb: model.data, triangles: model.triangles, photos: model.photos, capture: capture) { fraction in
-                    sendProgress = fraction
+            sending = true
+            sendProgress = 0
+            CrashWatch.shared.beginStep("Send to web tour")
+            Task { @MainActor in
+                defer {
+                    sending = false
+                    HeavyBuildLock.shared.release(lockId)
+                    CrashWatch.shared.endStep("Send to web tour")
                 }
-                WebTourModelOwners.set(capture, for: sessionId)
-                sendNote = Self.sentNote(bytes: info.bytes, triangles: model.triangles, photos: model.photos)
-                sentModelURL = client.webTourModelURL(sessionId: sessionId, accessToken: token)
-                DiagnosticsLog.shared.record("Web 3D model sent for scan \(sessionId): \(info.bytes) bytes, \(model.triangles) triangles", category: .state)
-            } catch is CancellationError {
-                sendError = "Sending the 3D model was stopped."
-            } catch {
-                sendError = "Could not send the 3D model: \(error.localizedDescription)"
-                DiagnosticsLog.shared.record("Web 3D model not sent: \(error.localizedDescription)", category: .error)
+                let held = imageBox.images
+                let encoded = await Task.detached(priority: .userInitiated) {
+                    held.isEmpty
+                        ? LidarModelGlb.encode(parts: parts, sources: sources, startView: startView, rooms: rooms, removeFragments: true)
+                        : LidarModelGlb.encode(parts: parts, images: held, startView: startView, rooms: rooms, removeFragments: true)
+                }.value
+                let model: LidarModelGlb.Encoded
+                switch encoded {
+                case .success(let value):
+                    model = value
+                case .failure(let error):
+                    sendError = "Could not build the 3D model for the web: \(error.localizedDescription)"
+                    DiagnosticsLog.shared.record("Web 3D model not built: \(error.localizedDescription)", category: .error)
+                    return
+                }
+                do {
+                    let client = ScanServiceClient()
+                    let info = try await client.uploadLidarModel(sessionId: sessionId, accessToken: token, glb: model.data, triangles: model.triangles, photos: model.photos, capture: capture) { fraction in
+                        sendProgress = fraction
+                    }
+                    WebTourModelOwners.set(capture, for: sessionId)
+                    sendNote = Self.sentNote(bytes: info.bytes, triangles: model.triangles, photos: model.photos)
+                    sentModelURL = client.webTourModelURL(sessionId: sessionId, accessToken: token)
+                    DiagnosticsLog.shared.record("Web 3D model sent for scan \(sessionId): \(info.bytes) bytes, \(model.triangles) triangles", category: .state)
+                } catch is CancellationError {
+                    sendError = "Sending the 3D model was stopped."
+                } catch {
+                    sendError = "Could not send the 3D model: \(error.localizedDescription)"
+                    DiagnosticsLog.shared.record("Web 3D model not sent: \(error.localizedDescription)", category: .error)
+                }
             }
+        }
+        if let block = HeavyBuildGuard.current() {
+            guard case .lowMemory = block else {
+                refuseSend(block)
+                return
+            }
+            releasePhoto()
+            freeColors()
+            mode = .clay
+            if sources.contains(where: { $0 != nil }) {
+                imageBox.images = []
+            }
+            sending = true
+            sendNote = Self.freedForSendNote
+            DiagnosticsLog.shared.record("Send: the Photo view was closed to free memory (\(block.text))", category: .state)
+            Task { @MainActor in
+                var polls = 0
+                repeat {
+                    try? await Task.sleep(nanoseconds: Self.freeMemoryPollNanoseconds)
+                    polls += 1
+                } while HeavyBuildGuard.current() != nil && polls < Self.freeMemoryPolls
+                DiagnosticsLog.shared.record("Send: \(Int(os_proc_available_memory()) / 1_048_576) MB free after closing the Photo view, \(polls) checks", category: .state)
+                sending = false
+                if let still = HeavyBuildGuard.current() {
+                    refuseSend(still)
+                } else {
+                    start()
+                }
+            }
+            return
+        }
+        start()
+    }
+
+    private func refuseSend(_ block: HeavyBuildGuard.Block) {
+        switch block {
+        case .lowMemory:
+            let started = WebTourAutoPublisher.shared.publish(captureURL: captureURL, planRooms: 0, job: .sendCapture)
+            sendNote = started ? Self.sentForComputerNote : Self.alreadySendingNote
+            DiagnosticsLog.shared.record("Web 3D model not built on the phone: \(block.text), so the capture is sent for the computer build", category: .state)
+        case .hot:
+            sendNote = nil
+            sendError = HeavyBuildGuard.refusal(block, step: "Send to web tour")
+            DiagnosticsLog.shared.record("Web 3D model not sent: \(block.text)", category: .error)
         }
     }
 
@@ -1669,5 +1719,13 @@ enum MeshViewerStatus {
         let rest = text.dropFirst(later.count).trimmingCharacters(in: .whitespaces)
         let title = later.hasSuffix(".") ? String(later.dropLast()) : later
         return (title, rest.isEmpty ? text : rest, true)
+    }
+}
+
+private final class SendImages {
+    var images: [CGImage?]
+
+    init(_ images: [CGImage?]) {
+        self.images = images
     }
 }

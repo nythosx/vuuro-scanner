@@ -2334,9 +2334,44 @@ async function loadStorage() {
   }
 }
 
+function storageGroups(scans) {
+  const properties = new Map();
+  scans.forEach((scan) => {
+    const propertyKey = scan.property_id || '(no property)';
+    const unitKey = scan.unit_id || '(no unit)';
+    if (!properties.has(propertyKey)) properties.set(propertyKey, { name: propertyKey, bytes: 0, count: 0, units: new Map() });
+    const property = properties.get(propertyKey);
+    property.bytes += scan.bytes || 0;
+    property.count += 1;
+    if (!property.units.has(unitKey)) property.units.set(unitKey, []);
+    property.units.get(unitKey).push(scan);
+  });
+  return Array.from(properties.values()).sort((x, y) => y.bytes - x.bytes);
+}
+
+function storageScanRow(scan) {
+  const kinds = scan.kinds || {};
+  return '<div class="build-row storage-row" data-scan-id="' + escapeHtml(scan.id) + '">' +
+    '<div class="build-main">' +
+      '<strong>' + escapeHtml(formatTimestamp(scan.created_at)) + '</strong> <code>' + escapeHtml(scan.id.slice(0, 8)) + '</code>' +
+      '<span class="muted">' + escapeHtml(scan.organisation_id) + ' · ' + escapeHtml(scan.purpose) + '</span>' +
+      '<span><strong>' + escapeHtml(sizeText(scan.bytes)) + '</strong> <span class="muted">' + escapeHtml(storageKindsText(kinds)) + '</span></span>' +
+    '</div>' +
+    '<div class="build-actions">' +
+      '<button type="button" data-storage-open>Open</button>' +
+      (kinds.captures > 0 ? '<button type="button" class="danger-btn" data-storage-kind="captures">Delete capture</button>' : '') +
+      (kinds.models > 0 ? '<button type="button" class="danger-btn" data-storage-kind="models">Delete 3D model</button>' : '') +
+      '<button type="button" class="danger-btn" data-storage-delete>Delete scan</button>' +
+    '</div>' +
+    '<p class="build-row-result hidden"></p>' +
+  '</div>';
+}
+
 function renderStorage(data) {
   const container = $('#storageContent');
   const scans = Array.isArray(data.scans) ? data.scans : [];
+  const groups = storageGroups(scans);
+  const openGroups = new Set(Array.from(container.querySelectorAll('details.storage-group[open]')).map((el) => el.getAttribute('data-property')));
   const disk = data.disk_free_bytes !== null && data.disk_free_bytes !== undefined
     ? sizeText(data.disk_free_bytes) + ' free' + (data.disk_total_bytes ? ' of ' + sizeText(data.disk_total_bytes) : '')
     : 'unknown';
@@ -2347,49 +2382,124 @@ function renderStorage(data) {
       '<div class="storage-tile"><span class="muted">Disk</span><strong>' + escapeHtml(disk) + '</strong></div>' +
     '</div>' +
     '<p class="muted">' + escapeHtml(storageKindsText(data.kinds)) + ' · database ' + escapeHtml(sizeText(data.database_bytes)) + '</p>' +
-    (data.orphan_folders ? '<p class="muted">' + escapeHtml(String(data.orphan_folders)) + ' folders (' + escapeHtml(sizeText(data.orphan_bytes)) + ') belong to no scan on this server.</p>' : '') +
+    (data.orphan_folders ? '<div class="build-row storage-orphans"><div class="build-main"><span>' + escapeHtml(String(data.orphan_folders)) + ' folders (' + escapeHtml(sizeText(data.orphan_bytes)) + ') belong to no scan on this server.</span></div><div class="build-actions"><button type="button" class="danger-btn" id="storageOrphanBtn">Remove these folders</button></div><p class="build-row-result hidden" id="storageOrphanResult"></p></div>' : '') +
     (data.local_build_bytes ? '<p class="muted">Builds from capture zips on this computer: ' + escapeHtml(sizeText(data.local_build_bytes)) + '. Delete them under Imports.</p>' : '') +
-    '<p>Scans that are deleted here are gone for good, with their floor plan, photos, tour photos and 3D model. To delete scans after a number of days without doing it by hand, turn on automatic deletion under Settings.</p>' +
-    '<h2>Largest scans' + (data.scans_shown < data.scan_count ? ' (the ' + escapeHtml(String(data.scans_shown)) + ' largest)' : '') + '</h2>' +
+    '<p>Scans that are deleted here are gone for good, with their floor plan, photos, tour photos and 3D model. To delete only the LiDAR capture or only the 3D model of a scan, use the buttons on its row. To delete scans after a number of days without doing it by hand, turn on automatic deletion under Settings.</p>' +
+    '<h2>Largest scans' + (data.scans_shown < data.scan_count ? ' (the ' + escapeHtml(String(data.scans_shown)) + ' largest)' : '') + ', by property and unit</h2>' +
     (scans.length === 0 ? emptyHtml('No scans on this server.') :
-      '<div id="storageList">' + scans.map((scan) =>
-        '<div class="build-row storage-row" data-scan-id="' + escapeHtml(scan.id) + '">' +
-          '<div class="build-main">' +
-            '<strong>' + escapeHtml(scan.property_id) + ' — ' + escapeHtml(scan.unit_id) + '</strong>' +
-            '<span class="muted">' + escapeHtml(scan.organisation_id) + ' · ' + escapeHtml(scan.purpose) + ' · ' + escapeHtml(formatTimestamp(scan.created_at)) + ' · <code>' + escapeHtml(scan.id.slice(0, 8)) + '</code></span>' +
-            '<span><strong>' + escapeHtml(sizeText(scan.bytes)) + '</strong> <span class="muted">' + escapeHtml(storageKindsText(scan.kinds)) + '</span></span>' +
-          '</div>' +
-          '<div class="build-actions">' +
-            '<button type="button" data-storage-open>Open</button>' +
-            '<button type="button" class="danger-btn" data-storage-delete>Delete scan</button>' +
-          '</div>' +
-          '<p class="build-row-result hidden"></p>' +
-        '</div>').join('') + '</div>');
+      '<div id="storageList">' + groups.map((property) =>
+        '<details class="storage-group" data-property="' + escapeHtml(property.name) + '"' + (groups.length <= 3 || openGroups.has(property.name) ? ' open' : '') + '>' +
+          '<summary><strong>' + escapeHtml(property.name) + '</strong> <span class="muted">' + escapeHtml(String(property.count)) + (property.count === 1 ? ' scan' : ' scans') + ' · ' + escapeHtml(sizeText(property.bytes)) + '</span></summary>' +
+          Array.from(property.units.entries()).map(([unit, unitScans]) =>
+            '<div class="storage-unit"><h3>' + escapeHtml(unit) + ' <span class="muted">' + escapeHtml(sizeText(unitScans.reduce((sum, scan) => sum + (scan.bytes || 0), 0))) + '</span></h3>' +
+            unitScans.map(storageScanRow).join('') + '</div>').join('') +
+        '</details>').join('') + '</div>');
 
+  const orphanButton = container.querySelector('#storageOrphanBtn');
+  if (orphanButton) {
+    const orphanResult = container.querySelector('#storageOrphanResult');
+    orphanButton.addEventListener('click', () => {
+      confirmAction(orphanButton, (text, isError) => sayIn(orphanResult, text, isError), {
+        message: 'This removes ' + data.orphan_folders + ' folders (' + sizeText(data.orphan_bytes) + ') that no scan on this server owns. If you restored the database from an older backup, these may be the files of scans that are missing from it. This cannot be undone. Click Remove for good to go ahead.',
+        confirmLabel: 'Remove for good',
+        run: () => adminJson('DELETE', '/admin/storage/orphans'),
+        done: (info) => {
+          showToast('Removed ' + info.folders + ' folders, ' + sizeText(info.freed_bytes) + ' freed.');
+          loadStorage();
+        },
+      });
+    });
+  }
   container.querySelectorAll('.storage-row').forEach((row) => {
     const id = row.getAttribute('data-scan-id');
     const result = row.querySelector('.build-row-result');
+    const say = (text, isError) => sayIn(result, text, isError);
     row.querySelector('[data-storage-open]').addEventListener('click', () => openSession(id, { returnTo: 'storage' }));
+    row.querySelectorAll('[data-storage-kind]').forEach((kindButton) => {
+      kindButton.addEventListener('click', () => confirmDeleteKind(id, kindButton.getAttribute('data-storage-kind'), kindButton, say, loadStorage));
+    });
     const deleteBtn = row.querySelector('[data-storage-delete]');
     deleteBtn.addEventListener('click', () => {
-      confirmDeleteScan(id, deleteBtn, (text, isError) => {
-        result.textContent = text;
-        result.className = 'build-row-result ' + (isError ? 'error' : 'muted');
-      }, () => {
-        row.remove();
+      confirmDeleteScan(id, deleteBtn, say, () => {
         showToast('Scan ' + id.slice(0, 8) + ' deleted.');
+        loadStorage();
       });
     });
+  });
+}
+
+function sayIn(element, text, isError) {
+  if (!element) return;
+  element.textContent = text;
+  element.className = 'build-row-result ' + (text ? (isError ? 'error' : 'muted') : 'hidden');
+}
+
+const CONFIRM_MIN_MS = 800;
+
+function confirmTooSoon(button) {
+  return Date.now() - Number(button.dataset.armedAt || 0) < CONFIRM_MIN_MS;
+}
+
+const STORAGE_KIND_TEXT = {
+  captures: {
+    what: 'the LiDAR capture of this scan (the zip the computer builds the 3D model from)',
+    effect: 'The scan, its floor plan, photos and the 3D model stay. The 3D model can not be built again from this capture, and the capture can not be downloaded any more.',
+  },
+  models: {
+    what: 'the 3D model of this scan, with its 3D plan and its picture list',
+    effect: 'The scan, its floor plan, photos and the LiDAR capture stay. The 3D scan in the tour link stops working until a model is sent or built again.',
+  },
+};
+
+function confirmDeleteKind(sessionId, kind, button, say, after) {
+  const text = STORAGE_KIND_TEXT[kind];
+  confirmAction(button, say, {
+    message: 'This deletes ' + text.what + '. ' + text.effect + ' This cannot be undone. Click Delete for good to go ahead.',
+    confirmLabel: 'Delete for good',
+    run: () => adminJson('DELETE', '/admin/storage/' + encodeURIComponent(sessionId) + '/' + kind),
+    done: (info) => {
+      showToast(sizeText(info.freed_bytes) + ' freed.');
+      after();
+    },
+  });
+}
+
+function confirmAction(button, say, options) {
+  if (button.dataset.confirm !== '1') {
+    button.dataset.confirm = '1';
+    button.dataset.armedAt = String(Date.now());
+    button.dataset.idle = button.textContent;
+    button.textContent = options.confirmLabel;
+    say(options.message, false);
+    setTimeout(() => {
+      if (button.dataset.confirm === '1' && !button.disabled) {
+        button.dataset.confirm = '';
+        button.textContent = button.dataset.idle;
+        say('', false);
+      }
+    }, 15000);
+    return;
+  }
+  if (confirmTooSoon(button)) return;
+  button.disabled = true;
+  say('Deleting…', false);
+  options.run().then(options.done).catch((err) => {
+    button.disabled = false;
+    button.dataset.confirm = '';
+    button.textContent = button.dataset.idle;
+    say('Could not delete: ' + err.message, true);
   });
 }
 
 async function confirmDeleteScan(sessionId, button, say, onDeleted) {
   if (button.dataset.confirm !== '1') {
     button.dataset.confirm = '1';
+    button.dataset.armedAt = String(Date.now());
     button.textContent = 'Delete for good';
     say('This deletes the scan with its floor plan, photos, tour photos and 3D model. Its tour link stops working. This cannot be undone. Click Delete for good to go ahead.', false);
     return;
   }
+  if (confirmTooSoon(button)) return;
   button.disabled = true;
   say('Deleting…', false);
   try {
@@ -2433,23 +2543,30 @@ async function setupScanStorage(sessionId) {
     info = null;
   }
   if (state.currentSessionId !== sessionId) return;
+  const kinds = info && info.kinds ? info.kinds : {};
   container.innerHTML =
     (info ? '<p><strong>' + escapeHtml(sizeText(info.bytes)) + '</strong> <span class="muted">' + escapeHtml(storageKindsText(info.kinds)) + '</span></p>' : '<p class="muted">The size of this scan could not be read.</p>') +
     '<div class="actions">' +
-      (info && info.kinds && info.kinds.captures > 0 ? '<button type="button" id="scanCaptureBtn">Download LiDAR capture</button>' : '') +
+      (kinds.captures > 0 ? '<button type="button" id="scanCaptureBtn">Download LiDAR capture</button>' : '') +
+      (kinds.captures > 0 ? '<button type="button" class="danger-btn" id="scanDeleteCaptureBtn">Delete capture</button>' : '') +
+      (kinds.models > 0 ? '<button type="button" class="danger-btn" id="scanDeleteModelBtn">Delete 3D model</button>' : '') +
       '<button type="button" class="danger-btn" id="scanDeleteBtn">Delete scan</button></div>' +
     '<p id="scanDeleteResult" class="build-row-result hidden"></p>';
+  const result = container.querySelector('#scanDeleteResult');
+  const say = (text, isError) => sayIn(result, text, isError);
   const captureButton = container.querySelector('#scanCaptureBtn');
   if (captureButton) {
     captureButton.addEventListener('click', () => downloadLidarCapture(sessionId, captureButton));
   }
+  [['#scanDeleteCaptureBtn', 'captures'], ['#scanDeleteModelBtn', 'models']].forEach(([selector, kind]) => {
+    const kindButton = container.querySelector(selector);
+    if (kindButton) {
+      kindButton.addEventListener('click', () => confirmDeleteKind(sessionId, kind, kindButton, say, () => setupScanStorage(sessionId)));
+    }
+  });
   const button = container.querySelector('#scanDeleteBtn');
-  const result = container.querySelector('#scanDeleteResult');
   button.addEventListener('click', () => {
-    confirmDeleteScan(sessionId, button, (text, isError) => {
-      result.textContent = text;
-      result.className = 'build-row-result ' + (isError ? 'error' : 'muted');
-    }, () => {
+    confirmDeleteScan(sessionId, button, say, () => {
       state.currentSessionId = null;
       showToast('Scan ' + sessionId.slice(0, 8) + ' deleted.');
       if (state.returnTo === 'storage') showStorage();

@@ -10,6 +10,8 @@ var WALL_CLASS = 1;
 var FLOOR_CLASS = 2;
 var ROOF_FLAT_NORMAL_Y = 0.94;
 var ROOF_KEEP_BELOW_M = 2.2;
+var ROOF_KEEP_MIN_M = 1.0;
+var ROOF_KEEP_SHARE_OF_CEILING = 0.8;
 var ROOF_FLOOR_SAMPLES = 2000;
 var ROOF_CELL_M = 1;
 var ROOF_FLOOR_GAP_M = 0.2;
@@ -523,6 +525,22 @@ function splitLowRoof(parts) {
   if (floorBelow === null) {
     return [];
   }
+  var ceilingTop = null;
+  parts.forEach(function (part) {
+    if (part.classId !== CEILING_CLASS) {
+      return;
+    }
+    var geometry = part.mesh.geometry;
+    var triangles = (geometry.index ? geometry.index.count : geometry.getAttribute('position').count) / 3;
+    eachTriangle(part.mesh, function (a, b, c) {
+      var cy = (a.y + b.y + c.y) / 3;
+      var height = cy - floorBelow((a.x + b.x + c.x) / 3, cy, (a.z + b.z + c.z) / 3);
+      if (isFinite(height) && (ceilingTop === null || height > ceilingTop)) {
+        ceilingTop = height;
+      }
+    }, Math.max(1, Math.floor(triangles / ROOF_FLOOR_SAMPLES)));
+  });
+  var keepBelow = ceilingTop === null ? ROOF_KEEP_BELOW_M : Math.min(ROOF_KEEP_BELOW_M, Math.max(ROOF_KEEP_MIN_M, ceilingTop * ROOF_KEEP_SHARE_OF_CEILING));
   var roofs = [];
   var edge1 = new THREE.Vector3();
   var edge2 = new THREE.Vector3();
@@ -542,7 +560,7 @@ function splitLowRoof(parts) {
       var cx = (a.x + b.x + c.x) / 3;
       var cy = (a.y + b.y + c.y) / 3;
       var cz = (a.z + b.z + c.z) / 3;
-      var low = cy - floorBelow(cx, cy, cz) < ROOF_KEEP_BELOW_M;
+      var low = cy - floorBelow(cx, cy, cz) < keepBelow;
       var sloped = length > 1e-12 && Math.abs(normal.y / length) < ROOF_FLAT_NORMAL_Y;
       (sloped && low ? roof : keep).push(ia, ib, ic);
     });

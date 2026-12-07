@@ -7,6 +7,8 @@ enum MeshRoofSlope {
     static let ceilingClass: UInt8 = 3
     static let flatNormalY: Float = 0.94
     static let keepBelowM: Float = 2.2
+    static let minimumKeepM: Float = 1.0
+    static let keepShareOfCeiling: Float = 0.8
     static let floorSamples = 2000
     static let minimumFloorSamples = 20
     static let cellM: Float = 1
@@ -16,6 +18,12 @@ enum MeshRoofSlope {
     struct FloorLevels {
         let fallback: Float
         let cells: [SIMD2<Int32>: [Float]]
+        var ceilingTop: Float?
+
+        var keepBelow: Float {
+            guard let ceilingTop, ceilingTop.isFinite else { return MeshRoofSlope.keepBelowM }
+            return min(MeshRoofSlope.keepBelowM, max(MeshRoofSlope.minimumKeepM, ceilingTop * MeshRoofSlope.keepShareOfCeiling))
+        }
 
         init(samples: [SIMD3<Float>]) {
             let sorted = samples.map(\.y).sorted()
@@ -58,24 +66,38 @@ enum MeshRoofSlope {
             }
         }
         guard samples.count >= minimumFloorSamples else { return nil }
-        return FloorLevels(samples: samples)
+        var levels = FloorLevels(samples: samples)
+        var top: Float?
+        for part in parts {
+            guard let classes = part.classes, classes.count >= part.faceCount else { continue }
+            let step = max(1, part.faceCount / floorSamples)
+            forEachTriangle(part, every: step) { face, a, b, c in
+                guard classes[classes.startIndex + face] == ceilingClass else { return }
+                let center = (a + b + c) / 3
+                let height = center.y - levels.floorY(below: center)
+                if height.isFinite { top = max(top ?? height, height) }
+            }
+        }
+        levels.ceilingTop = top
+        return levels
     }
 
-    static func isLowSlope(_ triangle: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>), floorY: Float) -> Bool {
+    static func isLowSlope(_ triangle: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>), floorY: Float, keepBelow: Float = keepBelowM) -> Bool {
         let normal = simd_cross(triangle.1 - triangle.0, triangle.2 - triangle.0)
         let length = simd_length(normal)
         guard length > 1e-9 else { return false }
         let centerY = (triangle.0.y + triangle.1.y + triangle.2.y) / 3
-        return abs(normal.y / length) < flatNormalY && centerY - floorY < keepBelowM
+        return abs(normal.y / length) < flatNormalY && centerY - floorY < keepBelow
     }
 
     static func reclassified(_ part: MeshRawPart, floors: FloorLevels) -> (part: MeshRawPart, moved: Int) {
         guard let classes = part.classes, classes.count >= part.faceCount else { return (part, 0) }
         var updated = [UInt8](classes.prefix(part.faceCount))
         var moved = 0
+        let keep = floors.keepBelow
         forEachTriangle(part) { face, a, b, c in
             guard updated[face] == ceilingClass else { return }
-            if isLowSlope((a, b, c), floorY: floors.floorY(below: (a + b + c) / 3)) {
+            if isLowSlope((a, b, c), floorY: floors.floorY(below: (a + b + c) / 3), keepBelow: keep) {
                 updated[face] = wallClass
                 moved += 1
             }

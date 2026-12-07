@@ -39,7 +39,7 @@ struct LidarPoseJumpFilter {
 struct LidarMotionSpeed {
     static let steadyAngularDegPerS: Float = 40
     static let steadyLinearMPerS: Float = 0.7
-    static let steadyWaitLimitS: TimeInterval = 1.5
+    static let steadyWaitLimitS: TimeInterval = 3
 
     private var last: (pose: simd_float4x4, time: TimeInterval)?
     private(set) var angularDegPerS: Float = 0
@@ -69,9 +69,29 @@ struct LidarMotionSpeed {
     }
 
     static let holdBlurPx: Float = 6
+    static let gateBlurPx: Float = 4
+    static let paceFastPx: Float = 6
+    static let paceOkPx: Float = 4
 
     static func holdsKeyframe(steady: Bool, blurPx: Float = 0, secondsSinceLastKeyframe: TimeInterval, movedFar: Bool = false) -> Bool {
-        (!steady || blurPx > holdBlurPx) && secondsSinceLastKeyframe < steadyWaitLimitS && !movedFar
+        (!steady || blurPx > gateBlurPx) && secondsSinceLastKeyframe < steadyWaitLimitS && !movedFar
+    }
+
+    static let paceSmoothing: Float = 0.4
+    static let paceSteps: Float = 20
+
+    static func smoothedPace(previous: Float, blurPx: Float) -> Float {
+        previous + (max(0, blurPx) - previous) * paceSmoothing
+    }
+
+    static func paceRatio(blurPx: Float) -> Float {
+        let ratio = max(0, blurPx) / paceFastPx
+        guard ratio.isFinite else { return 0 }
+        return (min(1.5, ratio) * paceSteps).rounded() / paceSteps
+    }
+
+    static func paceTooFast(blurPx: Float, showing: Bool) -> Bool {
+        showing ? blurPx > paceOkPx : blurPx > paceFastPx
     }
 
     static let blurryPx: Float = 3
@@ -81,7 +101,7 @@ struct LidarMotionSpeed {
 
     static func slowDownCue(recentBlurPx: [Float], showing: Bool) -> Bool {
         guard recentBlurPx.count >= slowDownShowAt else { return showing }
-        let blurry = recentBlurPx.suffix(slowDownWindow).filter { $0 > holdBlurPx }.count
+        let blurry = recentBlurPx.suffix(slowDownWindow).filter { $0 > gateBlurPx }.count
         if showing {
             return blurry > slowDownHideAt
         }
@@ -207,9 +227,13 @@ final class LidarRecordingStatus: ObservableObject {
     @Published private(set) var storageNote: String?
     @Published private(set) var heatNote: String?
     @Published private(set) var blurNote: String?
+    @Published private(set) var paceFast = false
+    @Published private(set) var paceRatio: Float?
     private var watch = LidarPauseWatch()
 
     nonisolated static let slowDownText = "Turn slower for sharp photos."
+    nonisolated static let paceText = "Slow down"
+    nonisolated static let paceOkText = "Pan speed"
 
     @discardableResult
     func update(_ reason: LidarSkipReason?, at time: TimeInterval) -> Bool {
@@ -224,6 +248,16 @@ final class LidarRecordingStatus: ObservableObject {
         if pausedReason != nil { pausedReason = nil }
         if heatNote != nil { heatNote = nil }
         if blurNote != nil { blurNote = nil }
+        if paceFast { paceFast = false }
+        if paceRatio != nil { paceRatio = nil }
+    }
+
+    func setPaceRatio(_ ratio: Float?) {
+        if ratio != paceRatio { paceRatio = ratio }
+    }
+
+    func setPaceFast(_ fast: Bool) {
+        if fast != paceFast { paceFast = fast }
     }
 
     func setBlurNote(_ note: String?) {
@@ -280,6 +314,39 @@ final class LidarRecordingStatus: ObservableObject {
     }
 }
 
+struct LidarPaceGauge: View {
+    let ratio: Float
+    let fast: Bool
+
+    private var tint: Color {
+        if fast { return .red }
+        return ratio >= 0.67 ? .orange : .green
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(vuuroLocalized(fast ? LidarRecordingStatus.paceText : LidarRecordingStatus.paceOkText))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.25))
+                    Capsule()
+                        .fill(tint)
+                        .frame(width: proxy.size.width * CGFloat(min(1, max(0.04, ratio))))
+                }
+            }
+            .frame(height: 6)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 220, alignment: .leading)
+        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.top, 8)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct LidarRecordingPausedBanner: View {
     @ObservedObject var status: LidarRecordingStatus
 
@@ -300,6 +367,10 @@ struct LidarRecordingPausedBanner: View {
             if let note = status.blurNote, status.pausedReason == nil {
                 line(note, icon: "tortoise.fill")
                     .accessibilityIdentifier("capture.lidarSlowDown")
+            }
+            if let ratio = status.paceRatio, status.pausedReason == nil {
+                LidarPaceGauge(ratio: ratio, fast: status.paceFast)
+                    .accessibilityIdentifier("capture.lidarPace")
             }
         }
         .padding(.horizontal, 16)

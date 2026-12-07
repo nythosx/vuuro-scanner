@@ -97,6 +97,7 @@ final class RoomPlanSimulatorAdapter
                 'sections' => self::mapSections($rawCapture, $minX, $minZ),
                 'headroom_1_5m_share' => self::headroomShare($rawCapture),
                 'headroom_area_m2' => self::headroomAreaM2($area, self::headroomShare($rawCapture)),
+                'headroom_grid' => self::mapHeadroomGrid($rawCapture, $minX, $minZ),
             ];
         }
 
@@ -336,6 +337,31 @@ final class RoomPlanSimulatorAdapter
             $points[] = [round((float) $point[0] - $minX, 3), round((float) $point[2] - $minZ, 3)];
         }
         return $points;
+    }
+
+    public const MAX_HEADROOM_CELLS = 6000;
+
+    private static function mapHeadroomGrid(array $rawCapture, float $minX, float $minZ): ?array
+    {
+        $grid = $rawCapture['headroom_grid_1_5m'] ?? null;
+        if (!is_array($grid) || !isset($grid['cell_m'], $grid['cells']) || !is_array($grid['cells']) || !is_numeric($grid['cell_m'])) {
+            return null;
+        }
+        $cell = (float) $grid['cell_m'];
+        if (!is_finite($cell) || $cell < 0.05 || $cell > 1.0) {
+            return null;
+        }
+        $cells = [];
+        foreach ($grid['cells'] as $item) {
+            if (count($cells) >= self::MAX_HEADROOM_CELLS) {
+                break;
+            }
+            if (!is_array($item) || count($item) < 3 || !is_numeric($item[0]) || !is_numeric($item[1]) || !is_numeric($item[2])) {
+                continue;
+            }
+            $cells[] = [round(((float) $item[0] + 0.5) * $cell - $minX, 3), round(((float) $item[1] + 0.5) * $cell - $minZ, 3), (int) $item[2] > 0 ? 1 : 0];
+        }
+        return $cells === [] ? null : ['cell_m' => round($cell, 3), 'cells' => $cells];
     }
 
     private static function computeHeight(array $rawCapture): ?float

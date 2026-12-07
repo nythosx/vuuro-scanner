@@ -373,7 +373,10 @@ enum MeshPhotoTexturer {
             return .failure(PlainError(message: "None of the chosen frame photos could be opened for the texture."))
         }
         let inTexture = slotsInUse.filter { images.indices.contains($0) && images[$0] != nil }.count
-        return .success(Output(parts: outputs, images: images, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: images.compactMap { image in image.map { max($0.width, $0.height) } }.max() ?? 0, photosNudged: nudged))
+        let diskSources: [PhotoSource?] = kept.enumerated().map { slot, index in
+            candidates[index].imageURL.map { PhotoSource(url: $0, gain: gains[slot]) }
+        }
+        return .success(Output(parts: outputs, images: images, photoSources: diskSources, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: images.compactMap { image in image.map { max($0.width, $0.height) } }.max() ?? 0, photosNudged: nudged))
     }
 
     static func meshLimit(faces: Int) -> Int {

@@ -87,6 +87,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     private(set) var roomWalkPaths: [[[Double]]] = []
     private(set) var roomEntryDoorways: [[Double]?] = []
     private(set) var roomHeadroomShares: [Double?] = []
+    private(set) var roomHeadroomGrids: [HeadroomGrid?] = []
     private var currentEntryDoorway: [Double]?
     @Published private(set) var hitSceneSizeLimit = false
     private(set) var roomFloors: [String] = []
@@ -395,6 +396,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
             roomWalkPaths.append(currentRoomWalkPath)
             roomEntryDoorways.append(currentEntryDoorway)
             roomHeadroomShares.append(lidarRecorder.coverage.roomHeadroomShare)
+            roomHeadroomGrids.append(lidarRecorder.coverage.roomHeadroomGrid)
             state = .roomFinished(roomAvailable: true)
         } else {
             state = .roomFinished(roomAvailable: false)
@@ -416,6 +418,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         roomWalkPaths.append(pendingPartialRoomWalkPath)
         roomEntryDoorways.append(currentEntryDoorway)
         roomHeadroomShares.append(lidarRecorder.coverage.roomHeadroomShare)
+        roomHeadroomGrids.append(lidarRecorder.coverage.roomHeadroomGrid)
         self.pendingPartialRoom = nil
         pendingPartialRoomWalkPath = []
         return true
@@ -435,6 +438,9 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         }
         if roomHeadroomShares.indices.contains(index) {
             roomHeadroomShares.remove(at: index)
+        }
+        if roomHeadroomGrids.indices.contains(index) {
+            roomHeadroomGrids.remove(at: index)
         }
         if roomEntryDoorways.indices.contains(index) {
             roomEntryDoorways.remove(at: index)
@@ -557,6 +563,20 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
 
     func headroomShare(forRoomAt index: Int) -> Double? {
         roomHeadroomShares.indices.contains(index) ? roomHeadroomShares[index] : nil
+    }
+
+    func headroomGrid(forRoomAt index: Int) -> HeadroomGrid? {
+        roomHeadroomGrids.indices.contains(index) ? roomHeadroomGrids[index] : nil
+    }
+
+    func headroomGridsForStructure(_ structure: CapturedStructure) -> [UUID: HeadroomGrid] {
+        var result: [UUID: HeadroomGrid] = [:]
+        for (mergedId, originalIndices) in mapMergedRoomsToOriginals(structure) {
+            let grids = originalIndices.compactMap { headroomGrid(forRoomAt: $0) }
+            guard let first = grids.first else { continue }
+            result[mergedId] = HeadroomGrid(cellM: first.cellM, cells: grids.flatMap(\.cells))
+        }
+        return result
     }
 
     func headroomSharesForStructure(_ structure: CapturedStructure) -> [UUID: Double] {

@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ceiling_line
 import mesh_cleanup
 import plane_fill
+import sharpness
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.linalg import cg, lsqr
 
@@ -236,7 +237,7 @@ def score_faces(corners, normals, frame, relaxed=False):
         ok &= ~hidden
     half_w, half_h = frame["width"] / 2, frame["height"] / 2
     off = np.maximum(np.abs(cu - half_w) / half_w, np.abs(cv - half_h) / half_h)
-    penalty = blur_penalty(frame["blur"])
+    penalty = blur_penalty(frame["blur"]) * sharpness.penalty(frame.get("sharp"))
     density = frame["fx"] * frame["fy"] * facing * facing / np.maximum(distance * distance, 1e-9)
     score = np.where(ok & (density > 0), 1e6 * (1 + off) * penalty / np.maximum(density, 1e-12), np.inf)
     return score
@@ -861,16 +862,22 @@ def write_glb(path, vertices, faces, groups, pages, quality=90):
         out.write(bin_data)
 
 
-def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None, colour="views", free_space=False, mesh_folder=None, fill_planes=False, clean=False, structure_planes=False, seam_cost=SEAM_COST):
+def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None, colour="views", free_space=False, mesh_folder=None, fill_planes=False, clean=False, structure_planes=False, seam_cost=SEAM_COST, skip_blurry=False):
     started = time.time()
     report = {}
     capture = load_capture(capture_path, mesh_folder)
     frames = capture.frames
-    if max_frames and len(frames) > max_frames:
-        step = len(frames) / max_frames
-        frames = [frames[int(i * step)] for i in range(max_frames)]
     if not frames:
         raise ValueError("the capture has no frame photos")
+    sharpness.annotate(frames)
+    if max_frames and len(frames) > max_frames:
+        frames = sharpness.pick(frames, max_frames)
+    measured = [f["sharp"] for f in frames if f.get("sharp") is not None]
+    report["photos_with_measured_sharpness"] = len(measured)
+    report["photos_below_half_sharp"] = int(sum(1 for share in measured if share < 0.5))
+    if skip_blurry:
+        frames, dropped = sharpness.drop_blurry(frames)
+        report["blurry_photos_left_out"] = dropped
     vertices, faces, all_classes = capture.vertices, capture.faces, capture.classes
     all_behind = np.zeros(len(faces), dtype=bool)
     boxes = plane_fill.load_boxes(capture_path) if fill_planes or clean else []
@@ -1096,10 +1103,11 @@ def main(argv=None):
     parser.add_argument("--fill-planes", action="store_true", help="fill holes in the floor and walls from the RoomPlan floor outline")
     parser.add_argument("--free-space", action="store_true", help="leave out triangles that the depth sees through in many photos")
     parser.add_argument("--clean", action="store_true", help="leave out what is under the floor, close small holes, cut the ceiling off cleanly and blend the colour where no photo sees")
+    parser.add_argument("--skip-blurry", action="store_true", help="leave out photos that are both very blurry by the phone estimate and soft in the picture, up to 40 percent of the photos")
     parser.add_argument("--max-frames", type=int, default=0, help="use at most this many photos, spread over the capture")
     args = parser.parse_args(argv)
     try:
-        report = texture_capture(args.capture, args.out, args.max_frames, cache=args.cache, colour=args.colour, free_space=args.free_space, mesh_folder=args.mesh, fill_planes=args.fill_planes, clean=args.clean)
+        report = texture_capture(args.capture, args.out, args.max_frames, cache=args.cache, colour=args.colour, free_space=args.free_space, mesh_folder=args.mesh, fill_planes=args.fill_planes, clean=args.clean, skip_blurry=args.skip_blurry)
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

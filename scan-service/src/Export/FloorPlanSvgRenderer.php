@@ -801,7 +801,7 @@ SVG;
 
     private function compassArrowSvg(float $headingDeg, float $cx, float $cy): string
     {
-        $rotation = fmod(540.0 - $headingDeg, 360.0);
+        $rotation = fmod(720.0 - $headingDeg, 360.0);
         return '<g transform="translate(' . $this->num($cx) . ' ' . $this->num($cy) . ') rotate(' . $this->num($rotation) . ')">'
             . '<polygon points="0,-16 -5,4 5,4" fill="' . self::TEXT . '"/>'
             . '<line x1="0" y1="4" x2="0" y2="14" stroke="' . self::TEXT . '" stroke-width="1.5"/>'

@@ -1,0 +1,28 @@
+import AVFoundation
+import XCTest
+@testable import VuuroScan
+
+final class ExposureCapTests: XCTestCase {
+    func testTheCapIsAHundredAndTwentiethOfASecondInsideTheCameraRange() {
+        let low = CMTime(value: 1, timescale: 8000)
+        let high = CMTime(value: 1, timescale: 3)
+        XCTAssertEqual(ExposureCap.cappedDuration(minimum: low, maximum: high).seconds, 1.0 / 120.0, accuracy: 0.00001)
+    }
+
+    func testTheCapStaysInsideWhatTheCameraAllows() {
+        let tooShort = CMTime(value: 1, timescale: 60)
+        let tooLong = CMTime(value: 1, timescale: 240)
+        XCTAssertEqual(ExposureCap.cappedDuration(minimum: tooShort, maximum: CMTime(value: 1, timescale: 3)).seconds, 1.0 / 60.0, accuracy: 0.00001)
+        XCTAssertEqual(ExposureCap.cappedDuration(minimum: CMTime(value: 1, timescale: 8000), maximum: tooLong).seconds, 1.0 / 240.0, accuracy: 0.00001)
+    }
+
+    func testTheShorterExposureIsOffUntilTheUserTurnsItOn() {
+        let key = "shortExposureEnabled"
+        let before = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(before, forKey: key) }
+        UserDefaults.standard.removeObject(forKey: key)
+        XCTAssertFalse(ExposureCapSettings.isEnabled)
+        ExposureCapSettings.isEnabled = true
+        XCTAssertTrue(ExposureCapSettings.isEnabled)
+    }
+}

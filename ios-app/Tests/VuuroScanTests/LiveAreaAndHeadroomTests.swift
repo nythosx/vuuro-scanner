@@ -79,6 +79,24 @@ final class LiveAreaAndHeadroomTests: XCTestCase {
         XCTAssertNil(ScanCoverageGrid.headroomShare(cells: [cell], ceilingLow: [cell: 2.5], floorY: 0))
     }
 
+    func testTheHeadroomGridListsEachMeasuredCellWithItsHeadroomFlag() throws {
+        let low = CoverageCell(x: 2, z: 3)
+        let high = CoverageCell(x: 3, z: 3)
+        let unmeasured = CoverageCell(x: 4, z: 3)
+        let grid = try XCTUnwrap(ScanCoverageGrid.headroomGrid(cells: [high, low, unmeasured], ceilingLow: [low: 1.1, high: 2.6], floorY: 0))
+        XCTAssertEqual(grid.cellM, Double(ScanCoverageGrid.cellM), accuracy: 0.0001)
+        XCTAssertEqual(grid.cells, [[2, 3, 0], [3, 3, 1]])
+        XCTAssertNil(ScanCoverageGrid.headroomGrid(cells: [unmeasured], ceilingLow: [:], floorY: 0))
+    }
+
+    func testTheExportSendsTheHeadroomGrid() throws {
+        var export = RoomPlanCaptureExport(story: 0, floors: [], walls: [], doors: [], windows: [], openings: [], objects: [])
+        export.headroomGrid = HeadroomGrid(cellM: 0.25, cells: [[1, 2, 1]])
+        let json = try XCTUnwrap(String(data: JSONEncoder().encode(export), encoding: .utf8))
+        XCTAssertTrue(json.contains("\"headroom_grid_1_5m\":{"))
+        XCTAssertTrue(json.contains("\"cell_m\":0.25"))
+    }
+
     func testTheExportSendsTheHeadroomShare() throws {
         var export = RoomPlanCaptureExport(story: 0, floors: [], walls: [], doors: [], windows: [], openings: [], objects: [])
         export.headroomShare = 0.8

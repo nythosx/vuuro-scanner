@@ -561,6 +561,7 @@ struct MultiRoomCaptureFlowView: View {
             export.structureOriginM = CapturedStructureExporter.structureOriginM(for: export)
             export.entryDoorwayM = coordinator.roomEntryDoorways.indices.contains(index) ? coordinator.roomEntryDoorways[index] : nil
             export.headroomShare = coordinator.headroomShare(forRoomAt: index)
+            export.headroomGrid = coordinator.headroomGrid(forRoomAt: index)
             if let joinId = continueState.joinTargetGroupId {
                 export.joinedToGroupId = joinId
             }
@@ -1132,6 +1133,7 @@ struct MultiRoomCaptureFlowView: View {
             export.replacesRoomId = roomReplacements[index]
             export.entryDoorwayM = coordinator.roomEntryDoorways.indices.contains(index) ? coordinator.roomEntryDoorways[index] : nil
             export.headroomShare = coordinator.headroomShare(forRoomAt: index)
+            export.headroomGrid = coordinator.headroomGrid(forRoomAt: index)
             return export
         }
         let labels = roomLabels(for: exports)
@@ -1200,6 +1202,7 @@ struct MultiRoomCaptureFlowView: View {
         )
         export.entryDoorwayM = coordinator.roomEntryDoorways.indices.contains(index) ? coordinator.roomEntryDoorways[index] : nil
         export.headroomShare = coordinator.headroomShare(forRoomAt: index)
+        export.headroomGrid = coordinator.headroomGrid(forRoomAt: index)
         export.captureGroupId = captureGroupId
         if let joinId = continueState.joinTargetGroupId {
             export.joinedToGroupId = joinId
@@ -1427,6 +1430,7 @@ struct MultiRoomCaptureFlowView: View {
         let replacementsByRoom = coordinator.replacementsForStructure(structure, replacements: roomReplacements)
         let doorwaysByRoom = coordinator.entryDoorwaysForStructure(structure)
         let headroomByRoom = coordinator.headroomSharesForStructure(structure)
+        let headroomGridByRoom = coordinator.headroomGridsForStructure(structure)
         let exports = CapturedStructureExporter.export(
             structure,
             roomTypeConfirmationsByIdentifier: coordinator.roomTypeConfirmationsForStructure(structure),
@@ -1439,6 +1443,7 @@ struct MultiRoomCaptureFlowView: View {
                 tagged.replacesRoomId = replacementsByRoom[structure.rooms[index].identifier]
                 tagged.entryDoorwayM = doorwaysByRoom[structure.rooms[index].identifier]
                 tagged.headroomShare = headroomByRoom[structure.rooms[index].identifier]
+                tagged.headroomGrid = headroomGridByRoom[structure.rooms[index].identifier]
             }
             if let joinId = continueState.joinTargetGroupId {
                 tagged.joinedToGroupId = joinId

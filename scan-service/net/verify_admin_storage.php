@@ -89,6 +89,67 @@ check('an unknown scan is a 404', $unknownStatus === 404, "got HTTP $unknownStat
 [$oneNoKey] = storage_call('GET', "$baseUrl/admin/storage/$sessionId", '');
 check('the size of one scan needs the admin key', $oneNoKey === 401, "got HTTP $oneNoKey");
 
+echo "\n== Folders that belong to no scan ==\n";
+$orphanName = 'orphan-net-' . bin2hex(random_bytes(4));
+$orphanDir = __DIR__ . '/../data/lidar-model/' . $orphanName;
+mkdir($orphanDir, 0755, true);
+file_put_contents($orphanDir . '/leftover.bin', str_repeat('x', 5000));
+[, $withOrphan] = storage_call('GET', "$baseUrl/admin/storage", $adminKey);
+check('a folder without a scan is counted', ($withOrphan['orphan_folders'] ?? 0) >= 1 && ($withOrphan['orphan_bytes'] ?? 0) >= 5000, json_encode([$withOrphan['orphan_folders'] ?? null, $withOrphan['orphan_bytes'] ?? null]));
+if (($withOrphan['orphan_folders'] ?? 0) !== 1) {
+    echo "  [SKIP] this server's data folder has other folders that belong to no scan, so removing them is not tried here\n";
+    [$orphanNoKey] = storage_call('DELETE', "$baseUrl/admin/storage/orphans", '');
+    check('removing orphan folders needs the admin key', $orphanNoKey === 401 && is_dir($orphanDir), "got HTTP $orphanNoKey");
+    @unlink($orphanDir . '/leftover.bin');
+    @rmdir($orphanDir);
+} else {
+    [$orphanNoKey] = storage_call('DELETE', "$baseUrl/admin/storage/orphans", '');
+    check('removing orphan folders needs the admin key', $orphanNoKey === 401 && is_dir($orphanDir), "got HTTP $orphanNoKey");
+    [$orphanStatus, $orphanBody] = storage_call('DELETE', "$baseUrl/admin/storage/orphans", $adminKey);
+    check('the admin key removes the orphan folders', $orphanStatus === 200 && ($orphanBody['folders'] ?? 0) >= 1 && ($orphanBody['freed_bytes'] ?? 0) >= 5000, "got HTTP $orphanStatus " . json_encode($orphanBody));
+    clearstatcache();
+    check('the orphan folder is gone', !is_dir($orphanDir));
+}
+check('the folder of a real scan is kept', is_dir(__DIR__ . '/../data/lidar-model/' . $sessionId));
+
+echo "\n== Delete only the 3D model or the capture ==\n";
+[$kindNoKey] = storage_call('DELETE', "$baseUrl/admin/storage/$sessionId/models", '');
+check('deleting the 3D model needs the admin key', $kindNoKey === 401, "got HTTP $kindNoKey");
+[$kindViewToken] = net_http_json('DELETE', "$baseUrl/admin/storage/$sessionId/models", null, $viewToken);
+check('the view token cannot delete the 3D model', $kindViewToken === 401, "got HTTP $kindViewToken");
+[$kindUnknown] = storage_call('DELETE', "$baseUrl/admin/storage/00000000-0000-0000-0000-000000000000/models", $adminKey);
+check('an unknown scan is a 404', $kindUnknown === 404, "got HTTP $kindUnknown");
+[$kindOther] = storage_call('DELETE', "$baseUrl/admin/storage/$sessionId/photos", $adminKey);
+check('only the 3D model and the capture can be deleted this way', $kindOther === 404 || $kindOther === 405, "got HTTP $kindOther");
+[$modelDelete, $modelBody] = storage_call('DELETE', "$baseUrl/admin/storage/$sessionId/models", $adminKey);
+check('the admin key deletes only the 3D model', $modelDelete === 200 && ($modelBody['deleted'] ?? null) === true && ($modelBody['freed_bytes'] ?? 0) >= strlen($model) && ($modelBody['kinds']['models'] ?? -1) === 0, "got HTTP $modelDelete " . json_encode($modelBody));
+clearstatcache();
+check('its 3D model folder is removed', !is_dir(__DIR__ . '/../data/lidar-model/' . $sessionId));
+[$stillThere] = storage_call('GET', "$baseUrl/admin/storage/$sessionId", $adminKey);
+check('the scan itself stays', $stillThere === 200, "got HTTP $stillThere");
+$captureDir = __DIR__ . '/../data/lidar-capture/' . $sessionId;
+mkdir($captureDir, 0755, true);
+file_put_contents($captureDir . '/auto-build.json', json_encode(['state' => 'running']));
+file_put_contents($captureDir . '/capture.zip', str_repeat('z', 3000));
+[$runningDelete] = storage_call('DELETE', "$baseUrl/admin/storage/$sessionId/captures", $adminKey);
+clearstatcache();
+check('a capture that the computer is building now is not deleted', $runningDelete === 409 && is_file($captureDir . '/capture.zip'), "got HTTP $runningDelete");
+file_put_contents($captureDir . '/auto-build.json', json_encode(['state' => 'done']));
+[$doneDelete, $doneBody] = storage_call('DELETE', "$baseUrl/admin/storage/$sessionId/captures", $adminKey);
+clearstatcache();
+check('a capture is deleted once the build is done', $doneDelete === 200 && ($doneBody['freed_bytes'] ?? 0) >= 3000 && !is_dir($captureDir), "got HTTP $doneDelete " . json_encode($doneBody));
+[$captureDelete, $captureBody] = storage_call('DELETE', "$baseUrl/admin/storage/$sessionId/captures", $adminKey);
+check('deleting a capture that is not there is fine', $captureDelete === 200 && ($captureBody['freed_bytes'] ?? -1) === 0, "got HTTP $captureDelete");
+[, $kindLog] = storage_call('GET', "$baseUrl/admin/admin-log", $adminKey);
+$kindLogged = null;
+foreach ($kindLog['admin_log'] ?? [] as $row) {
+    if (($row['scan_session_id'] ?? '') === $sessionId && ($row['action'] ?? '') === 'delete_lidar_model') {
+        $kindLogged = $row;
+        break;
+    }
+}
+check('the admin log keeps the 3D model delete', $kindLogged !== null, json_encode($kindLog['admin_log'][0] ?? null));
+
 echo "\n== Delete a scan from the admin ==\n";
 [$viewDelete] = net_http_json('DELETE', "$baseUrl/scan-sessions/$sessionId", null, $viewToken);
 check('the view token from the tour link cannot delete the scan', $viewDelete === 401, "got HTTP $viewDelete");
@@ -100,6 +161,7 @@ check('the admin key deletes the scan', $deleteStatus === 200 && ($deleteBody['d
 check('the deleted scan cannot be read any more', $readAfter === 404 || $readAfter === 401, "got HTTP $readAfter");
 [$tourAfter] = net_http_raw('GET', "$baseUrl/scan-sessions/$sessionId/export/lidar-model.glb?token=" . rawurlencode($viewToken));
 check('its tour link no longer gets the 3D model', $tourAfter === 401 || $tourAfter === 404, "got HTTP $tourAfter");
+clearstatcache();
 check('its 3D model folder is removed', !is_dir(__DIR__ . '/../data/lidar-model/' . $sessionId));
 [, $overviewAfter] = storage_call('GET', "$baseUrl/admin/storage", $adminKey);
 $stillListed = false;

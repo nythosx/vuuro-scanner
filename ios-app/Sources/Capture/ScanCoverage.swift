@@ -9,6 +9,16 @@ struct CoverageCell: Hashable, Sendable {
     let z: Int32
 }
 
+struct HeadroomGrid: Codable, Equatable {
+    let cellM: Double
+    let cells: [[Int]]
+
+    enum CodingKeys: String, CodingKey {
+        case cellM = "cell_m"
+        case cells
+    }
+}
+
 struct ScanCoverageFace {
     let center: SIMD3<Float>
     let normalY: Float
@@ -164,6 +174,7 @@ struct ScanCoverageSnapshot: Equatable, Sendable {
     var hint: ScanCoverageHint?
     var wallPercentAtLeast: Double?
     var headroomShare: Double?
+    var headroomGrid: HeadroomGrid?
 
     var isEmpty: Bool {
         floor.isEmpty && wall.isEmpty && furniture.isEmpty && missing.isEmpty
@@ -229,6 +240,7 @@ struct ScanCoverageGrid: Sendable {
     static let headroomM: Float = 1.5
     static let minimumHeadroomCells = 16
     static let maximumUnknownHeadroomShare = 0.3
+    static let maximumHeadroomCells = 6000
     static let maxWallLengthM: Float = 100
     static let cornerJoinM: Float = 0.35
     static let cornerMatchRadiusCells: Int32 = 1
@@ -542,6 +554,9 @@ struct ScanCoverageGrid: Sendable {
             let floorSeen = snapshot.floor.subtracting(snapshot.furniture).subtracting(snapshot.stairs).subtracting(snapshot.wall).subtracting(earlierWall)
             let unmeasured = floorSeen.filter { lowestCeiling[$0] == nil }.count
             snapshot.headroomShare = Self.headroomShare(cells: floorUnderCeiling, ceilingLow: lowestCeiling, floorY: floorY, unmeasuredFloorCells: unmeasured)
+            if snapshot.headroomShare != nil {
+                snapshot.headroomGrid = Self.headroomGrid(cells: floorUnderCeiling, ceilingLow: lowestCeiling, floorY: floorY)
+            }
         }
         let matchWall = snapshot.wall.union(earlierWall)
         snapshot.wallStrips = Self.strips(for: walls, meshWall: matchWall)
@@ -559,6 +574,16 @@ struct ScanCoverageGrid: Sendable {
             snapshot.hint = Self.bestHint(snapshot, skipFloorNear: skipFloorNear)
         }
         return snapshot
+    }
+
+    static func headroomGrid(cells: Set<CoverageCell>, ceilingLow: [CoverageCell: Float], floorY: Float) -> HeadroomGrid? {
+        var rows: [[Int]] = []
+        for cell in cells.sorted(by: { $0.x != $1.x ? $0.x < $1.x : $0.z < $1.z }) {
+            guard let top = ceilingLow[cell] else { continue }
+            rows.append([Int(cell.x), Int(cell.z), top - floorY >= headroomM ? 1 : 0])
+            if rows.count >= maximumHeadroomCells { break }
+        }
+        return rows.isEmpty ? nil : HeadroomGrid(cellM: Double(cellM), cells: rows)
     }
 
     static func headroomShare(cells: Set<CoverageCell>, ceilingLow: [CoverageCell: Float], floorY: Float, unmeasuredFloorCells: Int = 0) -> Double? {
@@ -862,6 +887,7 @@ final class ScanCoverageTracker: ObservableObject {
     @Published private(set) var roomIsDark = false
     private(set) var summary: LidarLiveCoverage?
     private(set) var roomHeadroomShare: Double?
+    private(set) var roomHeadroomGrid: HeadroomGrid?
 
     private var grid = ScanCoverageGrid()
     private var views = CoverageViewMask()
@@ -924,6 +950,7 @@ final class ScanCoverageTracker: ObservableObject {
         work = nil
         latestCamera = nil
         roomHeadroomShare = nil
+        roomHeadroomGrid = nil
         generation += 1
         earlierRoomKeys.merge(anchorKeys) { _, latest in latest }
         let earlierWalls = grid.roomContext()
@@ -964,11 +991,13 @@ final class ScanCoverageTracker: ObservableObject {
         generation += 1
         isWorking = false
         roomHeadroomShare = nil
+        roomHeadroomGrid = nil
         guard hasMesh else { return summary }
         var finished = grid.snapshot(cameraTransform: latestCamera, path: path, walls: walls, roomAreaM2: roomAreaM2, stairs: stairs, skipFloorNear: floorWatch.skipped)
         finished.oneSided = views.oneSided(in: finished.wall.union(finished.furniture))
         snapshot = finished
         roomHeadroomShare = finished.headroomShare
+        roomHeadroomGrid = finished.headroomGrid
         summary = LidarLiveCoverage(finished, ambient: ambient)
         return summary
     }

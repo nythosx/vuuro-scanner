@@ -922,6 +922,19 @@ struct ScanServiceClient {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    private struct LidarCaptureStatusResponse: Decodable {
+        let lidarCapture: LidarCaptureInfo?
+
+        enum CodingKeys: String, CodingKey {
+            case lidarCapture = "lidar_capture"
+        }
+    }
+
+    func lidarCaptureOnServer(sessionId: String, accessToken: String) async throws -> Bool {
+        let response: LidarCaptureStatusResponse = try await get(path: "/scan-sessions/\(sessionId)/lidar-capture", accessToken: accessToken)
+        return response.lidarCapture != nil
+    }
+
     func uploadLidarCapture(sessionId: String, accessToken: String, zip: URL, capture: String, progress: @escaping @MainActor (Double) -> Void) async throws -> LidarCaptureInfo {
         let attributes = try FileManager.default.attributesOfItem(atPath: zip.path)
         let total = (attributes[.size] as? NSNumber)?.intValue ?? 0

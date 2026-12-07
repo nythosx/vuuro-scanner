@@ -954,6 +954,7 @@ private struct RoomCaptureFlowStep: View {
             headingDeg: capturedHeadingDeg
         )
         export.headroomShare = coordinator.lidarRecorder.coverage.roomHeadroomShare
+        export.headroomGrid = coordinator.lidarRecorder.coverage.roomHeadroomGrid
         await submit(export)
     }
 

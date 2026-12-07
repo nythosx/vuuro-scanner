@@ -165,7 +165,7 @@ final class LidarTrackingStatusTests: XCTestCase {
 
     func testBlurryFrameIsHeldOnlyForALimitedTime() {
         XCTAssertTrue(LidarMotionSpeed.holdsKeyframe(steady: false, secondsSinceLastKeyframe: 0.5))
-        XCTAssertFalse(LidarMotionSpeed.holdsKeyframe(steady: false, secondsSinceLastKeyframe: 1.6))
+        XCTAssertFalse(LidarMotionSpeed.holdsKeyframe(steady: false, secondsSinceLastKeyframe: 3.1))
         XCTAssertFalse(LidarMotionSpeed.holdsKeyframe(steady: true, secondsSinceLastKeyframe: 0.5))
         XCTAssertFalse(LidarMotionSpeed.holdsKeyframe(steady: false, secondsSinceLastKeyframe: .infinity))
     }
@@ -173,8 +173,31 @@ final class LidarTrackingStatusTests: XCTestCase {
     func testSteadyFrameIsStillHeldWhenItsBlurIsHigh() {
         XCTAssertTrue(LidarMotionSpeed.holdsKeyframe(steady: true, blurPx: 9, secondsSinceLastKeyframe: 0.5))
         XCTAssertFalse(LidarMotionSpeed.holdsKeyframe(steady: true, blurPx: 2, secondsSinceLastKeyframe: 0.5))
-        XCTAssertFalse(LidarMotionSpeed.holdsKeyframe(steady: true, blurPx: 9, secondsSinceLastKeyframe: 1.6))
+        XCTAssertFalse(LidarMotionSpeed.holdsKeyframe(steady: true, blurPx: 9, secondsSinceLastKeyframe: 3.1))
         XCTAssertFalse(LidarMotionSpeed.holdsKeyframe(steady: false, blurPx: 9, secondsSinceLastKeyframe: 0.5, movedFar: true))
+    }
+
+    func testAPhotoBlurAboveFourPixelsIsHeld() {
+        XCTAssertTrue(LidarMotionSpeed.holdsKeyframe(steady: true, blurPx: 4.5, secondsSinceLastKeyframe: 0.5))
+        XCTAssertFalse(LidarMotionSpeed.holdsKeyframe(steady: true, blurPx: 3.5, secondsSinceLastKeyframe: 0.5))
+        XCTAssertTrue(LidarMotionSpeed.holdsKeyframe(steady: true, blurPx: 9, secondsSinceLastKeyframe: 2.9))
+    }
+
+    func testThePaceGaugeFillsUpToTheSixPixelLimitAndIsSmoothed() {
+        XCTAssertEqual(LidarMotionSpeed.paceRatio(blurPx: 0), 0)
+        XCTAssertEqual(LidarMotionSpeed.paceRatio(blurPx: 3), 0.5, accuracy: 0.001)
+        XCTAssertEqual(LidarMotionSpeed.paceRatio(blurPx: 6), 1, accuracy: 0.001)
+        XCTAssertEqual(LidarMotionSpeed.paceRatio(blurPx: 60), 1.5, accuracy: 0.001)
+        XCTAssertEqual(LidarMotionSpeed.paceRatio(blurPx: .nan), 0)
+        XCTAssertEqual(LidarMotionSpeed.smoothedPace(previous: 0, blurPx: 10), 4, accuracy: 0.001)
+        XCTAssertEqual(LidarMotionSpeed.smoothedPace(previous: 10, blurPx: -5), 6, accuracy: 0.001)
+    }
+
+    func testThePaceCueNeedsSixPixelsToShowAndFallsBelowFourToHide() {
+        XCTAssertFalse(LidarMotionSpeed.paceTooFast(blurPx: 5, showing: false))
+        XCTAssertTrue(LidarMotionSpeed.paceTooFast(blurPx: 7, showing: false))
+        XCTAssertTrue(LidarMotionSpeed.paceTooFast(blurPx: 5, showing: true))
+        XCTAssertFalse(LidarMotionSpeed.paceTooFast(blurPx: 3.5, showing: true))
     }
 
     func testWarnsOnlyWhenMoreThanHalfTheFramesAreLeftOut() {

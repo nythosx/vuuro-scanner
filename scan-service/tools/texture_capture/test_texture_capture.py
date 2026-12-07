@@ -163,6 +163,14 @@ class TextureCaptureTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
+    def test_the_report_counts_measured_sharpness_and_skipping_is_off_by_default(self):
+        write_capture(self.root)
+        report = tc.texture_capture(self.root, os.path.join(self.root, "model.glb"), log=lambda _: None)
+        self.assertGreater(report["photos_with_measured_sharpness"], 0)
+        self.assertNotIn("blurry_photos_left_out", report)
+        skipped = tc.texture_capture(self.root, os.path.join(self.root, "model2.glb"), log=lambda _: None, skip_blurry=True)
+        self.assertEqual(skipped["blurry_photos_left_out"], 0)
+
     def test_the_photo_model_shows_the_colours_of_the_room(self):
         write_capture(self.root)
         out = os.path.join(self.root, "model.glb")

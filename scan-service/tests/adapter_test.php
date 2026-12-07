@@ -239,6 +239,20 @@ try {
 }
 echo "\n";
 
+echo "== headroom_grid_1_5m: per-cell headroom for splitting a sloped room ==\n";
+$gridCapture = [
+    'floors' => [['identifier' => 'f', 'confidence' => 'high', 'polygonCorners' => [[10, 0, 20], [14, 0, 20], [14, 0, 23], [10, 0, 23]]]],
+    'headroom_grid_1_5m' => ['cell_m' => 0.25, 'cells' => [[40, 80, 1], [41, 80, 0], ['x', 80, 1], [42, 81]]],
+];
+$gridRoom = $adapter->adapt($gridCapture, $identity)['rooms'][0];
+t_check('headroom grid cells are shifted into room coordinates as cell centres', $gridRoom['headroom_grid']['cells'][0] === [0.125, 0.125, 1] && $gridRoom['headroom_grid']['cells'][1] === [0.375, 0.125, 0], json_encode($gridRoom['headroom_grid']));
+t_check('headroom grid cells that are not numbers are left out', count($gridRoom['headroom_grid']['cells']) === 2);
+$noGrid = $adapter->adapt(['floors' => $gridCapture['floors']], $identity)['rooms'][0];
+t_check('no grid in the capture means headroom_grid is null', $noGrid['headroom_grid'] === null);
+$badGrid = $adapter->adapt(['floors' => $gridCapture['floors'], 'headroom_grid_1_5m' => ['cell_m' => 50, 'cells' => [[1, 1, 1]]]], $identity)['rooms'][0];
+t_check('a grid with an absurd cell size is ignored', $badGrid['headroom_grid'] === null);
+echo "\n";
+
 echo "== heading_deg: real compass reading, never fabricated ==\n";
 $noHeadingResult = $adapter->adapt([
     'floors' => [['identifier' => 'f', 'confidence' => 'high', 'polygonCorners' => [[0, 0, 0], [4, 0, 0], [4, 0, 3], [0, 0, 3]]]],

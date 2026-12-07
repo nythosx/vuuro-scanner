@@ -137,6 +137,25 @@ $sloped['headroom_area_m2'] = 20.0;
 $sloped['headroom_1_5m_share'] = 0.67;
 $slopedSplit = RoomSplitter::apply($sloped, [6, -1], [6, 4.5], [3, 1], 'split', 'room-01-abc-split-1', 'Room 2');
 s_check('a split sloped room shows no headroom area on either part, because the share is for the whole room', $slopedSplit[0]['headroom_area_m2'] === null && $slopedSplit[1]['headroom_area_m2'] === null);
+$gridCells = [];
+for ($ix = 0; $ix < 34; $ix++) {
+    for ($iz = 0; $iz < 14; $iz++) {
+        $cx = ($ix + 0.5) * 0.25;
+        $gridCells[] = [$cx, ($iz + 0.5) * 0.25, $cx < 6.0 ? ($iz < 7 ? 1 : 0) : 0];
+    }
+}
+$withGrid = $room;
+$withGrid['headroom_area_m2'] = 20.0;
+$withGrid['headroom_1_5m_share'] = 0.67;
+$withGrid['headroom_grid'] = ['cell_m' => 0.25, 'cells' => $gridCells];
+$gridSplit = RoomSplitter::apply($withGrid, [6, -1], [6, 4.5], [3, 1], 'split', 'room-01-abc-split-1', 'Room 2');
+s_check('a split room with a headroom grid gets its own share on each part', $gridSplit[0]['headroom_1_5m_share'] === 0.5 && $gridSplit[1]['headroom_1_5m_share'] === 0.0, json_encode([$gridSplit[0]['headroom_1_5m_share'], $gridSplit[1]['headroom_1_5m_share']]));
+s_check('each part gets the headroom area from its own share', $gridSplit[0]['headroom_area_m2'] === 10.5 && $gridSplit[1]['headroom_area_m2'] === 0.0, json_encode([$gridSplit[0]['headroom_area_m2'], $gridSplit[1]['headroom_area_m2']]));
+s_check('the grid is split with the room and shifted into the part', count($gridSplit[0]['headroom_grid']['cells']) + count($gridSplit[1]['headroom_grid']['cells']) === count($gridCells) && min(array_column($gridSplit[1]['headroom_grid']['cells'], 0)) < 0.2);
+$tinyGrid = $withGrid;
+$tinyGrid['headroom_grid']['cells'] = array_slice($gridCells, 0, 5);
+$tinySplit = RoomSplitter::apply($tinyGrid, [6, -1], [6, 4.5], [3, 1], 'split', 'room-01-abc-split-1', 'Room 2');
+s_check('a part with too few headroom cells shows no number', $tinySplit[0]['headroom_area_m2'] === null && $tinySplit[1]['headroom_area_m2'] === null);
 $flatSplit = RoomSplitter::apply($room, [6, -1], [6, 4.5], [3, 1], 'split', 'room-01-abc-split-1', 'Room 2');
 s_check('a flat room gets no headroom key when split', !array_key_exists('headroom_area_m2', $flatSplit[0]));
 

@@ -49,10 +49,26 @@ final class MeshRoofSlopeTests: XCTestCase {
     func testTheUpperFloorUsesItsOwnFloorHeight() throws {
         let lower = floorTriangles(y: 0, count: 25)
         let upper = floorTriangles(y: 2.8, count: 25)
-        let mesh = part(lower + upper + [roof(atHeight: 3.8)], classes: Array(repeating: 2, count: 50) + [3])
+        let highCeiling: [SIMD3<Float>] = [SIMD3(0.5, 5.0, 0.5), SIMD3(1.0, 5.0, 0.5), SIMD3(0.5, 5.0, 1.0)]
+        let mesh = part(lower + upper + [roof(atHeight: 3.8), highCeiling], classes: Array(repeating: 2, count: 50) + [3, 3])
         let floors = try XCTUnwrap(MeshRoofSlope.floorLevels([mesh]))
         XCTAssertEqual(floors.floorY(below: SIMD3(0.7, 3.9, 0.7)), 2.8, accuracy: 0.001)
         XCTAssertEqual(MeshRoofSlope.reclassified(mesh, floors: floors).moved, 1)
+    }
+
+    func testALowRoomKeepsItsNoisyCeilingBecauseTheCutFollowsTheCeilingHeight() throws {
+        let flat: [SIMD3<Float>] = [SIMD3(0.5, 2.1, 0.5), SIMD3(1.0, 2.1, 0.5), SIMD3(0.5, 2.1, 1.0)]
+        let mesh = part(floorTriangles(y: 0, count: 25) + [flat, roof(atHeight: 1.9)], classes: Array(repeating: 2, count: 25) + [3, 3])
+        let floors = try XCTUnwrap(MeshRoofSlope.floorLevels([mesh]))
+        XCTAssertEqual(floors.keepBelow, 2.1 * MeshRoofSlope.keepShareOfCeiling, accuracy: 0.001)
+        XCTAssertEqual(MeshRoofSlope.reclassified(mesh, floors: floors).moved, 0)
+    }
+
+    func testATallRoofKeepsTheFullCut() throws {
+        let ridge: [SIMD3<Float>] = [SIMD3(0.5, 3.6, 0.5), SIMD3(1.0, 3.6, 0.5), SIMD3(0.5, 3.6, 1.0)]
+        let mesh = part(floorTriangles(y: 0, count: 25) + [ridge], classes: Array(repeating: 2, count: 25) + [3])
+        let floors = try XCTUnwrap(MeshRoofSlope.floorLevels([mesh]))
+        XCTAssertEqual(floors.keepBelow, MeshRoofSlope.keepBelowM, accuracy: 0.001)
     }
 
     func testAFlatCeilingIsNeverMoved() throws {

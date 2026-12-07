@@ -233,6 +233,7 @@ final class LidarCaptureRecorder {
     static let keyframeMinIntervalS: TimeInterval = 0.25
     static let keyframeHoldMaxDistanceM: Float = 0.6
     static let keyframeHoldMaxTurnDeg: Float = 30
+    static let paceHapticMinIntervalS: TimeInterval = 2
     static let meshSnapshotIntervalS: TimeInterval = 10
     static let healthSampleIntervalS: TimeInterval = 1
     static let pollIntervalNanoseconds: UInt64 = 100_000_000
@@ -287,6 +288,9 @@ final class LidarCaptureRecorder {
     private var slowDownShown = 0
     private var roomExposures: [Double] = []
     private var keyframeHeld = false
+    private var lastPaceHapticAt: TimeInterval = -.infinity
+    private var paceBlur: Float = 0
+    private let paceHaptic = UIImpactFeedbackGenerator(style: .light)
     private var roomHeldKeyframes = 0
     private var roomHeldStillBlurry = 0
     private var roomStartDepthOnly = 0
@@ -341,6 +345,7 @@ final class LidarCaptureRecorder {
     func start(session: ARSession) {
         stopPolling()
         CaptureActivity.started(self)
+        ExposureCap.applyIfEnabled()
         self.session = session
         ensureDirectory()
         watchAppEvents()
@@ -350,6 +355,7 @@ final class LidarCaptureRecorder {
         lastFrameTimestamp = nil
         poseFilter.reset()
         motion.reset()
+        paceBlur = 0
         roomBlurs = []
         slowDownShown = 0
         roomExposures = []
@@ -412,6 +418,7 @@ final class LidarCaptureRecorder {
 
     func stop() {
         CaptureActivity.stopped(self)
+        ExposureCap.restore()
         guard pollTask != nil else { return }
         stopPolling()
         stopWatchingAppEvents()
@@ -524,7 +531,10 @@ final class LidarCaptureRecorder {
         lastFrameTimestamp = frame.timestamp
         let position = SIMD3<Float>(frame.camera.transform.columns.3.x, frame.camera.transform.columns.3.y, frame.camera.transform.columns.3.z)
         gaps.seen(position: position)
-        if !isSameFrame { motion.update(frame.camera.transform, at: frame.timestamp) }
+        if !isSameFrame {
+            motion.update(frame.camera.transform, at: frame.timestamp)
+            updatePace(frame)
+        }
         sampleHealth()
         if let due = configAfterDueAt, uptime >= due, let configuration = session.configuration as? ARWorldTrackingConfiguration {
             readConfigAfter(configuration, at: uptime)
@@ -730,6 +740,22 @@ final class LidarCaptureRecorder {
         manifest?.skipReasons = totals
     }
 
+    private func updatePace(_ frame: ARFrame) {
+        let blur = LidarMotionSpeed.blurPixels(angularDegPerS: motion.angularDegPerS, linearMPerS: motion.linearMPerS, exposureS: frame.camera.exposureDuration, focalPx: frame.camera.intrinsics[0][0], distanceM: LidarMotionSpeed.assumedDistanceM)
+        paceBlur = LidarMotionSpeed.smoothedPace(previous: paceBlur, blurPx: blur)
+        status.setPaceRatio(LidarMotionSpeed.paceRatio(blurPx: paceBlur))
+        let showing = status.paceFast
+        let fast = LidarMotionSpeed.paceTooFast(blurPx: paceBlur, showing: showing)
+        guard fast != showing else { return }
+        status.setPaceFast(fast)
+        guard fast else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastPaceHapticAt >= Self.paceHapticMinIntervalS {
+            lastPaceHapticAt = now
+            paceHaptic.impactOccurred()
+        }
+    }
+
     private func updateSlowDownCue() {
         let showing = status.blurNote != nil
         let show = LidarMotionSpeed.slowDownCue(recentBlurPx: Array(roomBlurs.suffix(LidarMotionSpeed.slowDownWindow)), showing: showing)
@@ -767,7 +793,7 @@ final class LidarCaptureRecorder {
         frameIndex += 1
         if keyframeHeld {
             roomHeldKeyframes += 1
-            if !motion.steady || blur > LidarMotionSpeed.holdBlurPx { roomHeldStillBlurry += 1 }
+            if !motion.steady || blur > LidarMotionSpeed.gateBlurPx { roomHeldStillBlurry += 1 }
             keyframeHeld = false
         }
         let resolution = frame.camera.imageResolution

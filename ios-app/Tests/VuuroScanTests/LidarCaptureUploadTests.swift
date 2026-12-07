@@ -30,6 +30,22 @@ final class LidarCaptureUploadTests: XCTestCase {
         XCTAssertFalse(note.contains("\u{2014}"))
     }
 
+    func testTextureAndTheBuildLockUseTheSameMemoryMinimum() {
+        XCTAssertEqual(MeshViewer.modeMinimumMemoryBytes, HeavyBuildGuard.minimumMemoryBytes)
+        XCTAssertTrue(MeshViewer.lowMemoryForMode(available: HeavyBuildGuard.minimumMemoryBytes - 1))
+        XCTAssertFalse(MeshViewer.lowMemoryForMode(available: HeavyBuildGuard.minimumMemoryBytes))
+    }
+
+    func testSendFreesThePhotoViewFirstAndSaysItWithoutNumbers() {
+        let note = MeshViewer.freedForSendNote
+        XCTAssertTrue(note.contains("free memory"))
+        XCTAssertFalse(note.contains("MB"))
+        XCTAssertFalse(note.contains("try again"))
+        XCTAssertFalse(note.contains("\u{2014}"))
+        XCTAssertGreaterThan(MeshViewer.freeMemoryPollNanoseconds, 0)
+        XCTAssertGreaterThan(MeshViewer.freeMemoryPolls, 1)
+    }
+
     func testSendWithLowMemorySendsTheCaptureWithoutNumbers() {
         let note = MeshViewer.sentForComputerNote
         XCTAssertTrue(note.hasPrefix(HeavyBuildGuard.later))

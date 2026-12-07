@@ -107,6 +107,32 @@ final class RoomSplitter
         return $parts;
     }
 
+    public const MIN_HEADROOM_CELLS = 16;
+
+    private static function partHeadroom(mixed $grid, array $points, float $area, float $minX, float $minZ): array
+    {
+        $empty = ['area_m2' => null, 'share' => null, 'grid' => null];
+        if (!is_array($grid) || !isset($grid['cells']) || !is_array($grid['cells'])) {
+            return $empty;
+        }
+        $inside = [];
+        foreach ($grid['cells'] as $cell) {
+            if (is_array($cell) && count($cell) >= 3 && self::contains($points, (float) $cell[0], (float) $cell[1])) {
+                $inside[] = [round((float) $cell[0] - $minX, 3), round((float) $cell[1] - $minZ, 3), (int) $cell[2]];
+            }
+        }
+        $partGrid = $inside === [] ? null : ['cell_m' => $grid['cell_m'] ?? null, 'cells' => $inside];
+        if (count($inside) < self::MIN_HEADROOM_CELLS) {
+            return ['area_m2' => null, 'share' => null, 'grid' => $partGrid];
+        }
+        $high = 0;
+        foreach ($inside as $cell) {
+            $high += $cell[2] > 0 ? 1 : 0;
+        }
+        $share = round($high / count($inside), 3);
+        return ['area_m2' => \VuuroScan\Adapters\RoomPlanSimulatorAdapter::headroomAreaM2($area, $share), 'share' => $share, 'grid' => $partGrid];
+    }
+
     public static function apply(array $room, array $a, array $b, array $keepPoint, string $mode, string $newRoomId, string $newLabel, ?array $assignedOrigin = null, ?string $assignedGroupId = null): array
     {
         return self::applyWithDetails($room, $a, $b, $keepPoint, $mode, $newRoomId, $newLabel, $assignedOrigin, $assignedGroupId)['rooms'];
@@ -153,7 +179,12 @@ final class RoomSplitter
             $out['open_edges'] = $part['open_edges'];
             $out['floor_area_m2'] = round($part['area'], 2);
             if (array_key_exists('headroom_area_m2', $room)) {
-                $out['headroom_area_m2'] = null;
+                $partHeadroom = self::partHeadroom($room['headroom_grid'] ?? null, $part['points'], $part['area'], $minX, $minZ);
+                $out['headroom_area_m2'] = $partHeadroom['area_m2'];
+                if (array_key_exists('headroom_1_5m_share', $room)) {
+                    $out['headroom_1_5m_share'] = $partHeadroom['share'];
+                }
+                $out['headroom_grid'] = $partHeadroom['grid'];
             }
             $out['perimeter_m'] = round(self::perimeter($part['points']), 2);
             $out['bounding_dimensions_m'] = [
