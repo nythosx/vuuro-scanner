@@ -97,6 +97,21 @@ final class ExportStyleSettingsTests: XCTestCase {
         XCTAssertFalse(ExportStyleSettings.load().showWalkPath)
     }
 
+    func testThePlanIsStraightenedByDefaultAndOnceAfterUpgrade() {
+        let original = ExportStyleSettings.load()
+        defer { original.save() }
+        let defaults = UserDefaults.standard
+        defaults.set("as_captured", forKey: "exportStyle.orientation")
+        defaults.set(4, forKey: "exportStyle.defaultsVersion")
+        XCTAssertEqual(ExportStyleSettings.load().orientation, "longest_horizontal")
+        var chosen = ExportStyleSettings.load()
+        chosen.orientation = "as_captured"
+        chosen.save()
+        XCTAssertEqual(ExportStyleSettings.load().orientation, "as_captured")
+        defaults.removeObject(forKey: "exportStyle.orientation")
+        XCTAssertEqual(ExportStyleSettings.load().orientation, "longest_horizontal")
+    }
+
     func testAutomaticLetsTheServerPickByPurpose() {
         XCTAssertEqual(query(settings(planType: .automatic)), ["style": "auto"])
     }

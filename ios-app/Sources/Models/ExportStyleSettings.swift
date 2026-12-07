@@ -42,7 +42,8 @@ struct ExportStyleSettings: Equatable {
         static let defaultsVersion = "exportStyle.defaultsVersion"
     }
 
-    private static let currentDefaultsVersion = 4
+    private static let currentDefaultsVersion = 5
+    private static let straightened = "longest_horizontal"
 
     static let allFurnitureCategories: [String] = [
         "bed", "sofa", "chair", "table", "desk",
@@ -86,6 +87,9 @@ struct ExportStyleSettings: Equatable {
             if storedVersion < 3 {
                 d.set(false, forKey: Keys.showWalkPath)
             }
+            if storedVersion < 5 {
+                d.set(straightened, forKey: Keys.orientation)
+            }
             if d.string(forKey: Keys.planType) == ExportPlanType.listingPlan.rawValue {
                 d.set(ExportPlanType.automatic.rawValue, forKey: Keys.planType)
             }
@@ -98,7 +102,7 @@ struct ExportStyleSettings: Equatable {
             showWalkPath: d.object(forKey: Keys.showWalkPath) as? Bool ?? false,
             showFurniture: d.object(forKey: Keys.showFurniture) as? Bool ?? true,
             furnitureCategories: cats,
-            orientation: d.string(forKey: Keys.orientation) ?? "as_captured",
+            orientation: d.string(forKey: Keys.orientation) ?? straightened,
             roomFill: d.string(forKey: Keys.roomFill) ?? "default"
         )
     }
