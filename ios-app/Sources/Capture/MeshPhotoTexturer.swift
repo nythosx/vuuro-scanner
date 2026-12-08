@@ -20,6 +20,7 @@ enum MeshPhotoTexturer {
         let classId: UInt8
         let start: Int
         let count: Int
+        var colourFill = false
     }
 
     struct PartOutput {
@@ -51,6 +52,10 @@ enum MeshPhotoTexturer {
         var photosInTexture = 0
         var photoLongSide = 0
         var photosNudged = 0
+        var holeFix = PhotoHoleFix.neighbourThin
+        var facesLoose = 0
+        var facesColoured = 0
+        var facesThin = 0
     }
 
     struct PartState {
@@ -156,6 +161,10 @@ enum MeshPhotoTexturer {
     static let minFacing: Float = 0.2
     static let relaxedMinFacing: Float = 0.05
     static let fillRings = 12
+    static let looseFillRings = 24
+    static let unfilledGrey: Float = 0.6
+    static let sliverMinLongEdge: Float = 0.35
+    static let sliverMaxThinness: Float = 0.05
     static let smoothRounds = 4
     static let smoothSlack: Float = 1.2
     static let seamRounds = 30
@@ -167,7 +176,7 @@ enum MeshPhotoTexturer {
     static let gainSampleCeiling: Float = 0.96
     static let invalidPoint = SIMD3<Float>(repeating: 1e9)
 
-    static func texture(parts: [PartInput], frames: [MeshFrame], monitor: Monitor = Monitor(), streaming: Bool = false) -> Result<Output, Error> {
+    static func texture(parts: [PartInput], frames: [MeshFrame], monitor: Monitor = Monitor(), streaming: Bool = false, holeFix: PhotoHoleFix = PhotoHoleFixSettings.current) -> Result<Output, Error> {
         func stopped() -> Bool { monitor.isCancelled || Task.isCancelled }
         let usable = frames.filter { $0.imageURL != nil }
         guard !usable.isEmpty else {
@@ -228,6 +237,9 @@ enum MeshPhotoTexturer {
         var states: [PartState] = []
         var inPhoto = 0
         var filled = 0
+        var looseTotal = 0
+        var slivers = 0
+        var colouredTotal = 0
         let keptCameras = kept.map { cameras[$0] }
         monitor.beginStage()
         for (part, input) in parts.enumerated() {
@@ -241,6 +253,10 @@ enum MeshPhotoTexturer {
             var cancelledHere = false
             forEachFace(input, world: points) { face, a, b, c in
                 guard a != invalidPoint else { return }
+                if holeFix.removesSlivers, isSliver(a, b, c) {
+                    slivers += 1
+                    return
+                }
                 valid[face] = true
                 if face % 256 == 0, monitor.isCancelled { cancelledHere = true }
                 if cancelledHere { return }
@@ -275,10 +291,16 @@ enum MeshPhotoTexturer {
             }
             if stopped() { return .failure(CancellationError()) }
             filled += fillFromNeighbours(input, world: points, valid: valid, slots: &slots, uvs: &faceUVs, cameras: keptCameras, facesOf: facesOf, isCancelled: stopped)
+            let looseFilled = holeFix.fillsFromNeighbours
+                ? fillFromNeighbours(input, world: points, valid: valid, slots: &slots, uvs: &faceUVs, cameras: keptCameras, facesOf: facesOf, requireSight: false, isCancelled: stopped)
+                : 0
+            filled += looseFilled
+            looseTotal += looseFilled
             states.append(PartState(valid: valid, slots: slots, uvs: faceUVs))
             monitor.tick(of: parts.count, from: 0.7, to: 0.85)
         }
         monitor.endStage("picking photos")
+        DiagnosticsLog.shared.record("Photo hole fix \(holeFix.title): \(looseTotal) faces took the photo of a neighbour without a clear view, \(slivers) thin stretched triangles left out", category: .state)
 
         if stopped() { return .failure(CancellationError()) }
         var centroids: [SIMD3<Float>] = []
@@ -302,7 +324,10 @@ enum MeshPhotoTexturer {
         for (part, input) in parts.enumerated() {
             if stopped() { return .failure(CancellationError()) }
             let state = states[part]
-            let tints = seamTints(input, world: world[part], valid: state.valid, slots: state.slots, cameras: keptCameras, samples: samples, gains: gains, isCancelled: stopped)
+            var tints = seamTints(input, world: world[part], valid: state.valid, slots: state.slots, cameras: keptCameras, samples: samples, gains: gains, isCancelled: stopped)
+            if holeFix.fillsColour {
+                colouredTotal += fillColours(input, world: world[part], valid: state.valid, slots: state.slots, cameras: keptCameras, samples: samples, tints: &tints, isCancelled: stopped)
+            }
             let local = localFloats(input)
             var positionsBy: [Int: [Float]] = [:]
             var uvsBy: [Int: [Float]] = [:]
@@ -327,7 +352,7 @@ enum MeshPhotoTexturer {
                 positions.append(contentsOf: bucketPositions)
                 uvs.append(contentsOf: bucketUVs)
                 colors.append(contentsOf: bucketColors)
-                groups.append(Group(slot: key / 256 - 1, classId: UInt8(key % 256), start: start, count: bucketPositions.count / 3))
+                groups.append(Group(slot: key / 256 - 1, classId: UInt8(key % 256), start: start, count: bucketPositions.count / 3, colourFill: holeFix.fillsColour && key / 256 - 1 < 0))
             }
             outputs.append(PartOutput(
                 positions: positions.withUnsafeBufferPointer { Data(buffer: $0) },
@@ -350,7 +375,7 @@ enum MeshPhotoTexturer {
                 return .failure(PlainError(message: "None of the chosen frame photos could be opened for the texture."))
             }
             let inTexture = slotsInUse.filter { sources.indices.contains($0) && sources[$0] != nil }.count
-            return .success(Output(parts: outputs, images: [], photoSources: sources, photosUnreadable: sources.count - readable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: textureSize, photosNudged: nudged))
+            return .success(Output(parts: outputs, images: [], photoSources: sources, photosUnreadable: sources.count - readable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: textureSize, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers))
         }
         var images: [CGImage?] = []
         let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
@@ -376,7 +401,7 @@ enum MeshPhotoTexturer {
         let diskSources: [PhotoSource?] = kept.enumerated().map { slot, index in
             candidates[index].imageURL.map { PhotoSource(url: $0, gain: gains[slot]) }
         }
-        return .success(Output(parts: outputs, images: images, photoSources: diskSources, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: images.compactMap { image in image.map { max($0.width, $0.height) } }.max() ?? 0, photosNudged: nudged))
+        return .success(Output(parts: outputs, images: images, photoSources: diskSources, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: images.compactMap { image in image.map { max($0.width, $0.height) } }.max() ?? 0, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers))
     }
 
     static func meshLimit(faces: Int) -> Int {
@@ -628,6 +653,13 @@ enum MeshPhotoTexturer {
         return facesOf
     }
 
+    static func isSliver(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>) -> Bool {
+        let lengths = [simd_distance(a, b), simd_distance(b, c), simd_distance(c, a)]
+        guard let longest = lengths.max(), longest.isFinite, longest >= sliverMinLongEdge else { return false }
+        let area = simd_length(simd_cross(b - a, c - a)) / 2
+        return area.isFinite && 2 * area / longest < sliverMaxThinness * longest
+    }
+
     static func facePoints(_ input: PartInput, world: [SIMD3<Float>], face: Int) -> (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) {
         (world[Int(faceIndex(input, face, 0))], world[Int(faceIndex(input, face, 1))], world[Int(faceIndex(input, face, 2))])
     }
@@ -671,11 +703,11 @@ enum MeshPhotoTexturer {
         return total
     }
 
-    static func fillFromNeighbours(_ input: PartInput, world: [SIMD3<Float>], valid: [Bool], slots: inout [Int], uvs: inout [Float], cameras: [Camera], facesOf known: [[Int32]]? = nil, isCancelled: () -> Bool = { false }) -> Int {
+    static func fillFromNeighbours(_ input: PartInput, world: [SIMD3<Float>], valid: [Bool], slots: inout [Int], uvs: inout [Float], cameras: [Camera], facesOf known: [[Int32]]? = nil, requireSight: Bool = true, isCancelled: () -> Bool = { false }) -> Int {
         let facesOf = known ?? facesByVertex(input, vertexCount: world.count, valid: valid)
         var open = (0..<input.faceCount).filter { valid[$0] && slots[$0] < 0 }
         var total = 0
-        for _ in 0..<fillRings where !open.isEmpty {
+        for _ in 0..<(requireSight ? fillRings : looseFillRings) where !open.isEmpty {
             if isCancelled() { break }
             var found: [(face: Int, slot: Int, coords: [Float])] = []
             for face in open {
@@ -683,7 +715,7 @@ enum MeshPhotoTexturer {
                 search: for corner in 0..<3 {
                     for neighbour in facesOf[Int(faceIndex(input, face, corner))] where slots[Int(neighbour)] >= 0 {
                         let slot = slots[Int(neighbour)]
-                        guard seesSpot(a, b, c, cameras[slot]), let coords = clampedUVs(a, b, c, cameras[slot]) else { continue }
+                        guard !requireSight || seesSpot(a, b, c, cameras[slot]), let coords = clampedUVs(a, b, c, cameras[slot]) else { continue }
                         found.append((face: face, slot: slot, coords: coords))
                         break search
                     }
@@ -697,6 +729,48 @@ enum MeshPhotoTexturer {
             total += found.count
             let done = Set(found.map(\.face))
             open.removeAll { done.contains($0) }
+        }
+        return total
+    }
+
+    static func fillColours(_ input: PartInput, world: [SIMD3<Float>], valid: [Bool], slots: [Int], cameras: [Camera], samples: [Luminance?], tints: inout [SIMD3<Float>], isCancelled: () -> Bool = { false }) -> Int {
+        guard tints.count >= input.faceCount * 3 else { return 0 }
+        let facesOf = facesByVertex(input, vertexCount: world.count, valid: valid)
+        var colours = [SIMD3<Float>?](repeating: nil, count: input.faceCount)
+        for face in 0..<input.faceCount where valid[face] && slots[face] >= 0 && slots[face] < cameras.count && slots[face] < samples.count {
+            guard let sample = samples[slots[face]] else { continue }
+            let (a, b, c) = facePoints(input, world: world, face: face)
+            colours[face] = colour((a + b + c) / 3, cameras[slots[face]], sample)
+        }
+        var open = (0..<input.faceCount).filter { valid[$0] && slots[$0] < 0 }
+        var total = 0
+        for _ in 0..<looseFillRings where !open.isEmpty {
+            if isCancelled() { break }
+            var found: [(face: Int, value: SIMD3<Float>)] = []
+            for face in open {
+                var sum = SIMD3<Float>(repeating: 0)
+                var count: Float = 0
+                for corner in 0..<3 {
+                    for neighbour in facesOf[Int(faceIndex(input, face, corner))] {
+                        if let value = colours[Int(neighbour)] {
+                            sum += value
+                            count += 1
+                        }
+                    }
+                }
+                if count > 0 { found.append((face: face, value: sum / count)) }
+            }
+            if found.isEmpty { break }
+            for item in found { colours[item.face] = item.value }
+            total += found.count
+            let done = Set(found.map(\.face))
+            open.removeAll { done.contains($0) }
+        }
+        for face in 0..<input.faceCount where valid[face] && slots[face] < 0 {
+            let value = colours[face] ?? SIMD3<Float>(repeating: unfilledGrey)
+            for corner in 0..<3 {
+                tints[face * 3 + corner] = value
+            }
         }
         return total
     }

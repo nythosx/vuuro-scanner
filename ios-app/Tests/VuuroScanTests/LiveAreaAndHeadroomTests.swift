@@ -89,6 +89,28 @@ final class LiveAreaAndHeadroomTests: XCTestCase {
         XCTAssertNil(ScanCoverageGrid.headroomGrid(cells: [unmeasured], ceilingLow: [:], floorY: 0))
     }
 
+    func testMergedRoomsCountAnOverlappingCellOnceAndKeepTheLowerHeadroom() throws {
+        let first = HeadroomGrid(cellM: 0.25, cells: [[0, 0, 1], [1, 0, 1]])
+        let second = HeadroomGrid(cellM: 0.25, cells: [[1, 0, 0], [2, 0, 1]])
+        let merged = try XCTUnwrap(HeadroomGrid.merged([first, second], maximumCells: 100))
+        XCTAssertEqual(merged.cells, [[0, 0, 1], [1, 0, 0], [2, 0, 1]])
+        XCTAssertNil(HeadroomGrid.merged([], maximumCells: 100))
+    }
+
+    func testAGridOverTheLimitGetsCoarserInsteadOfLosingCells() {
+        var cells: [[Int]] = []
+        for x in 0..<20 {
+            for z in 0..<10 {
+                cells.append([x, z, (x < 4 ? 0 : 1)])
+            }
+        }
+        let limited = HeadroomGrid(cellM: 0.25, cells: cells).limited(to: 60)
+        XCTAssertEqual(limited.cellM, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(limited.cells.count, 50)
+        XCTAssertEqual(limited.cells.filter { $0[2] == 0 }.count, 10)
+        XCTAssertEqual(HeadroomGrid(cellM: 0.25, cells: cells).limited(to: 500).cells.count, 200)
+    }
+
     func testTheExportSendsTheHeadroomGrid() throws {
         var export = RoomPlanCaptureExport(story: 0, floors: [], walls: [], doors: [], windows: [], openings: [], objects: [])
         export.headroomGrid = HeadroomGrid(cellM: 0.25, cells: [[1, 2, 1]])

@@ -356,7 +356,7 @@ enum LidarModelGlb {
                     if let texture = textureIndex[group.slot] {
                         pbr["baseColorTexture"] = ["index": texture]
                     } else {
-                        pbr["baseColorFactor"] = [0.6, 0.6, 0.6, 1]
+                        pbr["baseColorFactor"] = group.colourFill ? [1, 1, 1, 1] : [0.6, 0.6, 0.6, 1]
                     }
                     materials.append([
                         "name": "photo-\(group.slot)-class-\(group.classId)",

@@ -410,6 +410,11 @@ struct MeshViewer: View {
                 if mode == .photo, let photoDetails {
                     Section("Photo") {
                         Text(photoDetails)
+                        if let built = photoBuild, built.holeFix != PhotoHoleFixSettings.current {
+                            Text(vuuroLocalized("The hole fix setting changed. Close the Photo view and open it again to apply it."))
+                                .foregroundStyle(VuuroColor.textSecondary)
+                                .accessibilityIdentifier("meshViewer.holeFixChanged")
+                        }
                     }
                 }
                 if mode == .texture, let textureDetails {
@@ -718,7 +723,7 @@ struct MeshViewer: View {
                     let key = (group.slot + 1) * 256 + Int(group.classId)
                     if let cached = cache[key] { return cached }
                     let image: CGImage? = output.images.indices.contains(group.slot) ? output.images[group.slot] : nil
-                    let material = MeshSceneBuilder.photoMaterial(classId: group.classId, image: image)
+                    let material = MeshSceneBuilder.photoMaterial(classId: group.classId, image: image, whiteBase: group.colourFill)
                     cache[key] = material
                     return material
                 }
@@ -742,7 +747,7 @@ struct MeshViewer: View {
             photoTextured = true
             photoBuild = output
             let seconds = Int(Date().timeIntervalSince(started).rounded())
-            photoDetails = Self.photoTextureNote(output, seconds: seconds, dropped: usable.dropped, total: frames.count, realigned: usable.realigned)
+            photoDetails = Self.photoTextureNote(output, seconds: seconds, dropped: usable.dropped, total: frames.count, realigned: usable.realigned) + " " + Self.holeFixText(output)
             photoNote = nil
             applyMode()
             let stages = monitor.stages + [MeshPhotoBuildLog.Stage(name: "3D scene", seconds: Date().timeIntervalSince(sceneStarted))]
@@ -789,6 +794,17 @@ struct MeshViewer: View {
             note += " \(photos(output.photosUnreadable)) could not be opened, so \(output.photosUnreadable == 1 ? "its" : "their") parts are grey too."
         }
         return note
+    }
+
+    static func holeFixText(_ output: MeshPhotoTexturer.Output) -> String {
+        var text = "Hole fix \(output.holeFix.title): \(output.facesLoose) spots took a neighbour photo"
+        if output.holeFix.removesSlivers {
+            text += ", \(output.facesThin) thin strips left out"
+        }
+        if output.holeFix.fillsColour {
+            text += ", \(output.facesColoured) spots got a colour"
+        }
+        return text + "."
     }
 
     static func photoCountsText(_ output: MeshPhotoTexturer.Output) -> String {
@@ -1605,12 +1621,12 @@ enum MeshSceneBuilder {
         return PhotoGeometry(main: main, walls: walls, ceiling: ceilingGeometry)
     }
 
-    static func photoMaterial(classId: UInt8, image: CGImage?) -> SCNMaterial {
+    static func photoMaterial(classId: UInt8, image: CGImage?, whiteBase: Bool = false) -> SCNMaterial {
         let material = SCNMaterial()
         material.name = String(classId)
         material.isDoubleSided = true
         material.lightingModel = .constant
-        material.diffuse.contents = image.map { UIImage(cgImage: $0) } ?? UIColor(white: 0.6, alpha: 1)
+        material.diffuse.contents = image.map { UIImage(cgImage: $0) } ?? UIColor(white: whiteBase ? 1 : 0.6, alpha: 1)
         material.diffuse.wrapS = .clamp
         material.diffuse.wrapT = .clamp
         material.diffuse.mipFilter = .linear

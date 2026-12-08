@@ -54,6 +54,7 @@ struct ScanResultsReportView: View {
     @State private var isExportingUSDZ = false
     @State private var usdzURL: URL?
     @State private var showFullScreen3D = false
+    @State private var showTourPreview = false
     @State private var lidarCaptures: [LidarCaptureMatch] = []
     @State private var lidarLookupError: String?
     @State private var lidarSelectedId: String?
@@ -1086,13 +1087,16 @@ struct ScanResultsReportView: View {
         VStack(spacing: 10) {
             if let tourURL = webTourURL {
                 Button {
-                    UIApplication.shared.open(tourURL)
+                    showTourPreview = true
                 } label: {
-                    Label("Open web tour", systemImage: "safari")
+                    Label("Preview tour", systemImage: "play.rectangle")
                         .frame(maxWidth: .infinity)
                 }
                 .accessibilityIdentifier("report.openWebTour")
                 .buttonStyle(.vuuroOutline)
+                .fullScreenCover(isPresented: $showTourPreview) {
+                    WebTourPreviewView(url: tourURL) { showTourPreview = false }
+                }
             }
 
             if let deletionStatus, deletionStatus.requested {

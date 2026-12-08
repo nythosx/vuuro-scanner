@@ -69,13 +69,14 @@ struct ScanInstructionsView: View {
 
     private var tips: [ScanInstructionItem] {
         let shared = [
+            ScanInstructionItem(icon: "eye", title: "Stay aware of your surroundings", detail: "You look at the phone while you walk. Every few steps, look up at the room. Watch for cables, steps, door sills, toys, pets and people. Do not walk backwards. Scan stairs, balconies and wet floors while standing still, and never near an edge. In an occupied home, watch for people and doors that open."),
             ScanInstructionItem(icon: "figure.walk", title: "Prepare the room first", detail: "Open doors, move loose chairs and bags out of the way, and turn on every light. Dark corners and dark surfaces often come out with holes."),
             ScanInstructionItem(icon: "tortoise", title: "Turn slower for sharp photos", detail: "The app takes photos for the 3D tour while you scan. Turn and walk at a slow walking pace, slower than feels natural. When the photos come out blurry, the app shows Turn slower for sharp photos. Fast pans also lose tracking, corners and door frames."),
             ScanInstructionItem(icon: "arrow.up.to.line", title: "Tall ceilings: stand closer", detail: "The scanner reaches about 5 metres. In a room with a high ceiling, stand 1 to 2 metres from the wall and tilt the phone up, so the top of the wall and the ceiling are in range."),
             ScanInstructionItem(icon: "viewfinder", title: "See each surface from two sides", detail: "A wall or shelf seen from one angle only has gaps behind and beside it. Look at it again from a different spot."),
             ScanInstructionItem(icon: "exclamationmark.triangle", title: "Cover mirrors and glass", detail: "Mirrors show a second room that does not exist, and glass lets the scan pass through. Close the curtain, or tape paper over the mirror before you scan."),
             ScanInstructionItem(icon: "ruler", title: "Large rooms: walk the walls slowly", detail: "Follow the walls and keep the phone pointed at them. If the app says the space is too large, save what you have. Then scan the rest as a separate room."),
-            ScanInstructionItem(icon: "iphone", title: "Keep the app open while scanning", detail: "Switching apps, a call or locking the screen stops the scan. Rooms already captured are kept and can be uploaded."),
+            ScanInstructionItem(icon: "iphone", title: "Keep the app open while scanning", detail: "A short trip to another app or a screenshot does not end the scan. When you come back, stand where you were, point the phone at the last part you scanned and move slowly until the lines come back. If the scan does stop, rooms already captured are kept and can be uploaded."),
         ]
         switch type {
         case .single:
@@ -86,7 +87,7 @@ struct ScanInstructionsView: View {
         case .multi:
             return shared + [
                 ScanInstructionItem(icon: "building.2", title: "Set the floor when you change floors", detail: "Tap Set floor at the top of the camera. It applies to this room and the next ones, until you change it."),
-                ScanInstructionItem(icon: "iphone", title: "Keep the app open while scanning", detail: "Switching apps or locking the phone can interrupt the room you are scanning."),
+                ScanInstructionItem(icon: "iphone", title: "Keep the app open while scanning", detail: "A short trip to another app or a screenshot does not end the room. When you come back, stand where you were, point the phone at the last part you scanned and move slowly until the lines come back."),
                 ScanInstructionItem(icon: "tray.and.arrow.down", title: "Interrupted? Saved rooms are kept", detail: "Start a whole unit scan again with the same property details. Then you can upload the saved rooms."),
             ]
         }
@@ -274,6 +275,31 @@ struct ScanInstructionsView: View {
                 .frame(maxWidth: 340, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+enum ScanSafetyReminder {
+    static let key = "scanSafetyReminder.shown"
+    static let showCount = 3
+    static let text = "Look up often and watch your step while you scan."
+
+    static func shouldShow(shown: Int) -> Bool {
+        shown < showCount
+    }
+
+    @MainActor
+    static func showIfNeeded() {
+        let defaults = UserDefaults.standard
+        let shown = defaults.integer(forKey: key)
+        guard shouldShow(shown: shown) else { return }
+        defaults.set(shown + 1, forKey: key)
+        VuuroToast.shared.show(vuuroLocalized(text), duration: 5)
+    }
+}
+
+extension View {
+    func scanSafetyReminder() -> some View {
+        onAppear { ScanSafetyReminder.showIfNeeded() }
     }
 }
 

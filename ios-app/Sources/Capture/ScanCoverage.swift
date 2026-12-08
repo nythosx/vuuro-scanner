@@ -17,6 +17,39 @@ struct HeadroomGrid: Codable, Equatable {
         case cellM = "cell_m"
         case cells
     }
+
+    static func merged(_ grids: [HeadroomGrid], maximumCells: Int) -> HeadroomGrid? {
+        guard let coarsest = grids.map(\.cellM).max() else { return nil }
+        var flags: [[Int]: Int] = [:]
+        for grid in grids {
+            let factor = max(1, Int((coarsest / grid.cellM).rounded()))
+            for cell in grid.cells where cell.count >= 3 {
+                let key = [Int((Double(cell[0]) / Double(factor)).rounded(.down)), Int((Double(cell[1]) / Double(factor)).rounded(.down))]
+                flags[key] = min(flags[key] ?? 1, cell[2])
+            }
+        }
+        guard !flags.isEmpty else { return nil }
+        return HeadroomGrid(cellM: coarsest, cells: rows(from: flags)).limited(to: maximumCells)
+    }
+
+    func limited(to maximumCells: Int) -> HeadroomGrid {
+        var grid = self
+        while grid.cells.count > maximumCells {
+            var flags: [[Int]: Int] = [:]
+            for cell in grid.cells where cell.count >= 3 {
+                let key = [Int((Double(cell[0]) / 2).rounded(.down)), Int((Double(cell[1]) / 2).rounded(.down))]
+                flags[key] = min(flags[key] ?? 1, cell[2])
+            }
+            grid = HeadroomGrid(cellM: grid.cellM * 2, cells: HeadroomGrid.rows(from: flags))
+        }
+        return grid
+    }
+
+    private static func rows(from flags: [[Int]: Int]) -> [[Int]] {
+        flags.keys
+            .sorted { $0[0] != $1[0] ? $0[0] < $1[0] : $0[1] < $1[1] }
+            .map { [$0[0], $0[1], flags[$0] ?? 0] }
+    }
 }
 
 struct ScanCoverageFace {
@@ -581,9 +614,8 @@ struct ScanCoverageGrid: Sendable {
         for cell in cells.sorted(by: { $0.x != $1.x ? $0.x < $1.x : $0.z < $1.z }) {
             guard let top = ceilingLow[cell] else { continue }
             rows.append([Int(cell.x), Int(cell.z), top - floorY >= headroomM ? 1 : 0])
-            if rows.count >= maximumHeadroomCells { break }
         }
-        return rows.isEmpty ? nil : HeadroomGrid(cellM: Double(cellM), cells: rows)
+        return rows.isEmpty ? nil : HeadroomGrid(cellM: Double(cellM), cells: rows).limited(to: maximumHeadroomCells)
     }
 
     static func headroomShare(cells: Set<CoverageCell>, ceilingLow: [CoverageCell: Float], floorY: Float, unmeasuredFloorCells: Int = 0) -> Double? {

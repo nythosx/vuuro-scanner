@@ -97,6 +97,25 @@ final class ExportStyleSettingsTests: XCTestCase {
         XCTAssertFalse(ExportStyleSettings.load().showWalkPath)
     }
 
+    func testAChosenListingPlanIsOnlyMovedOnceAndTheUserIsTold() {
+        let original = ExportStyleSettings.load()
+        defer { original.save() }
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "exportStyle.planMovedNotice")
+        defaults.set(ExportPlanType.listingPlan.rawValue, forKey: "exportStyle.planType")
+        defaults.set(4, forKey: "exportStyle.defaultsVersion")
+        XCTAssertEqual(ExportStyleSettings.load().planType, .listingPlan)
+        XCTAssertFalse(ExportStyleSettings.takePlanMovedNotice())
+        defaults.set(3, forKey: "exportStyle.defaultsVersion")
+        XCTAssertEqual(ExportStyleSettings.load().planType, .automatic)
+        XCTAssertTrue(ExportStyleSettings.takePlanMovedNotice())
+        XCTAssertFalse(ExportStyleSettings.takePlanMovedNotice())
+        defaults.set(ExportPlanType.listingPlan.rawValue, forKey: "exportStyle.planType")
+        defaults.set(1, forKey: "exportStyle.defaultsVersion")
+        XCTAssertEqual(ExportStyleSettings.load().planType, .automatic)
+        XCTAssertFalse(ExportStyleSettings.takePlanMovedNotice())
+    }
+
     func testThePlanIsStraightenedByDefaultAndOnceAfterUpgrade() {
         let original = ExportStyleSettings.load()
         defer { original.save() }

@@ -156,13 +156,19 @@ enum CaptureStorage {
         }
     }
 
-    static func serverCopy(of capture: StoredCapture, sameScanCaptures: Int) async -> ServerCopy {
-        guard sameScanCaptures <= 1, let sessionId = capture.sessionId else { return .unknown }
+    static func serverCopy(matching serverCapture: LidarCaptureInfo?, capture: StoredCapture) -> ServerCopy {
+        guard let serverCapture else { return .notOnServer }
+        guard let name = serverCapture.capture, !name.isEmpty else { return .unknown }
+        return name == capture.id ? .onServer : .notOnServer
+    }
+
+    static func serverCopy(of capture: StoredCapture) async -> ServerCopy {
+        guard let sessionId = capture.sessionId else { return .unknown }
         let token = await MainActor.run { ScanHistoryStore.shared.all().first { $0.sessionId == sessionId }?.accessToken }
         guard let token, !token.isEmpty else { return .unknown }
         do {
-            let present = try await ScanServiceClient().lidarCaptureOnServer(sessionId: sessionId, accessToken: token)
-            return present ? .onServer : .notOnServer
+            let info = try await ScanServiceClient().lidarCaptureOnServer(sessionId: sessionId, accessToken: token)
+            return serverCopy(matching: info, capture: capture)
         } catch {
             DiagnosticsLog.shared.record("Could not check the server copy of capture \(capture.id): \(error.localizedDescription)", category: .error)
             return .unknown

@@ -44,6 +44,7 @@ struct ResultSummaryView: View {
     @State private var isExportingUSDZ = false
     @State private var usdzURL: URL?
     @State private var showFullScreen3D = false
+    @State private var showTourPreview = false
     @State private var hotspotPhotoTarget: HotspotPhotoTarget?
 
     private var exportUnit: MeasurementUnit {
@@ -208,6 +209,11 @@ struct ResultSummaryView: View {
         .background(VuuroColor.bgApp)
         .task { await loadImage() }
         .onAppear(perform: refreshLidarCaptures)
+        .onAppear {
+            if ExportStyleSettings.takePlanMovedNotice() {
+                VuuroToast.shared.show(vuuroLocalized(ExportStyleSettings.planMovedText), duration: 6)
+            }
+        }
         .onChange(of: exportStyle) { oldStyle, newStyle in
             applyExportStyle(newStyle, previous: oldStyle)
         }
@@ -869,13 +875,16 @@ struct ResultSummaryView: View {
         VStack(spacing: 10) {
             if let tourURL = webTourURL {
                 Button {
-                    UIApplication.shared.open(tourURL)
+                    showTourPreview = true
                 } label: {
-                    Label("Open web tour", systemImage: "safari")
+                    Label("Preview tour", systemImage: "play.rectangle")
                         .frame(maxWidth: .infinity)
                 }
                 .accessibilityIdentifier("result.openWebTour")
                 .buttonStyle(.vuuroOutline)
+                .fullScreenCover(isPresented: $showTourPreview) {
+                    WebTourPreviewView(url: tourURL) { showTourPreview = false }
+                }
             }
 
             Button("Save & return home") {

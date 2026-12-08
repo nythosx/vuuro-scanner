@@ -69,7 +69,7 @@ struct ScanGapReport: Equatable, Sendable {
             case .wall:
                 return String(format: localize("Walls: %.1f m not seen"), gap.amount)
             case .wallTop:
-                return String(format: localize(tall ? "Tops of walls: %.1f m do not reach the ceiling. The room is tall: stand 1 to 2 m from the wall and point up" : "Tops of walls: %.1f m do not reach the ceiling. Point up at them"), gap.amount)
+                return String(format: localize(tall ? "Tops of walls: %.1f m not scanned yet. The room is tall: stand 1 to 2 m from the wall and point up" : "Tops of walls: %.1f m not scanned yet. Point up at them"), gap.amount)
             case .corner:
                 return String(format: localize("Corners: %lld not seen"), Int(gap.amount))
             case .ceiling:

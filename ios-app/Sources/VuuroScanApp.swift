@@ -406,6 +406,9 @@ private struct RoomCaptureFlowStep: View {
     @StateObject private var coordinator = CaptureCoordinator()
     @State private var isUploading = false
     @State private var uploadTask: Task<Void, Never>?
+    @State private var earlyRoomTask: Task<Void, Never>?
+    @State private var earlySession: ScanSessionResponse?
+    @State private var earlyRoom: EarlyRoomUpload?
     @State private var didRequestStop = false
     @State private var showMissingOpeningsPrompt = false
     @State private var showGapPrompt = false
@@ -437,6 +440,7 @@ private struct RoomCaptureFlowStep: View {
     @State private var cameraDenied = CameraAccess.isDenied
     @AppStorage("walkthroughCaptureEnabled") private var walkthroughCaptureEnabled = false
     @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom = PhotoTourSettings.afterRoomDefault
+    @AppStorage(TesterToolsSettings.key) private var testerTools = TesterToolsSettings.defaultValue
     @Environment(\.scenePhase) private var scenePhase
 
     private let client = ScanServiceClient()
@@ -684,10 +688,12 @@ private struct RoomCaptureFlowStep: View {
             HStack {
                 ScanHowToChip { showHowToScan = true }
                     .accessibilityIdentifier("capture.howToScan")
-                ScanMarkChip {
-                    VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved. Try again."))
+                if testerTools {
+                    ScanMarkChip {
+                        VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved. Try again."))
+                    }
+                    .accessibilityIdentifier("capture.markMoment")
                 }
-                .accessibilityIdentifier("capture.markMoment")
                 Spacer()
                 Button {
                     captureFloorBeforePrompt = captureFloor
@@ -812,6 +818,7 @@ private struct RoomCaptureFlowStep: View {
         } message: {
             Text("Applies to this room and to the next rooms you scan in this session, until you change it.")
         }
+        .scanSafetyReminder()
         .portraitLocked()
     }
 
@@ -884,6 +891,7 @@ private struct RoomCaptureFlowStep: View {
         switch state {
         case .finished(roomAvailable: true):
             guard let room = coordinator.capturedRoom else { return }
+            startEarlyUpload(for: room)
             Task { await beginPhotoStep(for: room) }
         case .finished(roomAvailable: false):
             onError(AppError(site: .captureNoRoom, underlying: nil), existingSession)
@@ -947,6 +955,19 @@ private struct RoomCaptureFlowStep: View {
         photoCaptureContext = nil
         UIApplication.shared.isIdleTimerDisabled = false
         guard let room = coordinator.capturedRoom else { return }
+        let export = roomExport(for: room)
+        await earlyRoomTask?.value
+        earlyRoomTask = nil
+        if let early = earlyRoom {
+            await uploadPhotosIfNeeded(session: early.session, floorPlan: early.floorPlan, export: export)
+            WebTourAutoPublisher.shared.publish(captureURL: coordinator.lidarRecorder.directory, planRooms: early.floorPlan.rooms.count)
+            onRoomCaptured(early.session, early.floorPlan, false)
+            return
+        }
+        await submit(export)
+    }
+
+    private func roomExport(for room: CapturedRoom) -> RoomPlanCaptureExport {
         var export = CapturedRoomExporter.export(
             room,
             roomTypeConfirmation: coordinator.roomTypeConfirmationForExport,
@@ -955,8 +976,99 @@ private struct RoomCaptureFlowStep: View {
         )
         export.headroomShare = coordinator.lidarRecorder.coverage.roomHeadroomShare
         export.headroomGrid = coordinator.lidarRecorder.coverage.roomHeadroomGrid
-        await submit(export)
+        if !captureGroupId.isEmpty {
+            export.captureGroupId = captureGroupId
+        }
+        return export
     }
+
+    @MainActor
+    private func startEarlyUpload(for room: CapturedRoom) {
+        guard existingSession == nil, earlyRoomTask == nil else { return }
+        let export = roomExport(for: room)
+        guard export.hasUsableFloorOutline else { return }
+        earlyRoomTask = Task { await sendRoomEarly(export) }
+    }
+
+    @MainActor
+    private func sendRoomEarly(_ export: RoomPlanCaptureExport) async {
+        let started = Date()
+        if !FloorValidation.isValid(captureFloor) {
+            captureFloor = [identity.floor].compactMap { $0 }.map(FloorValidation.sanitized).first { !$0.isEmpty } ?? ""
+        }
+        let trimmedFloor = captureFloor.trimmingCharacters(in: .whitespacesAndNewlines)
+        let floor: String? = trimmedFloor.isEmpty ? nil : trimmedFloor
+        let bodyJSON: Data
+        do {
+            let encoder = client
+            let location = capturedLocation
+            bodyJSON = try await Task.detached(priority: .utility) {
+                try encoder.encodeCaptureBody(capture: export, location: location, floor: floor)
+            }.value
+        } catch {
+            DiagnosticsLog.shared.record("Floor plan not sent after the room, it goes up after the photos: \(error.localizedDescription)", category: .error)
+            VuuroToast.shared.show(vuuroLocalized(Self.earlyPlanNotSentNotice))
+            return
+        }
+        let session: ScanSessionResponse
+        if let known = earlySession {
+            session = known
+        } else {
+            do {
+                session = try await client.createSession(identity: identity.withFloor(captureFloor))
+            } catch {
+                DiagnosticsLog.shared.record("Floor plan not sent after the room, it goes up after the photos: the scan could not be created: \(error.localizedDescription)", category: .error)
+                VuuroToast.shared.show(vuuroLocalized(Self.earlyPlanNotSentNotice))
+                return
+            }
+            earlySession = session
+            ScanHistoryStore.shared.add(ScanHistoryEntry(
+                sessionId: session.id,
+                accessToken: session.accessToken,
+                propertyId: identity.propertyId,
+                unitId: identity.unitId,
+                organisationId: identity.organisationId,
+                purpose: identity.purpose,
+                createdAt: Date(),
+                expiresAt: session.expiresAt,
+                occupied: identity.occupied,
+                consentObtained: identity.consentObtained,
+                floor: session.defaultFloor ?? identity.floor
+            ))
+        }
+        coordinator.lidarRecorder.link(sessionId: session.id)
+        do {
+            let result = try await client.uploadCaptureKeepingRoom(
+                sessionId: session.id,
+                accessToken: session.accessToken,
+                idempotencyKey: UUID().uuidString,
+                bodyJSON: bodyJSON
+            )
+            earlyRoom = EarlyRoomUpload(session: session, floorPlan: result.floorPlan)
+            if result.addedAsNew {
+                VuuroToast.shared.show(vuuroLocalized(RescanResume.addedAsNewNotice))
+            }
+            ScanHistoryStore.shared.updateRoomSummary(
+                sessionId: session.id,
+                summary: RoomSummary.text(for: result.floorPlan.rooms),
+                floorAreaM2: result.floorPlan.rooms.reduce(0.0) { $0 + $1.floorAreaM2 }
+            )
+            ScanHistoryStore.shared.updateRoomsByFloor(
+                sessionId: session.id,
+                roomsByFloor: CachedFloorSummary.buckets(from: result.floorPlan.rooms)
+            )
+            DiagnosticsLog.shared.record(
+                String(format: "Floor plan sent when the room finished in %.1f s, %ld room(s) on the server", Date().timeIntervalSince(started), result.floorPlan.rooms.count),
+                category: .info
+            )
+        } catch is CancellationError {
+        } catch {
+            DiagnosticsLog.shared.record("Floor plan not sent after the room, it goes up after the photos: \(error.localizedDescription)", category: .error)
+            VuuroToast.shared.show(vuuroLocalized(Self.earlyPlanNotSentNotice))
+        }
+    }
+
+    private static let earlyPlanNotSentNotice = "The floor plan is not sent yet. It goes up when you finish."
 
     @MainActor
     private func rescanCandidates(for export: RoomPlanCaptureExport, session: ScanSessionResponse) async -> [RescanCandidate] {
@@ -1031,6 +1143,8 @@ private struct RoomCaptureFlowStep: View {
         let session: ScanSessionResponse
         if let existingSession {
             session = existingSession
+        } else if let earlySession {
+            session = earlySession
         } else {
             PendingUploadStore.save(PendingUploadState(session: nil, identity: identity, captures: [.init(idempotencyKey: idempotencyKey, bodyJSON: bodyJSON)], captureGroupId: export.captureGroupId))
             do {
@@ -1219,4 +1333,9 @@ private struct NoteOnlyFlowStep: View {
             appError = AppError(site: .sessionCreate, underlying: error)
         }
     }
+}
+
+private struct EarlyRoomUpload {
+    let session: ScanSessionResponse
+    let floorPlan: FloorPlan
 }

@@ -251,6 +251,12 @@ $noGrid = $adapter->adapt(['floors' => $gridCapture['floors']], $identity)['room
 t_check('no grid in the capture means headroom_grid is null', $noGrid['headroom_grid'] === null);
 $badGrid = $adapter->adapt(['floors' => $gridCapture['floors'], 'headroom_grid_1_5m' => ['cell_m' => 50, 'cells' => [[1, 1, 1]]]], $identity)['rooms'][0];
 t_check('a grid with an absurd cell size is ignored', $badGrid['headroom_grid'] === null);
+$bigCells = [];
+for ($i = 0; $i < 12001; $i++) {
+    $bigCells[] = [40 + ($i % 100), 80 + intdiv($i, 100), 1];
+}
+$bigGrid = $adapter->adapt(['floors' => $gridCapture['floors'], 'headroom_grid_1_5m' => ['cell_m' => 0.25, 'cells' => $bigCells]], $identity)['rooms'][0];
+t_check('a grid over the cell limit is ignored whole instead of cut short', $bigGrid['headroom_grid'] === null);
 echo "\n";
 
 echo "== heading_deg: real compass reading, never fabricated ==\n";

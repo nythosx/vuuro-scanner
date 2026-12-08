@@ -110,7 +110,7 @@ final class ScanGapReportTests: XCTestCase {
         XCTAssertEqual(snapshot.wallTopMissingM, 4, accuracy: 0.01)
         let report = ScanGapReport(snapshot, roomIsDark: false)
         XCTAssertTrue(report.gaps.contains { $0.kind == .wallTop })
-        XCTAssertTrue(report.message { $0 }.contains("Tops of walls: 4.0 m do not reach the ceiling"))
+        XCTAssertTrue(report.message { $0 }.contains("Tops of walls: 4.0 m not scanned yet"))
     }
 
     func testAWallJustUnderTheCeilingIsTolerated() {

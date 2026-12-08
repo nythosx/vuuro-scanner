@@ -73,6 +73,8 @@ struct LidarCaptureInfo: Decodable, Equatable {
     let uploadedAt: String
     let frames: Int
     let hasMesh: Bool
+    var capture: String? = nil
+    var sha256: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case url
@@ -80,6 +82,8 @@ struct LidarCaptureInfo: Decodable, Equatable {
         case uploadedAt = "uploaded_at"
         case frames
         case hasMesh = "has_mesh"
+        case capture
+        case sha256
     }
 }
 
@@ -930,9 +934,9 @@ struct ScanServiceClient {
         }
     }
 
-    func lidarCaptureOnServer(sessionId: String, accessToken: String) async throws -> Bool {
+    func lidarCaptureOnServer(sessionId: String, accessToken: String) async throws -> LidarCaptureInfo? {
         let response: LidarCaptureStatusResponse = try await get(path: "/scan-sessions/\(sessionId)/lidar-capture", accessToken: accessToken)
-        return response.lidarCapture != nil
+        return response.lidarCapture
     }
 
     func uploadLidarCapture(sessionId: String, accessToken: String, zip: URL, capture: String, progress: @escaping @MainActor (Double) -> Void) async throws -> LidarCaptureInfo {

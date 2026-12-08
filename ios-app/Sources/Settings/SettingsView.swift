@@ -12,6 +12,9 @@ struct SettingsView: View {
     @AppStorage(ModelQualitySettings.key) private var modelQualityRaw: String = ModelQualitySettings.defaultMode.rawValue
     @State private var roomTypeGuess = RoomTypeGuessSettings.isEnabled
     @State private var shortExposure = ExposureCapSettings.isEnabled
+    @AppStorage(TesterToolsSettings.key) private var testerTools: Bool = TesterToolsSettings.defaultValue
+    @AppStorage(PhotoHoleFixSettings.key) private var holeFixRaw: String = PhotoHoleFixSettings.defaultMode.rawValue
+    @State private var holeFixNote: PhotoHoleFix?
     @State private var cacheSizeLabel: String = "-"
     @State private var darkModeLocal: Bool = false
     @State private var diagnosticsURL: URL?
@@ -65,7 +68,7 @@ struct SettingsView: View {
                         VuuroInputRow(
                             leadingIcon: "camera.aperture",
                             label: vuuroLocalized("Shorter exposure for sharper photos"),
-                            showsDivider: false
+                            showsDivider: true
                         ) {
                             Toggle("", isOn: $shortExposure)
                                 .accessibilityIdentifier("settings.shortExposure")
@@ -74,6 +77,16 @@ struct SettingsView: View {
                                 .onChange(of: shortExposure) { _, newValue in
                                     ExposureCapSettings.isEnabled = newValue
                                 }
+                        }
+                        VuuroInputRow(
+                            leadingIcon: "flag",
+                            label: vuuroLocalized("Tester tools: Mark moment while scanning"),
+                            showsDivider: false
+                        ) {
+                            Toggle("", isOn: $testerTools)
+                                .accessibilityIdentifier("settings.testerTools")
+                                .labelsHidden()
+                                .tint(VuuroColor.lime)
                         }
                     }
                     .padding(.horizontal, 20)
@@ -114,6 +127,30 @@ struct SettingsView: View {
                     }
                     .padding(.horizontal, 20)
                     Text(vuuroLocalized(ModelQualitySettings.mode(modelQualityRaw).detail))
+                        .font(.system(size: 13))
+                        .foregroundStyle(VuuroColor.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 24)
+
+                    VuuroSectionLabel(text: "Photo view, for testing")
+                    VuuroInputGroup {
+                        VuuroInputRow(leadingIcon: "square.dashed", showsDivider: false) {
+                            Picker("Hole fix", selection: $holeFixRaw) {
+                                ForEach(PhotoHoleFix.allCases) { fix in
+                                    Text(vuuroLocalized(fix.title)).tag(fix.rawValue)
+                                }
+                            }
+                            .accessibilityIdentifier("settings.photoHoleFix")
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .tint(VuuroColor.textPrimary)
+                            .onChange(of: holeFixRaw) { _, newValue in
+                                holeFixNote = PhotoHoleFixSettings.mode(newValue)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    Text(vuuroLocalized("How the Photo view fills white patches. It applies the next time you open the Photo view."))
                         .font(.system(size: 13))
                         .foregroundStyle(VuuroColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -214,6 +251,16 @@ struct SettingsView: View {
             .scrollIndicators(.hidden)
         }
         .background(VuuroColor.bgApp)
+        .alert(
+            vuuroLocalized(holeFixNote?.title ?? ""),
+            isPresented: Binding(get: { holeFixNote != nil }, set: { if !$0 { holeFixNote = nil } }),
+            presenting: holeFixNote
+        ) { _ in
+            Button("OK", role: .cancel) {}
+                .accessibilityIdentifier("settings.photoHoleFixOk")
+        } message: { fix in
+            Text(vuuroLocalized(fix.sentence))
+        }
         .onAppear {
             darkModeLocal = darkMode
             computeCacheSize()

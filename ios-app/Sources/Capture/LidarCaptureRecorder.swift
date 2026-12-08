@@ -288,6 +288,7 @@ final class LidarCaptureRecorder {
     private var slowDownShown = 0
     private var roomExposures: [Double] = []
     private var keyframeHeld = false
+    private var releasingHeldKeyframe = false
     private var lastPaceHapticAt: TimeInterval = -.infinity
     private var paceBlur: Float = 0
     private let paceHaptic = UIImpactFeedbackGenerator(style: .light)
@@ -420,6 +421,7 @@ final class LidarCaptureRecorder {
         CaptureActivity.stopped(self)
         ExposureCap.restore()
         guard pollTask != nil else { return }
+        releaseHeldKeyframe()
         stopPolling()
         stopWatchingAppEvents()
         status.clear()
@@ -442,6 +444,17 @@ final class LidarCaptureRecorder {
             manifest?.liveCoverageRooms = rooms
         }
         persistManifest()
+    }
+
+    private func releaseHeldKeyframe() {
+        guard keyframeHeld, let session, let directory, manifest != nil, let frame = session.currentFrame else { return }
+        guard LidarSkipReason.tracking(frame.camera.trackingState) == nil else { return }
+        let column = frame.camera.transform.columns.3
+        let mark = GapMark(uptime: ProcessInfo.processInfo.systemUptime, position: SIMD3<Float>(column.x, column.y, column.z))
+        releasingHeldKeyframe = true
+        let skipped = sampleKeyframe(frame, at: frame.timestamp, directory: directory, mark: mark)
+        releasingHeldKeyframe = false
+        DiagnosticsLog.shared.record(skipped == nil ? "The room ended during a hold, the last photo was kept" : "The room ended during a hold, the last photo could not be kept: \(skipped?.label ?? "")", category: .state)
     }
 
     private func watchAppEvents() {
@@ -780,7 +793,7 @@ final class LidarCaptureRecorder {
         let exposure = frame.camera.exposureDuration
         let blur = LidarMotionSpeed.blurPixels(angularDegPerS: motion.angularDegPerS, linearMPerS: motion.linearMPerS, exposureS: exposure, focalPx: intrinsics[0][0], distanceM: depthData.flatMap { Self.centerDepthM($0.depthMap) } ?? LidarMotionSpeed.assumedDistanceM)
         let movedFar = lastPose.map { Self.movedEnough(from: $0, to: pose, distance: Self.keyframeHoldMaxDistanceM, turnDeg: Self.keyframeHoldMaxTurnDeg) } ?? true
-        if LidarMotionSpeed.holdsKeyframe(steady: motion.steady, blurPx: blur, secondsSinceLastKeyframe: now - lastKeyframeAt, movedFar: movedFar) {
+        if !releasingHeldKeyframe, LidarMotionSpeed.holdsKeyframe(steady: motion.steady, blurPx: blur, secondsSinceLastKeyframe: now - lastKeyframeAt, movedFar: movedFar) {
             keyframeHeld = true
             return .waiting
         }
@@ -880,7 +893,7 @@ final class LidarCaptureRecorder {
             manifest?.stats.frames += 1
             if write.hadDepth { manifest?.stats.depthFrames += 1 }
             manifest?.stats.frameBytes += write.bytes
-            if (manifest?.stats.frames ?? 0) % 25 == 0 { persistManifest() }
+            if pollTask == nil || (manifest?.stats.frames ?? 0) % 25 == 0 { persistManifest() }
             frameSaved(mark)
         case .failure(let error):
             manifest?.stats.writeFailures += 1

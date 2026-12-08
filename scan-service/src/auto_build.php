@@ -6,7 +6,14 @@ require_once __DIR__ . '/local_build_api.php';
 
 function autoBuildEnabled(): bool
 {
-    return getenv('SCAN_SERVICE_AUTO_BUILD') === '1';
+    if (getenv('SCAN_SERVICE_AUTO_BUILD') !== '1') {
+        return false;
+    }
+    if (getenv('SCAN_SERVICE_ENV') === 'production' && getenv('SCAN_SERVICE_AUTO_BUILD_ALLOW_PRODUCTION') !== '1') {
+        error_log('VuuroScan auto build: SCAN_SERVICE_AUTO_BUILD=1 is ignored in production. Set SCAN_SERVICE_AUTO_BUILD_ALLOW_PRODUCTION=1 only on a server that has Python 3.10 with numpy, scipy and pillow and enough memory for a build.');
+        return false;
+    }
+    return true;
 }
 
 function autoBuildState(string $dataRoot, string $sessionId): ?array
@@ -65,4 +72,110 @@ function autoBuildOrigin(): string
     }
     $port = (string) ($_SERVER['SERVER_PORT'] ?? '8089');
     return 'http://127.0.0.1:' . (preg_match('/^\d{1,5}$/', $port) === 1 ? $port : '8089');
+}
+
+const AUTO_BUILD_MAX_ATTEMPTS = 2;
+const AUTO_BUILD_RUNNING_STALE_S = 6 * 3600;
+const AUTO_BUILD_STATES = ['running', 'done', 'failed'];
+
+function autoBuildReadRaw(string $file): ?array
+{
+    if (!is_file($file)) {
+        return null;
+    }
+    $value = json_decode((string) file_get_contents($file), true);
+    return is_array($value) ? $value : null;
+}
+
+function autoBuildCaptureSha(string $folder): ?string
+{
+    if (!is_file($folder . '/capture.zip')) {
+        return null;
+    }
+    $sha = autoBuildReadRaw($folder . '/capture.json')['sha256'] ?? null;
+    return is_string($sha) && preg_match('/^[a-f0-9]{64}$/', strtolower($sha)) === 1 ? strtolower($sha) : null;
+}
+
+function autoBuildPending(string $dataRoot, ?string $only = null, int $limit = 50, ?int $now = null): array
+{
+    $now ??= time();
+    $root = $dataRoot . '/lidar-capture';
+    $found = [];
+    foreach (is_dir($root) ? (scandir($root) ?: []) : [] as $name) {
+        if (preg_match('/^[a-zA-Z0-9\-]+$/', $name) !== 1 || ($only !== null && $name !== $only)) {
+            continue;
+        }
+        $folder = $root . '/' . $name;
+        $sha = autoBuildCaptureSha($folder);
+        if ($sha === null) {
+            continue;
+        }
+        $state = autoBuildReadRaw($folder . '/auto-build.json') ?? [];
+        $same = ($state['sha256'] ?? null) === $sha;
+        $attempts = $same ? (int) ($state['attempts'] ?? 0) : 0;
+        if ($same) {
+            $current = $state['state'] ?? null;
+            if ($current === 'done') {
+                continue;
+            }
+            if ($current === 'running' && is_numeric($state['started'] ?? null) && $now - (int) $state['started'] < AUTO_BUILD_RUNNING_STALE_S) {
+                continue;
+            }
+            if ($attempts >= AUTO_BUILD_MAX_ATTEMPTS && $only === null) {
+                continue;
+            }
+        }
+        $zip = $folder . '/capture.zip';
+        $found[] = ['session_id' => $name, 'sha256' => $sha, 'bytes' => (int) filesize($zip), 'attempts' => $attempts, 'uploaded' => (int) filemtime($zip)];
+    }
+    usort($found, static fn (array $a, array $b): int => $a['uploaded'] <=> $b['uploaded']);
+    return array_map(static function (array $item): array {
+        unset($item['uploaded']);
+        return $item;
+    }, array_slice($found, 0, max(1, $limit)));
+}
+
+function autoBuildRecord(string $dataRoot, string $sessionId, array $body, ?int $now = null): array
+{
+    $now ??= time();
+    $state = $body['state'] ?? null;
+    $sha = is_string($body['sha256'] ?? null) ? strtolower($body['sha256']) : null;
+    if (!in_array($state, AUTO_BUILD_STATES, true) || $sha === null || preg_match('/^[a-f0-9]{64}$/', $sha) !== 1) {
+        return ['ok' => false, 'status' => 422, 'code' => 'invalid_build_state', 'message' => 'Send state as running, done or failed, and sha256 as the 64 hex characters of the capture.'];
+    }
+    if (preg_match('/^[a-zA-Z0-9\-]+$/', $sessionId) !== 1) {
+        return ['ok' => false, 'status' => 404, 'code' => 'no_lidar_capture', 'message' => 'No LiDAR capture has been uploaded for this session yet.'];
+    }
+    $folder = $dataRoot . '/lidar-capture/' . $sessionId;
+    $current = autoBuildCaptureSha($folder);
+    if ($current === null) {
+        return ['ok' => false, 'status' => 404, 'code' => 'no_lidar_capture', 'message' => 'No LiDAR capture has been uploaded for this session yet.'];
+    }
+    if ($current !== $sha) {
+        return ['ok' => false, 'status' => 409, 'code' => 'capture_changed', 'message' => 'A newer capture was uploaded for this scan, so this build is out of date.'];
+    }
+    $file = $folder . '/auto-build.json';
+    $old = autoBuildReadRaw($file) ?? [];
+    $same = ($old['sha256'] ?? null) === $sha;
+    $attempts = $same ? (int) ($old['attempts'] ?? 0) : 0;
+    if ($state === 'running') {
+        $record = ['state' => 'running', 'sha256' => $sha, 'attempts' => $attempts + 1, 'started' => $now, 'finished' => null, 'error' => null, 'worker' => 'remote'];
+    } else {
+        $error = $state === 'failed' ? mb_substr(trim((string) ($body['error'] ?? '')), 0, 500) : '';
+        $record = [
+            'state' => $state,
+            'sha256' => $sha,
+            'attempts' => max(1, $attempts),
+            'started' => $same && is_numeric($old['started'] ?? null) ? (int) $old['started'] : $now,
+            'finished' => $now,
+            'error' => $error === '' ? null : $error,
+            'worker' => 'remote',
+        ];
+    }
+    $part = $file . '.part';
+    if (file_put_contents($part, json_encode($record, JSON_UNESCAPED_SLASHES), LOCK_EX) === false || !rename($part, $file)) {
+        @unlink($part);
+        return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not store the build state.'];
+    }
+    return ['ok' => true, 'build' => autoBuildState($dataRoot, $sessionId)];
 }

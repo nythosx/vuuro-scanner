@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 import simd
 @testable import VuuroScan
 
@@ -247,6 +248,91 @@ final class MeshPhotoTexturerTests: XCTestCase {
         var blockedSlots = [0, -1, -1]
         XCTAssertEqual(MeshPhotoTexturer.fillFromNeighbours(part, world: world, valid: [true, true, true], slots: &blockedSlots, uvs: &blindUVs, cameras: [camera(depth: [800, 800, 800, 800])]), 0)
         XCTAssertEqual(blockedSlots, [0, -1, -1])
+    }
+
+    func testALooseFillTakesTheNeighboursPhotoEvenWhenTheDepthDoesNotAgree() {
+        var vertices: [Float] = [0, 0, -2, 0.1, 0, -2, 0, 0.1, -2, 0.1, 0.1, -2, 0.2, 0.1, -2]
+        var faces: [UInt32] = [0, 1, 2, 1, 3, 2, 1, 4, 3]
+        let part = MeshPhotoTexturer.PartInput(
+            vertices: vertices.withUnsafeMutableBytes { Data($0) },
+            vertexCount: 5,
+            faces: faces.withUnsafeMutableBytes { Data($0) },
+            faceCount: 3,
+            classes: nil,
+            transform: matrix_identity_float4x4
+        )
+        let world = stride(from: 0, to: vertices.count, by: 3).map { SIMD3<Float>(vertices[$0], vertices[$0 + 1], vertices[$0 + 2]) }
+        var strict = [0, -1, -1]
+        var uvs = [Float](repeating: 0, count: 18)
+        XCTAssertEqual(MeshPhotoTexturer.fillFromNeighbours(part, world: world, valid: [true, true, true], slots: &strict, uvs: &uvs, cameras: [camera(depth: [800, 800, 800, 800])]), 0)
+        var loose = [0, -1, -1]
+        XCTAssertEqual(MeshPhotoTexturer.fillFromNeighbours(part, world: world, valid: [true, true, true], slots: &loose, uvs: &uvs, cameras: [camera(depth: [800, 800, 800, 800])], requireSight: false), 2)
+        XCTAssertEqual(loose, [0, 0, 0])
+    }
+
+    private func solidRed() -> MeshPhotoTexturer.Luminance {
+        MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [76, 76, 76, 76], rgb: [255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0])
+    }
+
+    func testColourFillGivesAnUnreachedTriangleTheColourOfItsNeighbour() {
+        var vertices: [Float] = [0, 0, -2, 0.1, 0, -2, 0, 0.1, -2, 0.1, 0.1, -2, 0.2, 0.1, -2]
+        var faces: [UInt32] = [0, 1, 2, 1, 3, 2, 1, 4, 3]
+        let part = MeshPhotoTexturer.PartInput(
+            vertices: vertices.withUnsafeMutableBytes { Data($0) },
+            vertexCount: 5,
+            faces: faces.withUnsafeMutableBytes { Data($0) },
+            faceCount: 3,
+            classes: nil,
+            transform: matrix_identity_float4x4
+        )
+        let world = stride(from: 0, to: vertices.count, by: 3).map { SIMD3<Float>(vertices[$0], vertices[$0 + 1], vertices[$0 + 2]) }
+        var tints = [SIMD3<Float>](repeating: SIMD3<Float>(repeating: 1), count: 9)
+        let filled = MeshPhotoTexturer.fillColours(part, world: world, valid: [true, true, true], slots: [0, -1, -1], cameras: [camera()], samples: [solidRed()], tints: &tints)
+        XCTAssertEqual(filled, 2)
+        XCTAssertEqual(tints[0], SIMD3<Float>(repeating: 1))
+        for corner in 3..<9 {
+            XCTAssertEqual(tints[corner].x, 1, accuracy: 0.001)
+            XCTAssertEqual(tints[corner].y, 0, accuracy: 0.001)
+        }
+    }
+
+    func testColourFillLeavesATriangleWithNoNeighbourGrey() {
+        var vertices: [Float] = [0, 0, -2, 0.1, 0, -2, 0, 0.1, -2, 1, 1, -2, 1.1, 1, -2, 1, 1.1, -2]
+        var faces: [UInt32] = [0, 1, 2, 3, 4, 5]
+        let part = MeshPhotoTexturer.PartInput(
+            vertices: vertices.withUnsafeMutableBytes { Data($0) },
+            vertexCount: 6,
+            faces: faces.withUnsafeMutableBytes { Data($0) },
+            faceCount: 2,
+            classes: nil,
+            transform: matrix_identity_float4x4
+        )
+        let world = stride(from: 0, to: vertices.count, by: 3).map { SIMD3<Float>(vertices[$0], vertices[$0 + 1], vertices[$0 + 2]) }
+        var tints = [SIMD3<Float>](repeating: SIMD3<Float>(repeating: 1), count: 6)
+        let filled = MeshPhotoTexturer.fillColours(part, world: world, valid: [true, true], slots: [-1, -1], cameras: [camera()], samples: [solidRed()], tints: &tints)
+        XCTAssertEqual(filled, 0)
+        for tint in tints {
+            XCTAssertEqual(tint, SIMD3<Float>(repeating: MeshPhotoTexturer.unfilledGrey))
+        }
+    }
+
+    func testEachHoleFixOptionTurnsOnTheStepsItNames() {
+        XCTAssertFalse(PhotoHoleFix.off.fillsFromNeighbours)
+        XCTAssertTrue(PhotoHoleFix.neighbour.fillsFromNeighbours)
+        XCTAssertFalse(PhotoHoleFix.neighbour.removesSlivers)
+        XCTAssertTrue(PhotoHoleFix.neighbourThin.removesSlivers)
+        XCTAssertFalse(PhotoHoleFix.neighbourThin.fillsColour)
+        XCTAssertTrue(PhotoHoleFix.neighbourThinColour.fillsColour)
+        XCTAssertTrue(PhotoHoleFix.allCases.allSatisfy { !$0.sentence.isEmpty && !$0.title.isEmpty })
+        XCTAssertEqual(PhotoHoleFixSettings.mode("nonsense"), PhotoHoleFixSettings.defaultMode)
+        XCTAssertEqual(PhotoHoleFixSettings.mode("off"), .off)
+    }
+
+    func testOnlyLongThinTrianglesAreSlivers() {
+        XCTAssertTrue(MeshPhotoTexturer.isSliver(SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0.5, 0.01, 0)))
+        XCTAssertFalse(MeshPhotoTexturer.isSliver(SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0.5, 0.5, 0)))
+        XCTAssertFalse(MeshPhotoTexturer.isSliver(SIMD3(0, 0, 0), SIMD3(0.1, 0, 0), SIMD3(0.05, 0.001, 0)))
+        XCTAssertFalse(MeshPhotoTexturer.isSliver(SIMD3(0, 0, 0), SIMD3(0.1, 0.1, 0), SIMD3(0, 0.1, 0)))
     }
 
     func testTriangleWithNoNeighbourInAPhotoStaysGrey() {
@@ -524,5 +610,72 @@ final class LidarStorageBudgetTests: XCTestCase {
         """
         let stats = try JSONDecoder().decode(LidarCaptureStats.self, from: Data(json.utf8))
         XCTAssertNil(stats.lowestFreeDiskMB)
+    }
+}
+
+final class PhotoHoleFixPipelineTests: XCTestCase {
+    private func redPhoto() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("vuuro-holefix-\(UUID().uuidString).jpg")
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 48))
+        let data = renderer.jpegData(withCompressionQuality: 0.9) { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        }
+        try data.write(to: url)
+        return url
+    }
+
+    private func part() -> MeshPhotoTexturer.PartInput {
+        var vertices: [Float] = [
+            -0.05, -0.05, -2, 0.05, -0.05, -2, 0, 0.05, -2,
+            0.1, 0.1, 2,
+            0.05, 0, -3,
+            -0.6, -0.3, -2, 0.6, -0.3, -2, 0, -0.29, -2
+        ]
+        var faces: [UInt32] = [0, 1, 2, 1, 3, 2, 1, 4, 2, 5, 6, 7]
+        return MeshPhotoTexturer.PartInput(
+            vertices: vertices.withUnsafeMutableBytes { Data($0) },
+            vertexCount: 8,
+            faces: faces.withUnsafeMutableBytes { Data($0) },
+            faceCount: 4,
+            classes: nil,
+            transform: matrix_identity_float4x4
+        )
+    }
+
+    private func run(_ fix: PhotoHoleFix, photo: URL) throws -> MeshPhotoTexturer.Output {
+        let frame = MeshFrame(index: 0, cameraTransform: matrix_identity_float4x4, verticalFieldOfView: 60, imageURL: photo, imageWidth: 1920, imageHeight: 1440, fx: 1337, fy: 1337, cx: 960, cy: 720, depthURL: nil, confidenceURL: nil, depthWidth: 0, depthHeight: 0)
+        switch MeshPhotoTexturer.texture(parts: [part()], frames: [frame], holeFix: fix) {
+        case .success(let output):
+            return output
+        case .failure(let error):
+            throw error
+        }
+    }
+
+    func testEachHoleFixOptionChangesWhatTheBuildDoes() throws {
+        let photo = try redPhoto()
+        defer { try? FileManager.default.removeItem(at: photo) }
+
+        let off = try run(.off, photo: photo)
+        XCTAssertEqual(off.facesLoose, 0)
+        XCTAssertEqual(off.facesThin, 0)
+        XCTAssertEqual(off.facesColoured, 0)
+
+        let neighbour = try run(.neighbour, photo: photo)
+        XCTAssertGreaterThan(neighbour.facesLoose, 0)
+        XCTAssertEqual(neighbour.facesThin, 0)
+        XCTAssertEqual(neighbour.facesColoured, 0)
+
+        let thin = try run(.neighbourThin, photo: photo)
+        XCTAssertGreaterThan(thin.facesLoose, 0)
+        XCTAssertGreaterThan(thin.facesThin, 0)
+        XCTAssertEqual(thin.facesColoured, 0)
+        XCTAssertFalse(thin.parts.flatMap(\.groups).contains { $0.colourFill })
+
+        let colour = try run(.neighbourThinColour, photo: photo)
+        XCTAssertGreaterThan(colour.facesColoured, 0)
+        XCTAssertTrue(colour.parts.flatMap(\.groups).contains { $0.colourFill && $0.slot < 0 })
+        XCTAssertEqual(colour.holeFix, .neighbourThinColour)
     }
 }

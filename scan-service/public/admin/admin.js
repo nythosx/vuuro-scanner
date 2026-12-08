@@ -2446,8 +2446,8 @@ const STORAGE_KIND_TEXT = {
     effect: 'The scan, its floor plan, photos and the 3D model stay. The 3D model can not be built again from this capture, and the capture can not be downloaded any more.',
   },
   models: {
-    what: 'the 3D model of this scan, with its 3D plan and its picture list',
-    effect: 'The scan, its floor plan, photos and the LiDAR capture stay. The 3D scan in the tour link stops working until a model is sent or built again.',
+    what: 'the 3D model of this scan, with its 3D plan, its picture list and the pictures behind the Photos button of the 3D view',
+    effect: 'The scan, its floor plan, the photos of the app and the LiDAR capture stay. The 3D scan in the tour link stops working and the Photos button of the 3D view has no pictures until a model is sent or built again.',
   },
 };
 

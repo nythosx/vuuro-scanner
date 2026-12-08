@@ -37,6 +37,16 @@ ab_check('the auto build turns on with 1', autoBuildEnabled());
 putenv('SCAN_SERVICE_AUTO_BUILD=yes');
 ab_check('only 1 turns the auto build on', !autoBuildEnabled());
 putenv('SCAN_SERVICE_AUTO_BUILD');
+putenv('SCAN_SERVICE_AUTO_BUILD=1');
+putenv('SCAN_SERVICE_ENV=production');
+putenv('SCAN_SERVICE_AUTO_BUILD_ALLOW_PRODUCTION');
+ab_check('the auto build stays off in production even when it is switched on', !autoBuildEnabled());
+putenv('SCAN_SERVICE_AUTO_BUILD_ALLOW_PRODUCTION=1');
+ab_check('production runs the auto build only with the extra production switch', autoBuildEnabled());
+putenv('SCAN_SERVICE_AUTO_BUILD');
+ab_check('the production switch alone does not turn the auto build on', !autoBuildEnabled());
+putenv('SCAN_SERVICE_AUTO_BUILD_ALLOW_PRODUCTION');
+putenv('SCAN_SERVICE_ENV');
 
 putenv('SCAN_SERVICE_AUTO_BUILD_SERVER');
 putenv('SCAN_SERVICE_PUBLIC_BASE_URL');
@@ -52,6 +62,65 @@ ab_check('the build server setting wins', autoBuildOrigin() === 'http://127.0.0.
 putenv('SCAN_SERVICE_AUTO_BUILD_SERVER=javascript:alert(1)');
 putenv('SCAN_SERVICE_PUBLIC_BASE_URL');
 ab_check('an address that is not http is not used', autoBuildOrigin() === 'http://127.0.0.1:8089');
+
+$queueRoot = sys_get_temp_dir() . '/auto_build_queue_' . bin2hex(random_bytes(4));
+$shaA = str_repeat('a', 64);
+$shaB = str_repeat('b', 64);
+function ab_capture(string $root, string $name, string $sha, ?array $state = null, int $mtime = 1000): void
+{
+    $folder = $root . '/lidar-capture/' . $name;
+    mkdir($folder, 0777, true);
+    file_put_contents($folder . '/capture.zip', 'zip');
+    touch($folder . '/capture.zip', $mtime);
+    file_put_contents($folder . '/capture.json', json_encode(['sha256' => $sha]));
+    if ($state !== null) {
+        file_put_contents($folder . '/auto-build.json', json_encode($state));
+    }
+}
+$now = 2000000000;
+ab_capture($queueRoot, 'new', $shaA, null, 3000);
+ab_capture($queueRoot, 'older', $shaA, null, 2000);
+ab_capture($queueRoot, 'done', $shaA, ['state' => 'done', 'sha256' => $shaA, 'attempts' => 1]);
+ab_capture($queueRoot, 'changed', $shaB, ['state' => 'done', 'sha256' => $shaA, 'attempts' => 1], 4000);
+ab_capture($queueRoot, 'gaveup', $shaA, ['state' => 'failed', 'sha256' => $shaA, 'attempts' => 2]);
+ab_capture($queueRoot, 'busy', $shaA, ['state' => 'running', 'sha256' => $shaA, 'attempts' => 1, 'started' => $now - 60]);
+ab_capture($queueRoot, 'stale', $shaA, ['state' => 'running', 'sha256' => $shaA, 'attempts' => 1, 'started' => $now - 7 * 3600], 5000);
+mkdir($queueRoot . '/lidar-capture/nozip', 0777, true);
+$names = array_column(autoBuildPending($queueRoot, null, 50, $now), 'session_id');
+ab_check('the queue lists new, changed and stale captures oldest first', $names === ['older', 'new', 'changed', 'stale']);
+ab_check('the queue can be limited to one scan, also after the attempt limit', array_column(autoBuildPending($queueRoot, 'gaveup', 50, $now), 'session_id') === ['gaveup']);
+ab_check('the queue gives the sha256 and size of each capture', (autoBuildPending($queueRoot, 'new', 50, $now)[0] ?? []) === ['session_id' => 'new', 'sha256' => $shaA, 'bytes' => 3, 'attempts' => 0]);
+
+$bad = autoBuildRecord($queueRoot, 'new', ['state' => 'started', 'sha256' => $shaA], $now);
+ab_check('an unknown build state is refused', !$bad['ok'] && $bad['status'] === 422);
+$outdated = autoBuildRecord($queueRoot, 'new', ['state' => 'running', 'sha256' => $shaB], $now);
+ab_check('a build of an older capture is refused', !$outdated['ok'] && $outdated['status'] === 409);
+$missing = autoBuildRecord($queueRoot, 'nozip', ['state' => 'running', 'sha256' => $shaA], $now);
+ab_check('a scan without a capture is refused', !$missing['ok'] && $missing['status'] === 404);
+$escape = autoBuildRecord($queueRoot, '../new', ['state' => 'running', 'sha256' => $shaA], $now);
+ab_check('a scan id with a path is refused', !$escape['ok'] && $escape['status'] === 404);
+$started = autoBuildRecord($queueRoot, 'new', ['state' => 'running', 'sha256' => $shaA], $now);
+ab_check('a remote build start is stored with its first attempt', $started['ok'] && $started['build']['state'] === 'running' && $started['build']['attempts'] === 1);
+ab_check('a running remote build leaves the queue', !in_array('new', array_column(autoBuildPending($queueRoot, null, 50, $now), 'session_id'), true));
+$failedRemote = autoBuildRecord($queueRoot, 'new', ['state' => 'failed', 'sha256' => $shaA, 'error' => str_repeat('x', 900)], $now + 10);
+ab_check('a remote failure keeps a short error and its time', $failedRemote['ok'] && strlen((string) $failedRemote['build']['error']) === 500 && $failedRemote['build']['attempts'] === 1 && is_string($failedRemote['build']['finished_at']));
+autoBuildRecord($queueRoot, 'new', ['state' => 'running', 'sha256' => $shaA], $now + 20);
+$doneRemote = autoBuildRecord($queueRoot, 'new', ['state' => 'done', 'sha256' => $shaA, 'error' => 'ignored'], $now + 30);
+ab_check('a second attempt that finishes is done without an error', $doneRemote['ok'] && $doneRemote['build']['state'] === 'done' && $doneRemote['build']['attempts'] === 2 && $doneRemote['build']['error'] === null);
+ab_check('a done remote build leaves the queue', !in_array('new', array_column(autoBuildPending($queueRoot, null, 50, $now + 30), 'session_id'), true));
+$restarted = autoBuildRecord($queueRoot, 'changed', ['state' => 'running', 'sha256' => $shaB], $now);
+ab_check('a new capture starts counting attempts again', $restarted['ok'] && $restarted['build']['attempts'] === 1);
+
+$removeTree = static function (string $dir) use (&$removeTree): void {
+    foreach (scandir($dir) ?: [] as $entry) {
+        if ($entry === '.' || $entry === '..') {
+            continue;
+        }
+        is_dir($dir . '/' . $entry) ? $removeTree($dir . '/' . $entry) : unlink($dir . '/' . $entry);
+    }
+    rmdir($dir);
+};
+$removeTree($queueRoot);
 
 unlink($root . '/lidar-capture/s1/auto-build.json');
 rmdir($root . '/lidar-capture/s1');

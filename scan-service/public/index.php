@@ -104,7 +104,7 @@ if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticP
     echo 'Page not found.';
     return;
 }
-if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticPath !== false && !in_array(rtrim((string) $adminStaticPath, '/'), ['/admin/recent-identities', '/admin/settings', '/admin/settings/history', '/admin/admin-log'], true) && !str_starts_with((string) $adminStaticPath, '/admin/storage') && ($adminStaticPath === '/admin' || str_starts_with($adminStaticPath, '/admin/'))) {
+if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticPath !== false && !in_array(rtrim((string) $adminStaticPath, '/'), ['/admin/recent-identities', '/admin/settings', '/admin/settings/history', '/admin/admin-log'], true) && !str_starts_with((string) $adminStaticPath, '/admin/storage') && !str_starts_with((string) $adminStaticPath, '/admin/auto-builds') && ($adminStaticPath === '/admin' || str_starts_with($adminStaticPath, '/admin/'))) {
     $relative = $adminStaticPath === '/admin' ? 'index.html' : ltrim(substr($adminStaticPath, strlen('/admin/')), '/');
     if ($relative === '') {
         $relative = 'index.html';
@@ -259,6 +259,8 @@ function lidarCaptureInfo(string $sessionId): ?array
         'uploaded_at' => (string) ($meta['uploaded_at'] ?? ''),
         'frames' => (int) ($meta['frames'] ?? 0),
         'has_mesh' => (bool) ($meta['has_mesh'] ?? false),
+        'capture' => isset($meta['capture']) && is_string($meta['capture']) ? $meta['capture'] : null,
+        'sha256' => isset($meta['sha256']) && is_string($meta['sha256']) ? $meta['sha256'] : null,
         'build' => autoBuildState(__DIR__ . '/../data', $sessionId),
     ];
 }
@@ -4135,6 +4137,41 @@ if ($method === 'GET' && preg_match('#^/imported-scans/([^/]+)$#', $path, $m)) {
     return;
 }
 
+if (($method === 'GET' && $path === '/admin/auto-builds') || ($method === 'POST' && preg_match('#^/admin/auto-builds/([^/]+)/state$#', $path, $buildStateMatch) === 1)) {
+    if (!adminAuthorized()) {
+        if (rateLimited($repo, clientIp() . ':denied_admin_auth:auto_builds', 20, 300)) {
+            return;
+        }
+        respondError(401, 'invalid_or_missing_admin_api_key', 'This request needs a valid admin key. Include the X-Admin-Api-Key header.');
+        return;
+    }
+    if (rateLimited($repo, clientIp() . ':admin_auto_builds', 120, 300)) {
+        return;
+    }
+    if ($method === 'GET') {
+        $onlySession = trim((string) ($_GET['session'] ?? ''));
+        $queue = array_values(array_filter(
+            autoBuildPending(__DIR__ . '/../data', $onlySession === '' ? null : $onlySession),
+            static fn (array $item): bool => $repo->find($item['session_id']) !== null
+        ));
+        respond(200, ['pending' => $queue]);
+        return;
+    }
+    $buildSession = $repo->find($buildStateMatch[1]);
+    if ($buildSession === null) {
+        respondError(404, 'session_not_found', 'There is no scan with that ID on this server.');
+        return;
+    }
+    $recorded = autoBuildRecord(__DIR__ . '/../data', (string) $buildSession['id'], json_body($rawRequestBody));
+    if (!$recorded['ok']) {
+        respondError($recorded['status'], $recorded['code'], $recorded['message']);
+        return;
+    }
+    $repo->logAccess((string) $buildSession['id'], 'auto_build', 'remote_' . (string) $recorded['build']['state']);
+    respond(200, ['build' => $recorded['build']]);
+    return;
+}
+
 if ($method === 'GET' && ($path === '/admin/storage' || preg_match('#^/admin/storage/([^/]+)$#', $path, $storageMatch) === 1)) {
     if (!adminAuthorized()) {
         if (rateLimited($repo, clientIp() . ':denied_admin_auth:storage', 20, 300)) {
@@ -4179,6 +4216,7 @@ if ($method === 'DELETE' && ($path === '/admin/storage/orphans' || preg_match('#
             }
             $freed += deleteStorageFolder($folder);
             $count++;
+            $repo->logAdminAction('delete_orphan_folder', ['id' => basename($folder)], clientIp());
         }
         error_log('VuuroScan admin deleted ' . $count . ' folders that belong to no scan (' . $freed . ' bytes) from ' . clientIp());
         respond(200, ['deleted' => true, 'folders' => $count, 'freed_bytes' => $freed]);

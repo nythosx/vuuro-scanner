@@ -106,6 +106,21 @@ final class GroupPlacement
             $room['walk_path_m'] = $moved;
         }
 
+        $grid = $room['headroom_grid'] ?? null;
+        if (is_array($grid) && isset($grid['cells']) && is_array($grid['cells'])) {
+            $movedCells = [];
+            foreach ($grid['cells'] as $cell) {
+                if (!is_array($cell) || count($cell) < 3) {
+                    continue;
+                }
+                [$wx, $wz] = $toWorld((float) $cell[0], (float) $cell[1]);
+                [$nx, $nz] = $applyRigid($wx, $wz);
+                $movedCells[] = [round($nx - $minX, 4), round($nz - $minZ, 4), (int) $cell[2]];
+            }
+            $grid['cells'] = $movedCells;
+            $room['headroom_grid'] = $grid;
+        }
+
         $doorway = $room['entry_doorway_m'] ?? null;
         if (is_array($doorway) && count($doorway) >= 2 && is_numeric($doorway[0]) && is_numeric($doorway[1])) {
             [$wx, $wz] = $toWorld((float) $doorway[0], (float) $doorway[1]);

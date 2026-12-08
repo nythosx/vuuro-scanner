@@ -181,9 +181,8 @@ struct CaptureStorageView: View {
             return
         }
         checkingId = capture.id
-        let sameScan = captures.filter { $0.sessionId != nil && $0.sessionId == capture.sessionId }.count
         Task { @MainActor in
-            let copy = await CaptureStorage.serverCopy(of: capture, sameScanCaptures: sameScan)
+            let copy = await CaptureStorage.serverCopy(of: capture)
             checkingId = nil
             pending = capture
             pendingCopy = copy

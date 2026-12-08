@@ -40,6 +40,7 @@ struct ExportStyleSettings: Equatable {
         static let orientation = "exportStyle.orientation"
         static let roomFill = "exportStyle.roomFill"
         static let defaultsVersion = "exportStyle.defaultsVersion"
+        static let planMovedNotice = "exportStyle.planMovedNotice"
     }
 
     private static let currentDefaultsVersion = 5
@@ -90,8 +91,11 @@ struct ExportStyleSettings: Equatable {
             if storedVersion < 5 {
                 d.set(straightened, forKey: Keys.orientation)
             }
-            if d.string(forKey: Keys.planType) == ExportPlanType.listingPlan.rawValue {
+            if storedVersion < 4, d.string(forKey: Keys.planType) == ExportPlanType.listingPlan.rawValue {
                 d.set(ExportPlanType.automatic.rawValue, forKey: Keys.planType)
+                if storedVersion >= 2 {
+                    d.set(true, forKey: Keys.planMovedNotice)
+                }
             }
             d.set(currentDefaultsVersion, forKey: Keys.defaultsVersion)
         }
@@ -105,6 +109,15 @@ struct ExportStyleSettings: Equatable {
             orientation: d.string(forKey: Keys.orientation) ?? straightened,
             roomFill: d.string(forKey: Keys.roomFill) ?? "default"
         )
+    }
+
+    static let planMovedText = "Your plan type was changed from Listing plan to Automatic. You can choose Listing plan again in the export style."
+
+    static func takePlanMovedNotice() -> Bool {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: Keys.planMovedNotice) else { return false }
+        d.removeObject(forKey: Keys.planMovedNotice)
+        return true
     }
 
     func save() {

@@ -2,7 +2,7 @@ FROM dunglas/frankenphp:1-php8.3
 
 WORKDIR /app
 
-RUN install-php-extensions pdo_sqlite gd
+RUN install-php-extensions pdo_sqlite gd zip
 
 ARG TARGETARCH
 ARG KTX_VERSION=4.3.2

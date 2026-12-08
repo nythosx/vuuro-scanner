@@ -105,6 +105,7 @@ send_capture($baseUrl, $sessionId, $accessToken, $zip, $chunk);
 check('completing the upload answers 201', $doneStatus === 201, "got HTTP $doneStatus: " . json_encode($doneBody));
 check('the answer carries the download url', str_contains((string) ($doneBody['lidar_capture']['url'] ?? ''), "/scan-sessions/$sessionId/export/lidar-capture.zip"));
 check('the answer counts the frames and finds the mesh', ($doneBody['lidar_capture']['frames'] ?? null) === 1 && ($doneBody['lidar_capture']['has_mesh'] ?? null) === true);
+check('the answer names the capture and its checksum, so the app can tell which capture the server holds', ($doneBody['lidar_capture']['capture'] ?? null) === 'lidar-net' && ($doneBody['lidar_capture']['sha256'] ?? null) === hash('sha256', $zip));
 
 echo "\n== Download ==\n";
 [$getStatus, $getType, $getBody] = net_http_raw('GET', "$baseUrl/scan-sessions/$sessionId/export/lidar-capture.zip", null, $accessToken);

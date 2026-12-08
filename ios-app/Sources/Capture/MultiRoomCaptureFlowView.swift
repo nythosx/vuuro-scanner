@@ -60,6 +60,7 @@ struct MultiRoomCaptureFlowView: View {
     @State private var photoCaptureContext: PhotoCaptureContext?
     @AppStorage("walkthroughCaptureEnabled") private var walkthroughCaptureEnabled = false
     @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom = PhotoTourSettings.afterRoomDefault
+    @AppStorage(TesterToolsSettings.key) private var testerTools = TesterToolsSettings.defaultValue
     @Environment(\.scenePhase) private var scenePhase
 
     private let client = ScanServiceClient()
@@ -193,6 +194,7 @@ struct MultiRoomCaptureFlowView: View {
                     }
                 }
         )
+        .scanSafetyReminder()
         .portraitLocked()
     }
 
@@ -776,10 +778,12 @@ struct MultiRoomCaptureFlowView: View {
             HStack {
                 ScanHowToChip { showHowToScan = true }
                     .accessibilityIdentifier("multiCapture.howToScan")
-                ScanMarkChip {
-                    VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved. Try again."))
+                if testerTools {
+                    ScanMarkChip {
+                        VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved. Try again."))
+                    }
+                    .accessibilityIdentifier("multiCapture.markMoment")
                 }
-                .accessibilityIdentifier("multiCapture.markMoment")
                 Spacer()
                 Button {
                     floorBeforePrompt = capturedFloor
@@ -1147,10 +1151,10 @@ struct MultiRoomCaptureFlowView: View {
         let early = earlyPlan
         earlyPlan = nil
         let finished: (session: ScanSessionResponse, floorPlan: FloorPlan)?
-        if let early {
+        if let early, early.uploadedRooms > 0 {
             finished = await replaceEarlyPlan(early, exports: exports, floors: floors)
         } else {
-            finished = await submitExportsSilent(exports, floors: floors)
+            finished = await submitExportsSilent(exports, floors: floors, reuse: early?.session)
         }
         guard let result = finished else {
             isFinishingUnit = false
@@ -1330,7 +1334,7 @@ struct MultiRoomCaptureFlowView: View {
                     floor: floorForAll,
                     floors: floors
                 )
-            } catch let error where !(error is CancellationError) {
+            } catch let error where !(error is CancellationError) && !EarlyPlanUpload.isNoFloorPlanYet(error) {
                 DiagnosticsLog.shared.record("Finish could not replace the rooms sent early, trying once more: \(error.localizedDescription)", category: .error)
                 try await Task.sleep(nanoseconds: 2_000_000_000)
                 floorPlan = try await client.replaceRooms(
@@ -1361,6 +1365,10 @@ struct MultiRoomCaptureFlowView: View {
             onError(AppError(site: .uploadCancelled, underlying: nil), early.session)
             return nil
         } catch {
+            if EarlyPlanUpload.isNoFloorPlanYet(error) {
+                DiagnosticsLog.shared.record("No room reached the server early, Finish sends the rooms the normal way", category: .info)
+                return await submitExportsSilent(exports, floors: floors, reuse: early.session)
+            }
             DiagnosticsLog.shared.record("Finish could not replace the rooms sent early: \(error.localizedDescription)", category: .error)
             if EarlyPlanUpload.sameRooms(early.uploadedAreas, tagged.map(\.floorAreaM2)), roomReplacements.isEmpty, let floorPlan = early.floorPlan {
                 for index in tagged.indices {
@@ -1520,9 +1528,10 @@ struct MultiRoomCaptureFlowView: View {
     @MainActor
     private func submitExportsSilent(
         _ exports: [RoomPlanCaptureExport],
-        floors: [String?]? = nil
+        floors: [String?]? = nil,
+        reuse: ScanSessionResponse? = nil
     ) async -> (session: ScanSessionResponse, floorPlan: FloorPlan)? {
-        let knownSession = existingSession
+        let knownSession = existingSession ?? reuse
         guard !exports.isEmpty else {
             onError(AppError(site: .captureNoRoom, underlying: nil), existingSession)
             return nil
@@ -1757,6 +1766,18 @@ struct EarlyPlanUpload {
     let uploadedAreas: [Double]
 
     var uploadedRooms: Int { uploadedAreas.count }
+
+    static func isNoFloorPlanYet(_ error: Error) -> Bool {
+        guard let serviceError = error as? ScanServiceError else { return false }
+        switch serviceError {
+        case .noFloorPlanYet:
+            return true
+        case .unexpectedStatus(let status, let body):
+            return status == 409 && body.contains("no_floor_plan_yet")
+        case .transport, .notConfigured:
+            return false
+        }
+    }
 
     static func sameRooms(_ uploaded: [Double], _ finished: [Double]) -> Bool {
         uploaded.count == finished.count && zip(uploaded, finished).allSatisfy { abs($0 - $1) < 0.01 }

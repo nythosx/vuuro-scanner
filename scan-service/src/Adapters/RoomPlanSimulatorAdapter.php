@@ -339,7 +339,7 @@ final class RoomPlanSimulatorAdapter
         return $points;
     }
 
-    public const MAX_HEADROOM_CELLS = 6000;
+    public const MAX_HEADROOM_CELLS = 12000;
 
     private static function mapHeadroomGrid(array $rawCapture, float $minX, float $minZ): ?array
     {
@@ -351,11 +351,11 @@ final class RoomPlanSimulatorAdapter
         if (!is_finite($cell) || $cell < 0.05 || $cell > 1.0) {
             return null;
         }
+        if (count($grid['cells']) > self::MAX_HEADROOM_CELLS) {
+            return null;
+        }
         $cells = [];
         foreach ($grid['cells'] as $item) {
-            if (count($cells) >= self::MAX_HEADROOM_CELLS) {
-                break;
-            }
             if (!is_array($item) || count($item) < 3 || !is_numeric($item[0]) || !is_numeric($item[1]) || !is_numeric($item[2])) {
                 continue;
             }

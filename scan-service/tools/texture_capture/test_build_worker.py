@@ -1,3 +1,5 @@
+import hashlib
+import io
 import json
 import os
 import tempfile
@@ -157,6 +159,156 @@ class QueueTest(unittest.TestCase):
                 build_worker.run_queue(root, "http://127.0.0.1:8089", log=lambda text: None)
             self.assertEqual(seen["server"], "http://127.0.0.1:8089")
             self.assertEqual(seen["options"], {"session_id": "s1"})
+
+
+class FakeServer:
+    def __init__(self, pending, refuse_running=(), queue_error=None):
+        self.pending = list(pending)
+        self.refuse_running = set(refuse_running)
+        self.queue_error = queue_error
+        self.reports = []
+
+    def call(self, method, url, body=None, token=None, headers=None, timeout=300):
+        if method == "GET" and "/admin/auto-builds" in url:
+            if self.queue_error:
+                raise ValueError(self.queue_error)
+            done = {(name, sha) for name, sha, _ in self.reports}
+            return 200, {"pending": [item for item in self.pending if (item["session_id"], item["sha256"]) not in done]}
+        if method == "POST" and url.endswith("/state"):
+            name = url.split("/admin/auto-builds/")[1].split("/")[0]
+            if body["state"] == "running" and name in self.refuse_running:
+                raise ValueError("the Scan Service answered HTTP 409")
+            self.reports.append((name, body["sha256"], body["state"]))
+            self.errors = getattr(self, "errors", {})
+            self.errors[name] = body.get("error")
+            return 200, {}
+        raise AssertionError(f"unexpected call {method} {url}")
+
+
+def write_download(server, name, sha, path):
+    with open(path, "wb") as handle:
+        handle.write(b"zip")
+
+
+class RemoteTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = self.tmp.name
+        self.env = mock.patch.dict(os.environ, {"SCAN_SERVICE_ADMIN_API_KEY": "test-key"})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def run_remote(self, server, fake_run, download=write_download):
+        with mock.patch.object(build_worker.local_build, "call", server.call), \
+                mock.patch.object(build_worker.local_build, "run", fake_run), \
+                mock.patch.object(build_worker, "download", download):
+            return build_worker.run_remote("https://scan.example.com", self.work, log=lambda text: None)
+
+    def test_builds_each_pending_capture_and_reports_the_result(self):
+        server = FakeServer([{"session_id": "ok", "sha256": "a" * 64, "bytes": 3}, {"session_id": "bad", "sha256": "b" * 64, "bytes": 3}])
+        seen = {}
+
+        def fake_run(zip_path, folder, srv, max_frames, status=None, log=print, options=None):
+            seen[options["session_id"]] = (os.path.isfile(zip_path), srv)
+            if options["session_id"] == "bad":
+                status.fail("no floor in the zip")
+            else:
+                status.done("http://tour")
+
+        built = self.run_remote(server, fake_run)
+        self.assertEqual(built, 1)
+        self.assertEqual(server.reports, [("ok", "a" * 64, "running"), ("ok", "a" * 64, "done"), ("bad", "b" * 64, "running"), ("bad", "b" * 64, "failed")])
+        self.assertEqual(server.errors["bad"], "no floor in the zip")
+        self.assertIsNone(server.errors["ok"])
+        self.assertEqual(seen["ok"], (True, "https://scan.example.com"))
+        self.assertEqual(os.listdir(self.work), [])
+
+    def test_a_crash_is_reported_and_the_folder_removed(self):
+        server = FakeServer([{"session_id": "boom", "sha256": "a" * 64, "bytes": 3}])
+
+        def fake_run(*args, **kwargs):
+            raise RuntimeError("out of memory")
+
+        self.assertEqual(self.run_remote(server, fake_run), 0)
+        self.assertEqual(server.reports[-1], ("boom", "a" * 64, "failed"))
+        self.assertIn("out of memory", server.errors["boom"])
+        self.assertEqual(os.listdir(self.work), [])
+
+    def test_a_failed_download_is_reported_without_a_build(self):
+        server = FakeServer([{"session_id": "s1", "sha256": "a" * 64, "bytes": 3}])
+        calls = []
+
+        def broken_download(srv, name, sha, path):
+            raise ValueError("the downloaded capture of scan s1 does not match its sha256")
+
+        self.run_remote(server, lambda *a, **k: calls.append(1), broken_download)
+        self.assertEqual(calls, [])
+        self.assertEqual(server.reports[-1], ("s1", "a" * 64, "failed"))
+        self.assertIn("sha256", server.errors["s1"])
+
+    def test_a_capture_the_server_refuses_to_start_is_skipped(self):
+        server = FakeServer([{"session_id": "old", "sha256": "a" * 64, "bytes": 3}], refuse_running={"old"})
+        calls = []
+        self.assertEqual(self.run_remote(server, lambda *a, **k: calls.append(1)), 0)
+        self.assertEqual(calls, [])
+        self.assertEqual(server.reports, [])
+
+    def test_an_unreachable_queue_stops_without_a_build(self):
+        server = FakeServer([], queue_error="could not reach the server")
+        self.assertEqual(self.run_remote(server, lambda *a, **k: None), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.work, build_worker.LOCK_NAME)))
+
+    def test_unsafe_scan_ids_from_the_server_are_ignored(self):
+        server = FakeServer([{"session_id": "../etc", "sha256": "a" * 64}, {"session_id": "s1", "sha256": "short"}])
+        with mock.patch.object(build_worker.local_build, "call", server.call):
+            self.assertEqual(build_worker.remote_pending("https://scan.example.com"), [])
+
+
+class DownloadTest(unittest.TestCase):
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def test_download_checks_the_sha256(self):
+        payload = b"capture bytes"
+        good = hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"SCAN_SERVICE_ADMIN_API_KEY": "test-key"}):
+            path = os.path.join(folder, "capture.zip")
+            with mock.patch.object(build_worker.urllib.request, "urlopen", lambda request, timeout: self.Response(payload)):
+                build_worker.download("https://scan.example.com", "s1", good, path)
+                with open(path, "rb") as handle:
+                    self.assertEqual(handle.read(), payload)
+                with self.assertRaises(ValueError):
+                    build_worker.download("https://scan.example.com", "s1", "0" * 64, path)
+
+    def test_download_sends_the_admin_key(self):
+        seen = {}
+
+        def fake_open(request, timeout):
+            seen["key"] = request.get_header("X-admin-api-key")
+            seen["url"] = request.full_url
+            return self.Response(b"")
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"SCAN_SERVICE_ADMIN_API_KEY": "test-key"}):
+            with mock.patch.object(build_worker.urllib.request, "urlopen", fake_open):
+                build_worker.download("https://scan.example.com", "s1", hashlib.sha256(b"").hexdigest(), os.path.join(folder, "c.zip"))
+        self.assertEqual(seen, {"key": "test-key", "url": "https://scan.example.com/scan-sessions/s1/export/lidar-capture.zip"})
+
+
+class MainTest(unittest.TestCase):
+    def test_remote_mode_needs_the_admin_key(self):
+        with mock.patch.dict(os.environ, {}, clear=True), self.assertRaises(SystemExit):
+            build_worker.main(["--remote", "--server", "https://scan.example.com"])
+
+    def test_local_mode_needs_the_data_folder(self):
+        with self.assertRaises(SystemExit):
+            build_worker.main([])
 
 
 if __name__ == "__main__":

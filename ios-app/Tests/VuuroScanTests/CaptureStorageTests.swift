@@ -90,6 +90,17 @@ final class CaptureStorageTests: XCTestCase {
         XCTAssertEqual(CaptureStorage.confirmButton(.unknown), "Delete only copy")
     }
 
+    func testOnlyTheCaptureTheServerHoldsCountsAsASafeCopy() {
+        let stored = capture("2026-12-07T10-00-00", property: "p", unit: "u", minutes: 1, bytes: 1)
+        func info(_ name: String?) -> LidarCaptureInfo {
+            LidarCaptureInfo(url: "u", bytes: 1, uploadedAt: "t", frames: 1, hasMesh: true, capture: name, sha256: nil)
+        }
+        XCTAssertEqual(CaptureStorage.serverCopy(matching: info(stored.id), capture: stored), .onServer)
+        XCTAssertEqual(CaptureStorage.serverCopy(matching: info("another-capture"), capture: stored), .notOnServer)
+        XCTAssertEqual(CaptureStorage.serverCopy(matching: nil, capture: stored), .notOnServer)
+        XCTAssertEqual(CaptureStorage.serverCopy(matching: info(nil), capture: stored), .unknown)
+    }
+
     func testTheConfirmTextSaysWhenTheWebTourKeepsItsModelFromThisCapture() {
         let plain = CaptureStorage.confirmMessage(bytes: 5_000_000, copy: .onServer)
         let owner = CaptureStorage.confirmMessage(bytes: 5_000_000, copy: .onServer, ownsWebTourModel: true)

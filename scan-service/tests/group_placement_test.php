@@ -126,6 +126,13 @@ gp_check('rotated object position is [1.5, 2.0]', $rotated['objects'][0]['positi
 gp_check('object yaw 45.5 + 90 = 135.5 keeps the .5 (fmod, not integer modulo)', gp_approx((float) $rotated['objects'][0]['yaw_deg'], 135.5), (string) $rotated['objects'][0]['yaw_deg']);
 gp_check('rotated walk path is [[2,1],[2,3]]', $rotated['walk_path_m'] === [[2.0, 1.0], [2.0, 3.0]], json_encode($rotated['walk_path_m']));
 
+$gridRoom = $room;
+$gridRoom['headroom_grid'] = ['cell_m' => 0.25, 'cells' => [[1.0, 1.0, 1], [3.0, 1.0, 0]]];
+$gridRotated = GroupPlacement::transformRoom($gridRoom, 90.0, 0.0, 0.0);
+gp_check('the headroom grid turns with the room, like the walk path', $gridRotated['headroom_grid']['cells'] === [[2.0, 1.0, 1], [2.0, 3.0, 0]] && $gridRotated['headroom_grid']['cell_m'] === 0.25, json_encode($gridRotated['headroom_grid']));
+$noGridRotated = GroupPlacement::transformRoom($room, 90.0, 0.0, 0.0);
+gp_check('a room without a grid gets no grid when it is placed', !array_key_exists('headroom_grid', $noGridRotated));
+
 $negative = GroupPlacement::transformRoom($room, -30.0, 0.0, 0.0);
 $yawNegative = (float) $negative['objects'][0]['yaw_deg'];
 gp_check('negative rotation yaw stays in [0, 360)', $yawNegative >= 0.0 && $yawNegative < 360.0, (string) $yawNegative);

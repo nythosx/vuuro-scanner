@@ -109,6 +109,9 @@ if (($withOrphan['orphan_folders'] ?? 0) !== 1) {
     check('the admin key removes the orphan folders', $orphanStatus === 200 && ($orphanBody['folders'] ?? 0) >= 1 && ($orphanBody['freed_bytes'] ?? 0) >= 5000, "got HTTP $orphanStatus " . json_encode($orphanBody));
     clearstatcache();
     check('the orphan folder is gone', !is_dir($orphanDir));
+    [$orphanLogStatus, $orphanLog] = storage_call('GET', "$baseUrl/admin/admin-log", $adminKey);
+    $orphanLogged = array_filter($orphanLog['admin_log'] ?? [], static fn ($row) => ($row['action'] ?? '') === 'delete_orphan_folder' && ($row['scan_session_id'] ?? '') === $orphanName);
+    check('removing an orphan folder is written in the admin log', $orphanLogStatus === 200 && count($orphanLogged) >= 1, "got HTTP $orphanLogStatus");
 }
 check('the folder of a real scan is kept', is_dir(__DIR__ . '/../data/lidar-model/' . $sessionId));
 

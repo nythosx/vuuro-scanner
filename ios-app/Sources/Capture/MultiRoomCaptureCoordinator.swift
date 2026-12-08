@@ -573,8 +573,9 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         var result: [UUID: HeadroomGrid] = [:]
         for (mergedId, originalIndices) in mapMergedRoomsToOriginals(structure) {
             let grids = originalIndices.compactMap { headroomGrid(forRoomAt: $0) }
-            guard let first = grids.first else { continue }
-            result[mergedId] = HeadroomGrid(cellM: first.cellM, cells: grids.flatMap(\.cells))
+            if let merged = HeadroomGrid.merged(grids, maximumCells: ScanCoverageGrid.maximumHeadroomCells) {
+                result[mergedId] = merged
+            }
         }
         return result
     }
