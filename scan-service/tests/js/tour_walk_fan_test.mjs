@@ -1,0 +1,49 @@
+import { walkFreeDistance, fanAngle } from '../../public/tour/tour-walk-fan.js';
+
+var failures = [];
+function check(label, pass, detail) {
+  console.log((pass ? '  [PASS] ' : '  [FAIL] ') + label + (pass || !detail ? '' : ': ' + detail));
+  if (!pass) {
+    failures.push(label);
+  }
+}
+
+var side = 0.55;
+var wide = Math.tan(side) * 1.5;
+check('the left column looks along the left ray', Math.abs(fanAngle(0, 3, wide) + side) < 1e-9, String(fanAngle(0, 3, wide)));
+check('the middle column looks straight ahead', Math.abs(fanAngle(1, 3, wide)) < 1e-9, String(fanAngle(1, 3, wide)));
+check('the right column looks along the right ray', Math.abs(fanAngle(2, 3, wide) - side) < 1e-9, String(fanAngle(2, 3, wide)));
+
+var far = 1.3;
+var gap = 0.8;
+check('nothing in reach leaves the whole lookahead free', Math.abs(walkFreeDistance([null, null, null], side, far, gap) - far) < 1e-9);
+check('a wall straight ahead stops at the gap', Math.abs(walkFreeDistance([null, 1.0, null], side, far, gap) - 0.2) < 1e-9);
+var sideFree = 1.2 * Math.cos(side) - gap;
+check('a side hit counts only its forward part', Math.abs(walkFreeDistance([1.2, null, null], side, far, gap) - sideFree) < 1e-9, String(walkFreeDistance([1.2, null, null], side, far, gap)));
+check('the closest of the three wins', Math.abs(walkFreeDistance([1.2, 1.25, 1.1], side, far, gap) - (1.1 * Math.cos(side) - gap)) < 1e-9);
+check('free space never goes below zero', walkFreeDistance([0.3, 0.2, 0.3], side, far, gap) === 0);
+
+var old = function (hits) {
+  var free = far;
+  var offsets = [0, side, -side];
+  for (var i = 0; i < 3; i++) {
+    if (hits[i] !== null) {
+      free = Math.min(free, hits[i] * Math.cos(offsets[i]) - gap);
+    }
+  }
+  return Math.max(0, free);
+};
+var same = true;
+for (var n = 0; n < 500; n++) {
+  var pick = function () { return Math.random() < 0.3 ? null : Math.random() * far; };
+  var centre = pick();
+  var left = pick();
+  var right = pick();
+  if (Math.abs(old([centre, left, right]) - walkFreeDistance([left, centre, right], side, far, gap)) > 1e-9) {
+    same = false;
+  }
+}
+check('one pass gives the same free distance as the three separate rays', same);
+
+console.log('\n' + failures.length + ' failure(s).');
+process.exit(failures.length === 0 ? 0 : 1);

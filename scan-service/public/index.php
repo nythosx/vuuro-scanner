@@ -910,6 +910,60 @@ function purgeExpiredSessions(ScanSessionRepository $repo, \VuuroScan\ServiceSet
 const ADMIN_READ_ACTIONS = ['read', 'view_access_log', 'view_client_events', 'export_png', 'export_pdf', 'export_svg', 'export_vuuroscan', 'read_photo_upload', 'compare', 'read_tour', 'view_tour_readiness', 'export_lidar_capture'];
 const ADMIN_WRITE_ACTIONS = ['publish_to_platform', 'upload_lidar_model', 'delete_session'];
 const ADMIN_MODEL_UPLOAD_LIMIT = 300;
+const SCAN_PURPOSES = ['listing', 'check_in', 'check_out', 'renovation', 'other'];
+const SCAN_STATUSES = ['created', 'captured'];
+const SCAN_LIST_SORTS = ['newest', 'oldest', 'property'];
+
+function scanListFilters(array $query): array
+{
+    $more = [];
+    $purposeText = isset($query['purpose']) && is_string($query['purpose']) ? trim($query['purpose']) : '';
+    if ($purposeText !== '') {
+        $purposes = array_values(array_unique(array_filter(array_map('trim', explode(',', $purposeText)), static fn (string $item): bool => $item !== '')));
+        foreach ($purposes as $purpose) {
+            if (!in_array($purpose, SCAN_PURPOSES, true)) {
+                return ['error' => ['invalid_purpose', 'purpose must be one or more of: ' . implode(', ', SCAN_PURPOSES) . ', separated by commas.']];
+            }
+        }
+        $more['purposes'] = $purposes;
+    }
+    $sort = isset($query['sort']) && is_string($query['sort']) ? trim($query['sort']) : '';
+    if ($sort !== '') {
+        if (!in_array($sort, SCAN_LIST_SORTS, true)) {
+            return ['error' => ['invalid_sort', 'sort must be one of: ' . implode(', ', SCAN_LIST_SORTS) . '.']];
+        }
+        $more['sort'] = $sort;
+    }
+    $status = isset($query['status']) && is_string($query['status']) ? trim($query['status']) : '';
+    if ($status !== '') {
+        if (!in_array($status, SCAN_STATUSES, true)) {
+            return ['error' => ['invalid_status', 'status must be one of: ' . implode(', ', SCAN_STATUSES) . '.']];
+        }
+        $more['status'] = $status;
+    }
+    $occupied = isset($query['occupied']) && is_string($query['occupied']) ? trim($query['occupied']) : '';
+    if ($occupied !== '') {
+        if ($occupied !== 'yes' && $occupied !== 'no') {
+            return ['error' => ['invalid_occupied', 'occupied must be yes or no.']];
+        }
+        $more['occupied'] = $occupied === 'yes';
+    }
+    foreach (['created_from', 'created_to'] as $field) {
+        $value = isset($query[$field]) && is_string($query[$field]) ? trim($query[$field]) : '';
+        if ($value === '') {
+            continue;
+        }
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value, new \DateTimeZone('UTC'));
+        if ($date === false || $date->format('Y-m-d') !== $value) {
+            return ['error' => ['invalid_' . $field, "$field must be a date like 2026-12-08."]];
+        }
+        $more[$field] = $value;
+    }
+    if (isset($more['created_from'], $more['created_to']) && $more['created_from'] > $more['created_to']) {
+        return ['error' => ['invalid_date_range', 'created_from must be on or before created_to.']];
+    }
+    return ['filters' => $more];
+}
 const VIEW_TOKEN_ACTIONS = ['read_tour', 'read_photo_upload', 'export_png', 'export_dollhouse', 'export_lidar_model'];
 
 function compareRequested(): bool
@@ -1213,7 +1267,7 @@ if ($method === 'POST' && $path === '/scan-sessions') {
         respondError(422, 'field_too_long', "'$tooLongField' is too long. Please keep it to $tooLongMax characters or fewer.", ['field' => $tooLongField, 'max_length' => $tooLongMax]);
         return;
     }
-    $validPurposes = ['listing', 'check_in', 'check_out', 'renovation', 'other'];
+    $validPurposes = SCAN_PURPOSES;
     if (!in_array($body['purpose'], $validPurposes, true)) {
         respondError(422, 'invalid_purpose', 'Please choose a valid purpose for this scan: listing, check_in, check_out, renovation, or other.', ['allowed' => $validPurposes]);
         return;
@@ -1438,10 +1492,21 @@ if ($method === 'GET' && $path === '/scan-sessions') {
     $propertyId = isset($_GET['property_id']) && is_string($_GET['property_id']) && $_GET['property_id'] !== '' ? $_GET['property_id'] : null;
     $unitId = isset($_GET['unit_id']) && is_string($_GET['unit_id']) && $_GET['unit_id'] !== '' ? $_GET['unit_id'] : null;
     $organisationId = isset($_GET['organisation_id']) && is_string($_GET['organisation_id']) && $_GET['organisation_id'] !== '' ? $_GET['organisation_id'] : null;
-    $pageSize = 100;
+    $pageSize = isset($_GET['limit']) && is_string($_GET['limit']) && in_array($_GET['limit'], ['25', '50', '100'], true) ? (int) $_GET['limit'] : 100;
     $offset = isset($_GET['offset']) && is_string($_GET['offset']) && ctype_digit($_GET['offset']) ? min((int) $_GET['offset'], 1000000) : 0;
-    $rows = $repo->findByFilters($propertyId, $unitId, $organisationId, $pageSize + 1, $offset);
-    respond(200, ['sessions' => array_slice($rows, 0, $pageSize), 'has_more' => count($rows) > $pageSize]);
+    $listFilters = scanListFilters($_GET);
+    if (isset($listFilters['error'])) {
+        respondError(422, $listFilters['error'][0], $listFilters['error'][1]);
+        return;
+    }
+    $rows = $repo->findByFilters($propertyId, $unitId, $organisationId, $pageSize + 1, $offset, $listFilters['filters']);
+    respond(200, [
+        'sessions' => array_slice($rows, 0, $pageSize),
+        'has_more' => count($rows) > $pageSize,
+        'total' => $repo->countByFilters($propertyId, $unitId, $organisationId, $listFilters['filters']),
+        'offset' => $offset,
+        'limit' => $pageSize,
+    ]);
     return;
 }
 

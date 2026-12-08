@@ -592,6 +592,31 @@ $pageEnd = $sameSecondRepo->findByFilters('prop-', null, null, 10, 40);
 r_check('a second page continues after the first without overlap', count($pageOne) === 10 && count($pageTwo) === 10 && array_intersect(array_column($pageOne, 'id'), array_column($pageTwo, 'id')) === []);
 r_check('a page past the end is empty', $pageEnd === []);
 
+echo "\n== The scan list filters by purpose, status, occupied and created date ==\n";
+$filterDb = Database::connect(':memory:');
+$filterRepo = new ScanSessionRepository($filterDb);
+$listing = $filterRepo->create('prop-f', 'unit-1', 'org-f', 'listing', false, false);
+$checkIn = $filterRepo->create('prop-f', 'unit-2', 'org-f', 'check_in', true, true);
+$captured = $filterRepo->create('prop-f', 'unit-3', 'org-f', 'listing', false, false);
+$filterDb->exec("UPDATE scan_sessions SET status = 'captured' WHERE id = " . $filterDb->quote($captured['id']));
+$filterDb->exec("UPDATE scan_sessions SET created_at = '2026-12-01T23:59:59+00:00' WHERE id = " . $filterDb->quote($listing['id']));
+$filterDb->exec("UPDATE scan_sessions SET created_at = '2026-12-02T00:00:00+00:00' WHERE id = " . $filterDb->quote($checkIn['id']));
+$filterDb->exec("UPDATE scan_sessions SET created_at = '2026-12-05T10:00:00+00:00' WHERE id = " . $filterDb->quote($captured['id']));
+$ids = static fn (array $rows): array => array_column($rows, 'id');
+r_check('purpose keeps only that purpose', $ids($filterRepo->findByFilters(null, null, null, 10, 0, ['purposes' => ['check_in']])) === [$checkIn['id']]);
+r_check('several purposes keep each of them', count($filterRepo->findByFilters(null, null, null, 10, 0, ['purposes' => ['check_in', 'listing']])) === 3);
+r_check('oldest first turns the order round', $ids($filterRepo->findByFilters(null, null, null, 10, 0, ['sort' => 'oldest'])) === [$listing['id'], $checkIn['id'], $captured['id']]);
+r_check('property sort orders by property then unit', array_column($filterRepo->findByFilters(null, null, null, 10, 0, ['sort' => 'property']), 'unit_id') === ['unit-1', 'unit-2', 'unit-3']);
+r_check('an unknown sort falls back to newest first', ScanSessionRepository::listOrder('drop table') === ScanSessionRepository::listOrder('newest'));
+r_check('status keeps only captured scans', $ids($filterRepo->findByFilters(null, null, null, 10, 0, ['status' => 'captured'])) === [$captured['id']]);
+r_check('occupied yes keeps only occupied units', $ids($filterRepo->findByFilters(null, null, null, 10, 0, ['occupied' => true])) === [$checkIn['id']]);
+r_check('occupied no leaves occupied units out', !in_array($checkIn['id'], $ids($filterRepo->findByFilters(null, null, null, 10, 0, ['occupied' => false])), true));
+r_check('created from starts at midnight of that day', $ids($filterRepo->findByFilters(null, null, null, 10, 0, ['created_from' => '2026-12-02'])) === [$captured['id'], $checkIn['id']]);
+r_check('created to includes the whole last day', $ids($filterRepo->findByFilters(null, null, null, 10, 0, ['created_to' => '2026-12-01'])) === [$listing['id']]);
+r_check('filters combine with the id search', $ids($filterRepo->findByFilters('prop-f', 'unit-3', null, 10, 0, ['purpose' => 'listing', 'created_from' => '2026-12-05', 'created_to' => '2026-12-05'])) === [$captured['id']]);
+r_check('no filters lists every scan', count($filterRepo->findByFilters(null, null, null, 10, 0, [])) === 3);
+r_check('the count matches the filters, not the page', $filterRepo->countByFilters(null, null, null, ['purposes' => ['listing']]) === 2 && $filterRepo->countByFilters(null, null, null, []) === 3 && count($filterRepo->findByFilters(null, null, null, 1, 0, [])) === 1);
+
 echo count($failures) . " failure(s) out of $checks check(s).\n";
 if ($failures !== []) {
     fwrite(STDERR, "\nTEST VERDICT: RED\n");

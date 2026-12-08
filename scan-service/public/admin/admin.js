@@ -544,16 +544,36 @@ function signOut() {
   showLogin();
 }
 
-let searchLoaded = [];
-let searchHasMore = false;
 let searchQuery = '';
+let searchLimit = 25;
+const SEARCH_PAGE_SIZES = [25, 50, 100];
 
-function renderSearchResults(sessions, filtered, hasMore) {
+function pageList(current, last) {
+  const pages = new Set([1, last, current - 1, current, current + 1]);
+  const sorted = [...pages].filter((page) => page >= 1 && page <= last).sort((a, b) => a - b);
+  const out = [];
+  sorted.forEach((page, index) => {
+    if (index > 0 && page - sorted[index - 1] > 1) out.push(null);
+    out.push(page);
+  });
+  return out;
+}
+
+function sortHeader(label, sortValue) {
+  const current = $('#filterSort').value;
+  const isDate = sortValue === 'newest';
+  const active = isDate ? (current === 'newest' || current === 'oldest') : current === sortValue;
+  const arrow = !active ? '' : (isDate && current === 'oldest' ? ' ↑' : ' ↓');
+  const ariaSort = !active ? 'none' : (isDate && current === 'oldest' ? 'ascending' : (isDate ? 'descending' : 'ascending'));
+  return '<th aria-sort="' + ariaSort + '"><button type="button" class="th-sort' + (active ? ' is-active' : '') + '" data-sort="' + sortValue + '">' + escapeHtml(label) + arrow + '</button></th>';
+}
+
+function renderSearchResults(sessions, filtered, page) {
   const container = $('#searchResults');
   if (!sessions || sessions.length === 0) {
     container.innerHTML = emptyHtml(filtered
       ? 'No scans match these filters. Check the IDs for typos, or search with fewer fields.'
-      : 'No scans on this server yet.');
+      : page.offset > 0 ? 'No scans on this page.' : 'No scans on this server yet.');
     return;
   }
   const rows = sessions.map((s) => {
@@ -568,18 +588,45 @@ function renderSearchResults(sessions, filtered, hasMore) {
       '<td><button class="open-btn primary small">Open</button></td>' +
       '</tr>';
   }).join('');
+  const total = typeof page.total === 'number' ? page.total : page.offset + sessions.length + (page.hasMore ? 1 : 0);
+  const first = page.offset + 1;
+  const last = page.offset + sessions.length;
+  const pageCount = Math.max(1, Math.ceil(total / page.limit));
+  const current = Math.floor(page.offset / page.limit) + 1;
+  const pageButtons = pageList(current, pageCount).map((number) => number === null
+    ? '<span class="pager-gap" aria-hidden="true">…</span>'
+    : '<button type="button" class="pager-page' + (number === current ? ' is-current' : '') + '" data-page="' + number + '"' + (number === current ? ' aria-current="page"' : '') + '>' + number + '</button>').join('');
+  const sizeOptions = SEARCH_PAGE_SIZES.map((size) => '<option value="' + size + '"' + (size === page.limit ? ' selected' : '') + '>' + size + '</option>').join('');
   container.innerHTML =
-    '<p class="result-count">' + (filtered
-      ? sessions.length + ' scan' + (sessions.length === 1 ? '' : 's') + ' found'
-      : (hasMore ? 'The newest ' + sessions.length + ' scans' : 'All ' + sessions.length + ' scan' + (sessions.length === 1 ? '' : 's') + ', newest first')) +
-      (hasMore && filtered ? ' (more match, load more or narrow the search)' : '') + '</p>' +
+    '<p class="result-count">' + first + '–' + last + ' of ' + total + ' scan' + (total === 1 ? '' : 's') + (filtered ? ' matching the filters' : '') + '</p>' +
     wrapTable('<table class="data-table"><thead><tr>' +
-    '<th>Property</th><th>Unit</th><th>Organisation</th><th>Purpose</th>' +
-    '<th>Status</th><th>Created</th><th>Occupied</th><th></th>' +
+    sortHeader('Property', 'property') + '<th>Unit</th><th>Organisation</th><th>Purpose</th>' +
+    '<th>Status</th>' + sortHeader('Created', 'newest') + '<th>Occupied</th><th></th>' +
     '</tr></thead><tbody>' + rows + '</tbody></table>') +
-    (hasMore ? '<p><button type="button" id="loadMoreBtn">Load more scans</button></p>' : '');
-  const more = container.querySelector('#loadMoreBtn');
-  if (more) more.addEventListener('click', loadMoreScans);
+    '<nav class="pager" aria-label="Scan pages">' +
+      '<button type="button" class="pager-step" data-page="' + (current - 1) + '"' + (current <= 1 ? ' disabled' : '') + '>Previous</button>' +
+      '<span class="pager-pages">' + pageButtons + '</span>' +
+      '<button type="button" class="pager-step" data-page="' + (current + 1) + '"' + (current >= pageCount ? ' disabled' : '') + '>Next</button>' +
+      '<label class="pager-size">Per page <select id="searchPageSize">' + sizeOptions + '</select></label>' +
+    '</nav>';
+  container.querySelectorAll('.pager [data-page]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = Number(btn.getAttribute('data-page'));
+      if (target >= 1 && target <= pageCount && target !== current) loadSearchPage((target - 1) * page.limit);
+    });
+  });
+  container.querySelector('#searchPageSize').addEventListener('change', (event) => {
+    searchLimit = Number(event.target.value);
+    loadSearchPage(0);
+  });
+  container.querySelectorAll('.th-sort').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wanted = btn.getAttribute('data-sort');
+      const sortSelect = $('#filterSort');
+      sortSelect.value = wanted === 'newest' && sortSelect.value === 'newest' ? 'oldest' : wanted;
+      search();
+    });
+  });
   container.querySelectorAll('.open-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.closest('tr').getAttribute('data-session-id');
@@ -588,58 +635,169 @@ function renderSearchResults(sessions, filtered, hasMore) {
   });
 }
 
-let searchRequest = 0;
+const clientLists = {};
 
-async function loadMoreScans() {
-  const request = ++searchRequest;
-  const more = $('#loadMoreBtn');
-  if (more) { more.disabled = true; more.textContent = 'Loading…'; }
-  try {
-    const params = new URLSearchParams(searchQuery);
-    params.set('offset', String(searchLoaded.length));
-    const data = await apiJson('/scan-sessions?' + params.toString());
-    if (request !== searchRequest) return;
-    const known = new Set(searchLoaded.map((item) => item.id));
-    searchLoaded = searchLoaded.concat((data.sessions || []).filter((item) => !known.has(item.id)));
-    searchHasMore = !!data.has_more;
-    renderSearchResults(searchLoaded, searchQuery !== '', searchHasMore);
-  } catch (err) {
-    if (request !== searchRequest) return;
-    renderSearchResults(searchLoaded, searchQuery !== '', searchHasMore);
-    const note = document.createElement('p');
-    note.className = 'error';
-    note.textContent = 'Could not load more: ' + err.message;
-    $('#searchResults').appendChild(note);
+function clientList(key, items, options) {
+  const list = clientLists[key] || { text: '', chips: new Set(), from: '', to: '', sort: options.sorts[0][0], page: 1, size: 25 };
+  clientLists[key] = list;
+  list.items = items;
+  list.options = options;
+  const toolbar = $(options.toolbar);
+  if (!toolbar.dataset.ready) {
+    toolbar.dataset.ready = '1';
+    toolbar.innerHTML =
+      '<input type="search" data-list-text placeholder="' + escapeHtml(options.placeholder) + '" aria-label="' + escapeHtml(options.placeholder) + '">' +
+      '<div class="list-chips">' + options.chips.map(([value, label]) =>
+        '<label class="chip"><input type="checkbox" value="' + escapeHtml(value) + '"> ' + escapeHtml(label) + '</label>').join('') + '</div>' +
+      '<label class="list-sort">From <input type="date" data-list-from></label>' +
+      '<label class="list-sort">To <input type="date" data-list-to></label>' +
+      '<span class="muted list-utc">UTC</span>' +
+      '<label class="list-sort">Sort <select data-list-sort>' + options.sorts.map(([value, label]) =>
+        '<option value="' + escapeHtml(value) + '">' + escapeHtml(label) + '</option>').join('') + '</select></label>';
+    toolbar.querySelector('[data-list-text]').addEventListener('input', (event) => {
+      list.text = event.target.value.trim().toLowerCase();
+      list.page = 1;
+      clientListRender(key);
+    });
+    toolbar.querySelectorAll('.list-chips input').forEach((box) => box.addEventListener('change', () => {
+      if (box.checked) list.chips.add(box.value); else list.chips.delete(box.value);
+      list.page = 1;
+      clientListRender(key);
+    }));
+    ['from', 'to'].forEach((edge) => toolbar.querySelector('[data-list-' + edge + ']').addEventListener('change', (event) => {
+      list[edge] = event.target.value;
+      list.page = 1;
+      clientListRender(key);
+    }));
+    toolbar.querySelector('[data-list-sort]').addEventListener('change', (event) => {
+      list.sort = event.target.value;
+      list.page = 1;
+      clientListRender(key);
+    });
+  }
+  toolbar.hidden = items.length === 0;
+  clientListRender(key);
+}
+
+function clientListRender(key) {
+  const list = clientLists[key];
+  const options = list.options;
+  const container = $(options.container);
+  if (list.items.length === 0) {
+    options.render([], container);
+    return;
+  }
+  const from = list.from && list.to && list.from > list.to ? list.to : list.from;
+  const to = list.from && list.to && list.from > list.to ? list.from : list.to;
+  const matches = list.items.filter((item) =>
+    (list.text === '' || options.text(item).toLowerCase().includes(list.text)) &&
+    clientListDayInRange(options.date(item), from, to) &&
+    (list.chips.size === 0 || list.chips.has(options.chip(item))));
+  const order = options.sorts.find(([value]) => value === list.sort) || options.sorts[0];
+  matches.sort(order[2]);
+  if (matches.length === 0) {
+    container.innerHTML = emptyHtml('Nothing matches. Clear the search or the filters to see all ' + list.items.length + '.');
+    return;
+  }
+  const pageCount = Math.max(1, Math.ceil(matches.length / list.size));
+  list.page = Math.min(list.page, pageCount);
+  const start = (list.page - 1) * list.size;
+  const shown = matches.slice(start, start + list.size);
+  options.render(shown, container);
+  const pageButtons = pageList(list.page, pageCount).map((number) => number === null
+    ? '<span class="pager-gap" aria-hidden="true">…</span>'
+    : '<button type="button" class="pager-page' + (number === list.page ? ' is-current' : '') + '" data-page="' + number + '"' + (number === list.page ? ' aria-current="page"' : '') + '>' + number + '</button>').join('');
+  const filtered = matches.length !== list.items.length;
+  container.insertAdjacentHTML('afterbegin', '<p class="result-count">' + (start + 1) + '–' + (start + shown.length) + ' of ' + matches.length + (filtered ? ' (' + list.items.length + ' in all)' : '') + '</p>');
+  if (pageCount > 1 || list.size !== 25) {
+    container.insertAdjacentHTML('beforeend', '<nav class="pager" aria-label="Pages">' +
+      '<button type="button" class="pager-step" data-page="' + (list.page - 1) + '"' + (list.page <= 1 ? ' disabled' : '') + '>Previous</button>' +
+      '<span class="pager-pages">' + pageButtons + '</span>' +
+      '<button type="button" class="pager-step" data-page="' + (list.page + 1) + '"' + (list.page >= pageCount ? ' disabled' : '') + '>Next</button>' +
+      '<label class="pager-size">Per page <select data-list-size>' + SEARCH_PAGE_SIZES.map((size) =>
+        '<option value="' + size + '"' + (size === list.size ? ' selected' : '') + '>' + size + '</option>').join('') + '</select></label>' +
+      '</nav>');
+    container.querySelectorAll('.pager [data-page]').forEach((btn) => btn.addEventListener('click', () => {
+      const target = Number(btn.getAttribute('data-page'));
+      if (target < 1 || target > pageCount || target === list.page) return;
+      list.page = target;
+      clientListRender(key);
+      $(options.toolbar).scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }));
+    container.querySelector('[data-list-size]').addEventListener('change', (event) => {
+      list.size = Number(event.target.value);
+      list.page = 1;
+      clientListRender(key);
+    });
   }
 }
 
-async function search(event) {
-  if (event) event.preventDefault();
+function clientListDayInRange(value, from, to) {
+  if (!from && !to) return true;
+  const time = Date.parse(value || '');
+  if (Number.isNaN(time)) return false;
+  const day = new Date(time).toISOString().slice(0, 10);
+  return (!from || day >= from) && (!to || day <= to);
+}
+
+const byText = (field, desc) => (x, y) => (desc ? -1 : 1) * String(x[field] || '').localeCompare(String(y[field] || ''));
+
+let searchRequest = 0;
+
+function searchIsFiltered() {
+  return [...new URLSearchParams(searchQuery).keys()].some((key) => key !== 'sort');
+}
+
+async function loadSearchPage(offset) {
   const request = ++searchRequest;
-  const form = new FormData($('#searchForm'));
-  const params = new URLSearchParams();
-  for (const pair of form.entries()) {
-    const value = String(pair[1]).trim();
-    if (value) params.set(pair[0], value);
-  }
   const container = $('#searchResults');
-  const filtered = params.toString() !== '';
+  const filtered = searchIsFiltered();
   const button = $('#searchBtn');
   button.disabled = true;
-  container.innerHTML = loadingHtml(filtered ? 'Searching…' : 'Loading scans…');
+  container.querySelectorAll('.pager button, .pager select').forEach((control) => { control.disabled = true; });
+  if (!container.querySelector('.pager')) container.innerHTML = loadingHtml(filtered ? 'Searching…' : 'Loading scans…');
+  const params = new URLSearchParams(searchQuery);
+  if (offset > 0) params.set('offset', String(offset));
+  if (searchLimit !== 100) params.set('limit', String(searchLimit));
   try {
-    const data = await apiJson('/scan-sessions' + (filtered ? '?' + params.toString() : ''));
+    const data = await apiJson('/scan-sessions' + (params.toString() !== '' ? '?' + params.toString() : ''));
     if (request !== searchRequest) return;
-    searchLoaded = data.sessions || [];
-    searchHasMore = !!data.has_more;
-    searchQuery = params.toString();
-    renderSearchResults(searchLoaded, filtered, searchHasMore);
+    renderSearchResults(data.sessions || [], filtered, { offset, limit: searchLimit, total: data.total, hasMore: !!data.has_more });
+    if (offset > 0) container.scrollIntoView({ block: 'start', behavior: 'smooth' });
   } catch (err) {
     if (request !== searchRequest) return;
-    renderError(container, 'Search failed: ' + err.message, () => search());
+    renderError(container, 'Search failed: ' + err.message, () => loadSearchPage(offset));
   } finally {
     if (request === searchRequest) button.disabled = false;
   }
+}
+
+function search(event) {
+  if (event) event.preventDefault();
+  const form = new FormData($('#searchForm'));
+  const params = new URLSearchParams();
+  const purposes = [];
+  for (const pair of form.entries()) {
+    const value = String(pair[1]).trim();
+    if (!value) continue;
+    if (pair[0] === 'purpose_option') {
+      purposes.push(value);
+    } else if (!(pair[0] === 'sort' && value === 'newest')) {
+      params.set(pair[0], value);
+    }
+  }
+  if (purposes.length > 0) params.set('purpose', purposes.join(','));
+  const from = params.get('created_from');
+  const to = params.get('created_to');
+  if (from && to && from > to) {
+    params.set('created_from', to);
+    params.set('created_to', from);
+    $('#filterFrom').value = to;
+    $('#filterTo').value = from;
+  }
+  searchQuery = params.toString();
+  $('#searchResults').innerHTML = '';
+  return loadSearchPage(0);
 }
 
 async function openSession(sessionId, options) {
@@ -1366,8 +1524,25 @@ async function loadImportsList() {
 }
 
 function renderImportsList(imports) {
-  const container = $('#importsList');
-  if (!container) return;
+  if (!$('#importsList')) return;
+  clientList('imports', imports, {
+    toolbar: '#importsListTools',
+    container: '#importsList',
+    placeholder: 'Search property, unit or organisation',
+    text: (item) => [item.property_id, item.unit_id, item.organisation_id, item.import_id].filter(Boolean).join(' '),
+    chips: [['listing', 'Listing'], ['check_in', 'Check-in'], ['check_out', 'Check-out'], ['renovation', 'Renovation'], ['other', 'Other']],
+    chip: (item) => item.purpose,
+    date: (item) => item.imported_at,
+    sorts: [
+      ['newest', 'Newest import first', byText('imported_at', true)],
+      ['oldest', 'Oldest import first', byText('imported_at', false)],
+      ['property', 'Property A–Z', (x, y) => String(x.property_id || '').localeCompare(String(y.property_id || ''), undefined, { sensitivity: 'base' }) || String(x.unit_id || '').localeCompare(String(y.unit_id || ''), undefined, { sensitivity: 'base' })],
+    ],
+    render: renderImportRows,
+  });
+}
+
+function renderImportRows(imports, container) {
   if (imports.length === 0) {
     container.innerHTML = emptyHtml('No imported scans yet. Upload a .vuuroscan file above to add one.');
     return;
@@ -2164,7 +2339,25 @@ function buildScansHtml(build) {
 }
 
 function renderBuildList(builds) {
-  const container = $('#buildList');
+  clientList('builds', builds, {
+    toolbar: '#buildListTools',
+    container: '#buildList',
+    placeholder: 'Search zip name or scan ID',
+    text: (build) => [buildLabel(build), build.id, build.session_id].concat(build.attached_to || []).filter(Boolean).join(' '),
+    chips: [['done', 'Done'], ['running', 'Building'], ['waiting', 'Not built yet'], ['failed', 'Failed']],
+    chip: (build) => build.state === 'uploading' ? 'waiting' : build.state,
+    date: (build) => build.created_at,
+    sorts: [
+      ['newest', 'Newest first', byText('created_at', true)],
+      ['oldest', 'Oldest first', byText('created_at', false)],
+      ['largest', 'Largest zip', (x, y) => (y.zip_bytes || 0) - (x.zip_bytes || 0)],
+      ['name', 'Zip name A–Z', (x, y) => buildLabel(x).localeCompare(buildLabel(y), undefined, { sensitivity: 'base' })],
+    ],
+    render: renderBuildRows,
+  });
+}
+
+function renderBuildRows(builds, container) {
   if (!builds.length) {
     container.innerHTML = emptyHtml('No builds on this computer yet.');
     return;
@@ -2334,6 +2527,16 @@ async function loadStorage() {
   }
 }
 
+let storageSort = 'largest';
+let storageData = null;
+
+function storageScanOrder(x, y) {
+  if (storageSort === 'smallest') return (x.bytes || 0) - (y.bytes || 0);
+  if (storageSort === 'newest') return String(y.created_at || '').localeCompare(String(x.created_at || ''));
+  if (storageSort === 'oldest') return String(x.created_at || '').localeCompare(String(y.created_at || ''));
+  return (y.bytes || 0) - (x.bytes || 0);
+}
+
 function storageGroups(scans) {
   const properties = new Map();
   scans.forEach((scan) => {
@@ -2346,7 +2549,15 @@ function storageGroups(scans) {
     if (!property.units.has(unitKey)) property.units.set(unitKey, []);
     property.units.get(unitKey).push(scan);
   });
-  return Array.from(properties.values()).sort((x, y) => y.bytes - x.bytes);
+  const groups = Array.from(properties.values());
+  groups.forEach((property) => {
+    property.units.forEach((unitScans) => unitScans.sort(storageScanOrder));
+    property.first = Array.from(property.units.values()).flat().sort(storageScanOrder)[0];
+  });
+  if (storageSort === 'property') return groups.sort((x, y) => x.name.localeCompare(y.name, undefined, { sensitivity: 'base' }));
+  if (storageSort === 'largest') return groups.sort((x, y) => y.bytes - x.bytes);
+  if (storageSort === 'smallest') return groups.sort((x, y) => x.bytes - y.bytes);
+  return groups.sort((x, y) => storageScanOrder(x.first, y.first));
 }
 
 function storageScanRow(scan) {
@@ -2368,6 +2579,7 @@ function storageScanRow(scan) {
 }
 
 function renderStorage(data) {
+  storageData = data;
   const container = $('#storageContent');
   const scans = Array.isArray(data.scans) ? data.scans : [];
   const groups = storageGroups(scans);
@@ -2385,7 +2597,11 @@ function renderStorage(data) {
     (data.orphan_folders ? '<div class="build-row storage-orphans"><div class="build-main"><span>' + escapeHtml(String(data.orphan_folders)) + ' folders (' + escapeHtml(sizeText(data.orphan_bytes)) + ') belong to no scan on this server.</span></div><div class="build-actions"><button type="button" class="danger-btn" id="storageOrphanBtn">Remove these folders</button></div><p class="build-row-result hidden" id="storageOrphanResult"></p></div>' : '') +
     (data.local_build_bytes ? '<p class="muted">Builds from capture zips on this computer: ' + escapeHtml(sizeText(data.local_build_bytes)) + '. Delete them under Imports.</p>' : '') +
     '<p>Scans that are deleted here are gone for good, with their floor plan, photos, tour photos and 3D model. To delete only the LiDAR capture or only the 3D model of a scan, use the buttons on its row. To delete scans after a number of days without doing it by hand, turn on automatic deletion under Settings.</p>' +
-    '<h2>Largest scans' + (data.scans_shown < data.scan_count ? ' (the ' + escapeHtml(String(data.scans_shown)) + ' largest)' : '') + ', by property and unit</h2>' +
+    '<h2>Scans' + (data.scans_shown < data.scan_count ? ' (the ' + escapeHtml(String(data.scans_shown)) + ' largest)' : '') + ', by property and unit</h2>' +
+    '<label class="storage-sort">Sort <select id="storageSortSelect">' +
+      [['largest', 'Largest first'], ['smallest', 'Smallest first'], ['newest', 'Newest first'], ['oldest', 'Oldest first'], ['property', 'Property A–Z']]
+        .map(([value, label]) => '<option value="' + value + '"' + (value === storageSort ? ' selected' : '') + '>' + label + '</option>').join('') +
+    '</select></label>' +
     (scans.length === 0 ? emptyHtml('No scans on this server.') :
       '<div id="storageList">' + groups.map((property) =>
         '<details class="storage-group" data-property="' + escapeHtml(property.name) + '"' + (groups.length <= 3 || openGroups.has(property.name) ? ' open' : '') + '>' +
@@ -2395,6 +2611,10 @@ function renderStorage(data) {
             unitScans.map(storageScanRow).join('') + '</div>').join('') +
         '</details>').join('') + '</div>');
 
+  container.querySelector('#storageSortSelect').addEventListener('change', (event) => {
+    storageSort = event.target.value;
+    if (storageData) renderStorage(storageData);
+  });
   const orphanButton = container.querySelector('#storageOrphanBtn');
   if (orphanButton) {
     const orphanResult = container.querySelector('#storageOrphanResult');
@@ -2582,6 +2802,13 @@ function init() {
   });
   $('#signOutBtn').addEventListener('click', signOut);
   $('#searchForm').addEventListener('submit', search);
+  $('#searchClearBtn').addEventListener('click', () => {
+    $('#searchForm').reset();
+    search();
+  });
+  $('#searchForm').addEventListener('change', (event) => {
+    if (event.target.matches('select, input[type="checkbox"], input[type="date"]')) search();
+  });
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.getAttribute('data-nav');

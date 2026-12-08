@@ -128,7 +128,37 @@ final class ScanSessionRepository
         return '%' . addcslashes(trim($value), '\%_') . '%';
     }
 
-    public function findByFilters(?string $propertyId, ?string $unitId, ?string $organisationId, int $limit = 100, int $offset = 0): array
+    public function findByFilters(?string $propertyId, ?string $unitId, ?string $organisationId, int $limit = 100, int $offset = 0, array $more = []): array
+    {
+        [$where, $params] = $this->listWhere($propertyId, $unitId, $organisationId, $more);
+        $stmt = $this->db->prepare(
+            "SELECT id, property_id, unit_id, organisation_id, purpose, status, created_at, expires_at, occupied, default_floor
+             FROM scan_sessions $where ORDER BY " . self::listOrder($more['sort'] ?? 'newest') . " LIMIT :limit OFFSET :offset"
+        );
+        foreach ($params as $key => $value) {
+            $stmt->bindValue(":$key", $value, PDO::PARAM_STR);
+        }
+        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+        $stmt->bindValue(':offset', max(0, $offset), PDO::PARAM_INT);
+        $stmt->execute();
+        return array_map(
+            static fn (array $row) => [...$row, 'occupied' => (bool) $row['occupied']],
+            $stmt->fetchAll(PDO::FETCH_ASSOC)
+        );
+    }
+
+    public function countByFilters(?string $propertyId, ?string $unitId, ?string $organisationId, array $more = []): int
+    {
+        [$where, $params] = $this->listWhere($propertyId, $unitId, $organisationId, $more);
+        $stmt = $this->db->prepare("SELECT COUNT(*) FROM scan_sessions $where");
+        foreach ($params as $key => $value) {
+            $stmt->bindValue(":$key", $value, PDO::PARAM_STR);
+        }
+        $stmt->execute();
+        return (int) $stmt->fetchColumn();
+    }
+
+    private function listWhere(?string $propertyId, ?string $unitId, ?string $organisationId, array $more): array
     {
         $conditions = [];
         $params = [];
@@ -144,22 +174,40 @@ final class ScanSessionRepository
             $conditions[] = "organisation_id LIKE :organisation_id ESCAPE '\'";
             $params['organisation_id'] = self::containsPattern($organisationId);
         }
-
-        $where = $conditions === [] ? '' : 'WHERE ' . implode(' AND ', $conditions);
-        $stmt = $this->db->prepare(
-            "SELECT id, property_id, unit_id, organisation_id, purpose, status, created_at, expires_at, occupied, default_floor
-             FROM scan_sessions $where ORDER BY created_at DESC, rowid DESC LIMIT :limit OFFSET :offset"
-        );
-        foreach ($params as $key => $value) {
-            $stmt->bindValue(":$key", $value, PDO::PARAM_STR);
+        if (isset($more['purposes']) && $more['purposes'] !== []) {
+            $slots = [];
+            foreach (array_values($more['purposes']) as $index => $purpose) {
+                $slots[] = ":purpose_$index";
+                $params["purpose_$index"] = (string) $purpose;
+            }
+            $conditions[] = 'purpose IN (' . implode(', ', $slots) . ')';
         }
-        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
-        $stmt->bindValue(':offset', max(0, $offset), PDO::PARAM_INT);
-        $stmt->execute();
-        return array_map(
-            static fn (array $row) => [...$row, 'occupied' => (bool) $row['occupied']],
-            $stmt->fetchAll(PDO::FETCH_ASSOC)
-        );
+        if (isset($more['status'])) {
+            $conditions[] = 'status = :status';
+            $params['status'] = (string) $more['status'];
+        }
+        if (isset($more['occupied'])) {
+            $conditions[] = $more['occupied'] ? 'occupied = 1' : 'occupied = 0';
+        }
+        if (isset($more['created_from'])) {
+            $conditions[] = 'created_at >= :created_from';
+            $params['created_from'] = $more['created_from'] . 'T00:00:00';
+        }
+        if (isset($more['created_to'])) {
+            $conditions[] = 'created_at < :created_to';
+            $params['created_to'] = gmdate('Y-m-d', strtotime($more['created_to'] . ' +1 day UTC')) . 'T00:00:00';
+        }
+
+        return [$conditions === [] ? '' : 'WHERE ' . implode(' AND ', $conditions), $params];
+    }
+
+    public static function listOrder(string $sort): string
+    {
+        return match ($sort) {
+            'oldest' => 'created_at ASC, rowid ASC',
+            'property' => 'property_id COLLATE NOCASE ASC, unit_id COLLATE NOCASE ASC, created_at DESC, rowid DESC',
+            default => 'created_at DESC, rowid DESC',
+        };
     }
 
     public function findLatestForUnit(string $propertyId, string $unitId, string $organisationId, string $purpose, string $excludeId): ?array

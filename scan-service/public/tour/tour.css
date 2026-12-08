@@ -1888,11 +1888,14 @@ body {
   .tour-model-reel-item { width: 88px; height: 56px; }
   .tour-model-controls { left: 10px; bottom: 80px; gap: 6px; }
   .tour-model.has-reel .tour-model-walk { left: 10px; bottom: 128px; }
-  .tour-app:has(.tour-model.has-reel) .tour-toolbar { left: 148px; bottom: 79px; }
+  .tour-app:has(.tour-model.has-reel) .tour-toolbar { left: 58px; bottom: 127px; }
   .tour-app:has(.tour-model.has-reel) .tour-reel .tour-stand-toolbar { right: 58px; bottom: 80px; }
   .tour-model-more { right: 10px; bottom: 80px; }
   .tour-model-bar.is-menu { right: 10px; bottom: 128px; }
   .tour-model-photo { bottom: 126px; }
+  .tour-model.has-reel.reel-closed .tour-model-walk { bottom: 64px; }
+  .tour-app:has(.tour-model.reel-closed) .tour-toolbar { bottom: 63px; }
+  .tour-app:has(.tour-model.reel-closed) .tour-reel .tour-stand-toolbar { bottom: 16px; }
 }
 
 .tour-app:has(.tour-model.has-reel) .tour-viewport { padding: 0; }
@@ -1902,20 +1905,21 @@ body {
   left: 0;
   right: 0;
   top: 0;
-  bottom: 152px;
+  bottom: 0;
   z-index: 5;
   overflow: auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #f6f5f2;
+  background: #ffffff;
 }
 
+.tour-model-drawing .tour-plan-svg { height: calc(100% - 152px); }
 .tour-model-drawing[hidden] { display: none; }
-.tour-model.reel-closed .tour-model-drawing { bottom: 64px; }
+.tour-model.reel-closed .tour-model-drawing .tour-plan-svg { height: calc(100% - 64px); }
 
 @media (max-width: 480px) {
-  .tour-model-drawing { bottom: 126px; }
+  .tour-model-drawing .tour-plan-svg { height: calc(100% - 126px); }
 }
 
 .tour-model-reel-item.is-placeholder { cursor: default; opacity: 0.35; }

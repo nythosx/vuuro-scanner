@@ -3,6 +3,7 @@ import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { KTX2Loader } from './vendor/three/KTX2Loader.js';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import * as LiveRoute from './tour-live-route.js';
+import { walkFreeDistance } from './tour-walk-fan.js';
 
 var CEILING_CLASS = 3;
 var CEILING_TINT = 0xa8a59f;
@@ -58,6 +59,8 @@ var WALK_PROBE_MS = 70;
 var WALK_SIDE_ANGLE = 0.55;
 var WALK_SLIDE_ANGLE = 1.2;
 var WALK_LOOKAHEAD_M = 0.5;
+var WALK_FAN_RAYS = 3;
+var WALK_FAN_EDGE = 1.5;
 var WALK_HINT_MS = 6000;
 var FLIGHT_BASE_MS = 1500;
 var FLIGHT_MS_PER_M = 220;
@@ -1316,7 +1319,7 @@ Viewer.prototype.makePickMaterial = function (fragment) {
   return new THREE.ShaderMaterial({ vertexShader: PICK_VERTEX, fragmentShader: fragment, uniforms: { uFar: { value: this.camera.far } }, side: THREE.DoubleSide });
 };
 
-Viewer.prototype.renderPick = function (camera, withNormal) {
+Viewer.prototype.renderPick = function (camera, withNormal, width) {
   var renderer = this.renderer;
   var scene = this.scene;
   var shownReticle = this.reticle.visible;
@@ -1324,13 +1327,20 @@ Viewer.prototype.renderPick = function (camera, withNormal) {
   var background = scene.background;
   var clear = renderer.getClearColor(new THREE.Color());
   var clearAlpha = renderer.getClearAlpha();
-  var target = this.pickTarget;
+  var columns = width || 1;
+  if (columns > 1 && (!this.pickRowTarget || this.pickRowTarget.width !== columns)) {
+    if (this.pickRowTarget) {
+      this.pickRowTarget.dispose();
+    }
+    this.pickRowTarget = new THREE.WebGLRenderTarget(columns, 1);
+  }
+  var target = columns > 1 ? this.pickRowTarget : this.pickTarget;
   var read = function (material) {
-    var bytes = new Uint8Array(4);
+    var bytes = new Uint8Array(4 * columns);
     scene.overrideMaterial = material;
     renderer.setRenderTarget(target);
     renderer.render(scene, camera);
-    renderer.readRenderTargetPixels(target, 0, 0, 1, 1, bytes);
+    renderer.readRenderTargetPixels(target, 0, 0, columns, 1, bytes);
     return bytes;
   };
   var shownCap = this.ceilingCap ? this.ceilingCap.visible : false;
@@ -1362,6 +1372,17 @@ Viewer.prototype.renderPick = function (camera, withNormal) {
   this.marker.visible = shownMarker;
   if (this.ceilingCap) {
     this.ceilingCap.visible = shownCap;
+  }
+  var decode = function (at) {
+    var depth = depthBytes[at] / 255 + depthBytes[at + 1] / 65025 + depthBytes[at + 2] / 16581375 + depthBytes[at + 3] / 4228250625;
+    return depth >= 0.985 ? null : depth * camera.far;
+  };
+  if (columns > 1) {
+    var row = [];
+    for (var column = 0; column < columns; column++) {
+      row.push(decode(column * 4));
+    }
+    return row;
   }
   var value = depthBytes[0] / 255 + depthBytes[1] / 65025 + depthBytes[2] / 16581375 + depthBytes[3] / 4228250625;
   if (value >= 0.985) {
@@ -1411,6 +1432,23 @@ Viewer.prototype.gpuRay = function (origin, direction, far, withNormal) {
     return null;
   }
   return { point: origin.clone().addScaledVector(direction, result.distance), normal: result.normal, distance: result.distance };
+};
+
+Viewer.prototype.gpuFan = function (origin, direction, halfAngle, far) {
+  var wide = Math.tan(halfAngle) * WALK_FAN_EDGE;
+  if (!this.fanCamera) {
+    this.fanCamera = new THREE.PerspectiveCamera(0.5, 1, 0.02, this.camera.far);
+  }
+  var camera = this.fanCamera;
+  camera.aspect = wide / Math.tan(camera.fov * Math.PI / 360);
+  camera.far = this.camera.far;
+  camera.updateProjectionMatrix();
+  camera.position.copy(origin);
+  camera.up.set(0, 1, 0);
+  camera.lookAt(origin.clone().add(direction));
+  camera.updateMatrixWorld(true);
+  var row = this.renderPick(camera, false, WALK_FAN_RAYS);
+  return row.map(function (distance) { return distance !== null && distance <= far ? distance : null; });
 };
 
 Viewer.prototype.surfaceAt = function (clientX, clientY, withStand) {
@@ -1745,19 +1783,7 @@ Viewer.prototype.hideWalkHint = function () {
 
 Viewer.prototype.freeDistance = function (dir, eye) {
   var far = WALK_GAP_M + WALK_LOOKAHEAD_M;
-  var free = far;
-  var probe = new THREE.Vector3();
-  var offsets = [0, WALK_SIDE_ANGLE, -WALK_SIDE_ANGLE];
-  for (var i = 0; i < offsets.length; i++) {
-    var c = Math.cos(offsets[i]);
-    var s = Math.sin(offsets[i]);
-    probe.set(dir.x * c - dir.z * s, 0, dir.x * s + dir.z * c);
-    var hit = this.gpuRay(eye, probe, far, false);
-    if (hit) {
-      free = Math.min(free, hit.distance * c - WALK_GAP_M);
-    }
-  }
-  return Math.max(0, free);
+  return walkFreeDistance(this.gpuFan(eye, dir, WALK_SIDE_ANGLE, far), WALK_SIDE_ANGLE, far, WALK_GAP_M);
 };
 
 Viewer.prototype.floorAhead = function (dir, ahead) {
@@ -2417,6 +2443,9 @@ Viewer.prototype.dispose = function () {
   }
   if (this.pickTarget) {
     this.pickTarget.dispose();
+  }
+  if (this.pickRowTarget) {
+    this.pickRowTarget.dispose();
   }
   cancelAnimationFrame(this.frameId);
   window.removeEventListener('resize', this.onResize);
