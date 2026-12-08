@@ -148,10 +148,6 @@ struct ScanResultsReportView: View {
                         unitAttachmentsSection(floorPlan: floorPlan)
                     }
 
-                    if !pendingObjectChanges.isEmpty {
-                        saveChangesBar
-                    }
-
                     openFullScreen3DButton
                     accessLogRow
                     actionButtons
@@ -166,6 +162,11 @@ struct ScanResultsReportView: View {
                 }
             }
             .scrollIndicators(.hidden)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !pendingObjectChanges.isEmpty {
+                saveChangesBar
+            }
         }
         .background(VuuroColor.bgApp)
         .toolbar(.hidden, for: .navigationBar)
@@ -810,7 +811,13 @@ struct ScanResultsReportView: View {
     @MainActor
     private func beginSplit(_ room: FloorPlan.Room) {
         guard pendingObjectChanges.isEmpty else {
-            VuuroToast.shared.show(vuuroLocalized("Save or discard your changes before splitting a room."))
+            Task { @MainActor in
+                appError = nil
+                await saveObjectChanges()
+                guard pendingObjectChanges.isEmpty, appError == nil else { return }
+                let saved = floorPlan?.rooms.first { $0.roomId == room.roomId } ?? room
+                splitTarget = SplitTarget(room: saved)
+            }
             return
         }
         splitTarget = SplitTarget(room: room)
@@ -994,8 +1001,10 @@ struct ScanResultsReportView: View {
             discardRenderedExports()
             await loadImage()
             withAnimation(.easeInOut(duration: 0.2)) { saveSuccessVisible = true }
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            withAnimation(.easeInOut(duration: 0.2)) { saveSuccessVisible = false }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                withAnimation(.easeInOut(duration: 0.2)) { saveSuccessVisible = false }
+            }
         } catch is CancellationError {
         } catch {
             appError = AppError(site: .roomTypeUpdate, underlying: error)
@@ -1135,6 +1144,7 @@ struct ScanResultsReportView: View {
                 .accessibilityIdentifier("report.requestDeletion")
                 .buttonStyle(.vuuroGhostSmall)
                 .disabled(isRequestingDeletion)
+                actionNote("For a tenant who asks to remove their data. The scan is removed from the server after 7 days, and the request can be cancelled until then.")
             }
 
             Button("Forget this scan", role: .destructive) {
@@ -1142,15 +1152,27 @@ struct ScanResultsReportView: View {
             }
             .accessibilityIdentifier("report.forget")
             .buttonStyle(.vuuroGhostSmall)
+            actionNote("Removes the scan from this phone only. It stays on the server and in the web tour.")
 
             Button("Delete from server", role: .destructive) {
                 showServerDeleteConfirmation = true
             }
             .accessibilityIdentifier("report.deleteFromServer")
             .buttonStyle(.vuuroDestructiveSmall)
+            actionNote("Deletes the scan, its plan, photos, notes and tour from the server right away. This cannot be undone.")
         }
         .padding(.horizontal, 20)
         .padding(.top, 4)
+    }
+
+    private func actionNote(_ text: String) -> some View {
+        Text(vuuroLocalized(text))
+            .font(.system(size: 12))
+            .foregroundStyle(VuuroColor.textSecondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 6)
     }
 
     private func cacheRoomBreakdown(_ plan: FloorPlan) {

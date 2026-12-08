@@ -22,6 +22,7 @@ struct TermsAndPrivacyView: View {
         }
     }
 
+    var showsDone = true
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Document = .terms
 
@@ -62,13 +63,15 @@ struct TermsAndPrivacyView: View {
         .background(VuuroColor.surfaceMuted)
         .navigationTitle("Terms & Privacy")
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") {
-                    dismiss()
+            if showsDone {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("terms.done")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(VuuroColor.accent)
                 }
-                .accessibilityIdentifier("terms.done")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(VuuroColor.accent)
             }
         }
     }

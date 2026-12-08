@@ -21,12 +21,17 @@ final class DollhouseCamera: NSObject {
     private var panVelocity: SIMD3<Float> = .zero
     private var inertiaLink: CADisplayLink?
     private var lastInertiaTimestamp: CFTimeInterval = 0
+    private var twoFingerTouches = 0
+    private var twoFingerEndedAt: CFTimeInterval = -.infinity
+    private var ignoringPan = false
 
     static let inertiaDecayPerSecond: Float = 0.08
     static let inertiaStopSpeed: Float = 0.01
     static let rotationSensitivity: Float = 0.008
     static let minimumFlickPointsPerSecond: CGFloat = 180
-    static let maximumSpinRadiansPerSecond: Float = 5
+    static let maximumSpinRadiansPerSecond: Float = 2.5
+    static let dominantAxisRatio: CGFloat = 2
+    static let afterTwoFingerPauseS: CFTimeInterval = 0.35
 
     private var hasFramed = false
     private var userAdjusted = false
@@ -195,11 +200,21 @@ final class DollhouseCamera: NSObject {
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard let view else { return }
         if gesture.state == .began {
+            ignoringPan = Self.blocksOneFingerTurn(twoFingerTouches: 0, secondsSinceTwoFingers: CACurrentMediaTime() - twoFingerEndedAt)
+            twoFingerTouches = 0
+            guard !ignoringPan else { return }
             stopInertia()
             userAdjusted = true
             followNodePose()
         }
-        let translation = gesture.translation(in: view)
+        if ignoringPan || twoFingerTouches > 0 {
+            gesture.setTranslation(.zero, in: view)
+            if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+                ignoringPan = false
+            }
+            return
+        }
+        let translation = Self.dominantAxis(gesture.translation(in: view))
         gesture.setTranslation(.zero, in: view)
         let sensitivity = Self.rotationSensitivity * Self.storedSpeed(Self.rotationSpeedKey, fallback: Self.defaultRotationSpeed)
         yaw -= Float(translation.x) * sensitivity
@@ -207,13 +222,41 @@ final class DollhouseCamera: NSObject {
         update()
         if gesture.state == .ended {
             let velocity = gesture.velocity(in: view)
-            guard Self.isFlick(velocity) else {
+            guard Self.isFlick(velocity), abs(velocity.x) >= abs(velocity.y) else {
                 stopInertia()
                 return
             }
             yawVelocity = Self.clampedSpin(-Float(velocity.x) * sensitivity)
-            pitchVelocity = Self.clampedSpin(Float(velocity.y) * sensitivity)
+            pitchVelocity = 0
             startInertia()
+        }
+    }
+
+    static func dominantAxis(_ translation: CGPoint) -> CGPoint {
+        if abs(translation.x) >= abs(translation.y) * dominantAxisRatio {
+            return CGPoint(x: translation.x, y: 0)
+        }
+        if abs(translation.y) >= abs(translation.x) * dominantAxisRatio {
+            return CGPoint(x: 0, y: translation.y)
+        }
+        return translation
+    }
+
+    static func blocksOneFingerTurn(twoFingerTouches: Int, secondsSinceTwoFingers: CFTimeInterval) -> Bool {
+        twoFingerTouches > 0 || secondsSinceTwoFingers < afterTwoFingerPauseS
+    }
+
+    private func trackTwoFingers(_ state: UIGestureRecognizer.State) {
+        switch state {
+        case .began:
+            twoFingerTouches += 1
+        case .ended, .cancelled, .failed:
+            twoFingerTouches = max(0, twoFingerTouches - 1)
+            twoFingerEndedAt = CACurrentMediaTime()
+        case .possible, .changed:
+            break
+        @unknown default:
+            break
         }
     }
 
@@ -227,6 +270,7 @@ final class DollhouseCamera: NSObject {
 
     @objc private func handleTwoFingerPan(_ gesture: UIPanGestureRecognizer) {
         guard let view else { return }
+        trackTwoFingers(gesture.state)
         if gesture.state == .began {
             stopInertia()
             userAdjusted = true
@@ -348,6 +392,7 @@ final class DollhouseCamera: NSObject {
     }
 
     @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        trackTwoFingers(gesture.state)
         if gesture.state == .began {
             stopInertia()
             followNodePose()

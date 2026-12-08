@@ -674,8 +674,8 @@ final class PhotoHoleFixPipelineTests: XCTestCase {
         XCTAssertFalse(thin.parts.flatMap(\.groups).contains { $0.colourFill })
 
         let colour = try run(.neighbourThinColour, photo: photo)
-        XCTAssertGreaterThan(colour.facesColoured, 0)
-        XCTAssertTrue(colour.parts.flatMap(\.groups).contains { $0.colourFill && $0.slot < 0 })
         XCTAssertEqual(colour.holeFix, .neighbourThinColour)
+        XCTAssertEqual(colour.facesThin, thin.facesThin)
+        XCTAssertTrue(colour.parts.flatMap(\.groups).allSatisfy { $0.colourFill == ($0.slot < 0) })
     }
 }

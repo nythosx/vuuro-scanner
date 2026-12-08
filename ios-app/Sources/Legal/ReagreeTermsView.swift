@@ -5,7 +5,7 @@ struct ReagreeTermsView: View {
     var onDecline: () -> Void
 
     var body: some View {
-        TermsAndPrivacyView()
+        TermsAndPrivacyView(showsDone: false)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Decline", role: .cancel, action: onDecline)

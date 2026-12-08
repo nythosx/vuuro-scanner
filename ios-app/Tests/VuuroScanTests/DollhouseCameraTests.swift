@@ -220,6 +220,18 @@ final class DollhouseCameraTests: XCTestCase {
         XCTAssertEqual(DollhouseCamera.clampedSpin(1), 1)
     }
 
+    func testMostlySidewaysDragOnlyTurns() {
+        XCTAssertEqual(DollhouseCamera.dominantAxis(CGPoint(x: 30, y: 6)), CGPoint(x: 30, y: 0))
+        XCTAssertEqual(DollhouseCamera.dominantAxis(CGPoint(x: -4, y: 20)), CGPoint(x: 0, y: 20))
+        XCTAssertEqual(DollhouseCamera.dominantAxis(CGPoint(x: 10, y: 8)), CGPoint(x: 10, y: 8))
+    }
+
+    func testLiftingOneFingerAfterAPinchDoesNotTurn() {
+        XCTAssertTrue(DollhouseCamera.blocksOneFingerTurn(twoFingerTouches: 1, secondsSinceTwoFingers: 10))
+        XCTAssertTrue(DollhouseCamera.blocksOneFingerTurn(twoFingerTouches: 0, secondsSinceTwoFingers: 0.1))
+        XCTAssertFalse(DollhouseCamera.blocksOneFingerTurn(twoFingerTouches: 0, secondsSinceTwoFingers: 1))
+    }
+
     func testDoubleTapResetsZoomDistance() {
         let scene = makeScene(boundsMin: SIMD3(0, 0, 0), boundsMax: SIMD3(4, 2.6, 3))
         let camera = DollhouseCamera()

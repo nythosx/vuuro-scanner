@@ -459,7 +459,13 @@ struct ResultSummaryView: View {
     @MainActor
     private func beginSplit(_ room: FloorPlan.Room) {
         guard pendingObjectChanges.isEmpty else {
-            VuuroToast.shared.show(vuuroLocalized("Save or discard your changes before splitting a room."))
+            Task { @MainActor in
+                appError = nil
+                await saveChanges()
+                guard pendingObjectChanges.isEmpty, appError == nil else { return }
+                let saved = currentFloorPlan.rooms.first { $0.roomId == room.roomId } ?? room
+                splitTarget = SplitTarget(room: saved)
+            }
             return
         }
         splitTarget = SplitTarget(room: room)
@@ -986,7 +992,7 @@ struct ResultSummaryView: View {
             pendingObjectChanges.removeAll()
             discardRenderedExports()
             await loadImage()
-            await showSaveSuccess()
+            Task { @MainActor in await showSaveSuccess() }
         } catch is CancellationError {
         } catch {
             appError = AppError(site: .roomTypeUpdate, underlying: error)
