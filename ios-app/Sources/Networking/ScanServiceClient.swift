@@ -295,7 +295,9 @@ struct ScanServiceClient {
         location: CaptureLocation? = nil,
         floor: String? = nil
     ) throws -> Data {
-        try JSONEncoder().encode(CaptureBody(
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(CaptureBody(
             rawCapture: capture,
             captureProvider: provider,
             captureLocation: location,

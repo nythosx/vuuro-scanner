@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 import build_worker
+import local_build
 
 
 def make_capture(root, name, sha="a" * 64, state=None):
@@ -309,6 +310,42 @@ class MainTest(unittest.TestCase):
     def test_local_mode_needs_the_data_folder(self):
         with self.assertRaises(SystemExit):
             build_worker.main([])
+
+
+class RateLimitTest(unittest.TestCase):
+    def busy(self):
+        return local_build.urllib.error.HTTPError("http://x/y", 429, "busy", {}, io.BytesIO(b"{}"))
+
+    def ok(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.status = 200
+        response.read.return_value = b'{"received_bytes": 4}'
+        return response
+
+    def test_a_busy_answer_is_retried_after_a_wait(self):
+        waits = []
+        with mock.patch.object(local_build.urllib.request, "urlopen", side_effect=[self.busy(), self.ok()]):
+            status, body = local_build.call("POST", "http://x/y", b"data", wait=waits.append)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"received_bytes": 4})
+        self.assertEqual(waits, [local_build.RATE_LIMIT_WAIT_S])
+
+    def test_it_gives_up_after_the_last_retry(self):
+        waits = []
+        answers = [self.busy() for _ in range(local_build.RATE_LIMIT_RETRIES + 1)]
+        with mock.patch.object(local_build.urllib.request, "urlopen", side_effect=answers):
+            with self.assertRaises(ValueError):
+                local_build.call("POST", "http://x/y", b"data", wait=waits.append)
+        self.assertEqual(len(waits), local_build.RATE_LIMIT_RETRIES)
+
+    def test_other_errors_are_not_retried(self):
+        waits = []
+        error = local_build.urllib.error.HTTPError("http://x/y", 500, "boom", {}, io.BytesIO(b"{}"))
+        with mock.patch.object(local_build.urllib.request, "urlopen", side_effect=[error]):
+            with self.assertRaises(ValueError):
+                local_build.call("POST", "http://x/y", b"data", wait=waits.append)
+        self.assertEqual(waits, [])
 
 
 if __name__ == "__main__":

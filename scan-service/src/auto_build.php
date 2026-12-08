@@ -47,6 +47,7 @@ function autoBuildSpawn(string $dataRoot, string $server): bool
         return false;
     }
     $log = $logDir . DIRECTORY_SEPARATOR . 'worker.log';
+    autoBuildRotateLog($log);
     $arguments = [$python, $script, '--data', $dataRoot, '--server', $server];
     if (DIRECTORY_SEPARATOR === '\\') {
         $quoted = implode(' ', array_map(static fn (string $part): string => '"' . str_replace('"', '', $part) . '"', $arguments));
@@ -72,6 +73,26 @@ function autoBuildOrigin(): string
     }
     $port = (string) ($_SERVER['SERVER_PORT'] ?? '8089');
     return 'http://127.0.0.1:' . (preg_match('/^\d{1,5}$/', $port) === 1 ? $port : '8089');
+}
+
+const AUTO_BUILD_LOG_MAX_BYTES = 5 * 1024 * 1024;
+
+function autoBuildRotateLog(string $log, int $maxBytes = AUTO_BUILD_LOG_MAX_BYTES): bool
+{
+    clearstatcache(true, $log);
+    if (!is_file($log) || filesize($log) <= $maxBytes) {
+        return false;
+    }
+    $previous = $log . '.1';
+    if (is_file($previous) && !unlink($previous)) {
+        error_log('VuuroScan auto build: the old worker log could not be removed: ' . $previous);
+        return false;
+    }
+    if (!rename($log, $previous)) {
+        error_log('VuuroScan auto build: the worker log could not be rotated: ' . $log);
+        return false;
+    }
+    return true;
 }
 
 const AUTO_BUILD_MAX_ATTEMPTS = 2;

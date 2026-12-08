@@ -109,22 +109,31 @@ class Status:
         self.save()
 
 
-def call(method, url, body=None, token=None, headers=None, timeout=300):
+RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_WAIT_S = 30
+
+
+def call(method, url, body=None, token=None, headers=None, timeout=300, wait=time.sleep):
     request_headers = {"Content-Type": "application/json"} if isinstance(body, (dict, list)) else {}
     if token:
         request_headers["X-Scan-Access-Token"] = token
     request_headers.update(headers or {})
     data = json.dumps(body).encode("utf-8") if isinstance(body, (dict, list)) else body
-    request = urllib.request.Request(url, data=data, method=method, headers=request_headers)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read().decode("utf-8")
-            return response.status, json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode("utf-8", "replace")[:300]
-        raise ValueError(f"the Scan Service answered HTTP {error.code} for {method} {url}: {detail}")
-    except urllib.error.URLError as error:
-        raise ValueError(f"could not reach {url}: {error.reason}")
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        request = urllib.request.Request(url, data=data, method=method, headers=request_headers)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read().decode("utf-8")
+                return response.status, json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")[:300]
+            if error.code == 429 and attempt < RATE_LIMIT_RETRIES:
+                print(f"the Scan Service is busy (HTTP 429) for {method} {url}, waiting {RATE_LIMIT_WAIT_S} s", flush=True)
+                wait(RATE_LIMIT_WAIT_S)
+                continue
+            raise ValueError(f"the Scan Service answered HTTP {error.code} for {method} {url}: {detail}")
+        except urllib.error.URLError as error:
+            raise ValueError(f"could not reach {url}: {error.reason}")
 
 
 def upload_model(base, session_id, auth, glb_path, progress=lambda done, total: None):

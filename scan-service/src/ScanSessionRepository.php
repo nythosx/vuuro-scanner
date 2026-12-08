@@ -560,7 +560,7 @@ final class ScanSessionRepository
         return $this->withWriteLock(function () use ($sessionId, $rooms, $captureProvider, $capturedAt, $replaceGroups, $replacedRoomIds) {
             $existing = $this->findFloorPlan($sessionId);
             if ($existing === null) {
-                throw new \RuntimeException(
+                throw new NoFloorPlanYetException(
                     "Cannot replace rooms on scan session $sessionId before it has a captured FloorPlan."
                 );
             }

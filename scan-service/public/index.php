@@ -909,6 +909,7 @@ function purgeExpiredSessions(ScanSessionRepository $repo, \VuuroScan\ServiceSet
 
 const ADMIN_READ_ACTIONS = ['read', 'view_access_log', 'view_client_events', 'export_png', 'export_pdf', 'export_svg', 'export_vuuroscan', 'read_photo_upload', 'compare', 'read_tour', 'view_tour_readiness', 'export_lidar_capture'];
 const ADMIN_WRITE_ACTIONS = ['publish_to_platform', 'upload_lidar_model', 'delete_session'];
+const ADMIN_MODEL_UPLOAD_LIMIT = 300;
 const VIEW_TOKEN_ACTIONS = ['read_tour', 'read_photo_upload', 'export_png', 'export_dollhouse', 'export_lidar_model'];
 
 function compareRequested(): bool
@@ -995,8 +996,9 @@ function authorizeSession(ScanSessionRepository $repo, string $sessionId, string
     $adminAllowedActions = array_merge(ADMIN_READ_ACTIONS, ADMIN_WRITE_ACTIONS);
     if ($session !== null && adminAuthorized() && in_array($action, $adminAllowedActions, true)) {
         $isWrite = in_array($action, ADMIN_WRITE_ACTIONS, true);
-        $bucket = $isWrite ? 'admin_session_write' : 'admin_session_read';
-        $bucketLimit = $isWrite ? 30 : 120;
+        $isModelUpload = $action === 'upload_lidar_model';
+        $bucket = $isModelUpload ? 'admin_model_upload' : ($isWrite ? 'admin_session_write' : 'admin_session_read');
+        $bucketLimit = $isModelUpload ? ADMIN_MODEL_UPLOAD_LIMIT : ($isWrite ? 30 : 120);
         if (rateLimited($repo, clientIp() . ':' . $bucket, $bucketLimit, 300)) {
             return null;
         }
@@ -1797,8 +1799,12 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/rooms$#', $path, 
     } catch (\InvalidArgumentException $e) {
         respondError(409, 'room_id_conflict', $e->getMessage());
         return;
-    } catch (\RuntimeException $e) {
+    } catch (\VuuroScan\NoFloorPlanYetException $e) {
         respondError(409, 'no_floor_plan_yet', $e->getMessage());
+        return;
+    } catch (\RuntimeException $e) {
+        error_log("VuuroScan replace rooms " . get_class($e) . ": " . $e->getMessage());
+        respondError(503, 'replace_rooms_busy', 'The rooms could not be saved just now. Please try again in a moment.');
         return;
     }
 

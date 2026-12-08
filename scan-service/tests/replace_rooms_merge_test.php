@@ -146,6 +146,20 @@ $goneIds = array_column($goneAfter['rooms'], 'room_id');
 rm_check('the existing room is kept and the scan is added', count($goneIds) === 2 && $goneIds[0] === 'q-1', json_encode($goneIds));
 rm_check('the deleted id is not brought back', !in_array('q-deleted', $goneIds, true), json_encode($goneIds));
 
+echo "\n== Only a scan without a plan answers no plan yet ==\n";
+$empty = $repo->create('prop-rm-empty', 'unit-rm-empty', 'org-rm', 'listing', false, false);
+$emptyError = null;
+try {
+    $repo->replaceRooms($empty['id'], [rm_room('z-1', 'walk-Z')], 'roomplan', gmdate('c'), ['walk-Z']);
+} catch (\RuntimeException $e) {
+    $emptyError = $e;
+}
+rm_check('a scan without a plan throws the no plan yet error', $emptyError instanceof \VuuroScan\NoFloorPlanYetException, $emptyError === null ? 'no exception' : get_class($emptyError));
+$indexSource = (string) file_get_contents(__DIR__ . '/../public/index.php');
+$replaceStart = (int) strpos($indexSource, '$floorPlan = $repo->replaceRooms(');
+$indexSource = substr($indexSource, $replaceStart, (int) strpos($indexSource, 'respond(200', $replaceStart) - $replaceStart);
+rm_check('replace rooms answers no_floor_plan_yet only for that error', preg_match('/catch \(\\\\VuuroScan\\\\NoFloorPlanYetException \$e\) \{\s*respondError\(409, \'no_floor_plan_yet\'/', $indexSource) === 1 && preg_match('/catch \(\\\\RuntimeException \$e\) \{\s*respondError\(409, \'no_floor_plan_yet\', \$e->getMessage\(\)\)/', $indexSource) === 0);
+
 echo "\n" . count($failures) . " failure(s) out of $checks check(s).\n";
 if ($failures !== []) {
     fwrite(STDERR, "\nTEST VERDICT: RED\n");

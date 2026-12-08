@@ -131,4 +131,20 @@ if ($failures !== []) {
     echo "\n" . count($failures) . " failure(s)\n";
     exit(1);
 }
+$logRoot = sys_get_temp_dir() . '/auto_build_log_' . bin2hex(random_bytes(4));
+mkdir($logRoot, 0777, true);
+$logFile = $logRoot . '/worker.log';
+file_put_contents($logFile, str_repeat('a', 10));
+ab_check('a small worker log is left alone', !autoBuildRotateLog($logFile, 100) && filesize($logFile) === 10);
+file_put_contents($logFile, str_repeat('b', 200));
+ab_check('a worker log over the limit is moved aside', autoBuildRotateLog($logFile, 100) && !is_file($logFile) && filesize($logFile . '.1') === 200);
+file_put_contents($logFile, str_repeat('c', 300));
+ab_check('the next rotation replaces the old copy', autoBuildRotateLog($logFile, 100) && filesize($logFile . '.1') === 300);
+ab_check('a missing worker log is not an error', !autoBuildRotateLog($logRoot . '/none.log', 100));
+@unlink($logFile . '.1');
+@rmdir($logRoot);
+
+$indexSource = (string) file_get_contents(__DIR__ . '/../public/index.php');
+ab_check('admin model uploads have their own limit', str_contains($indexSource, "\$isModelUpload ? 'admin_model_upload'") && preg_match('/const ADMIN_MODEL_UPLOAD_LIMIT = (\d+);/', $indexSource, $limit) === 1 && (int) $limit[1] >= 120);
+
 echo "\nAll auto build checks passed.\n";

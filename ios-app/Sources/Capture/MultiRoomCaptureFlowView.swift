@@ -1,4 +1,5 @@
 import ARKit
+import CryptoKit
 import RoomPlan
 import SwiftUI
 
@@ -578,6 +579,7 @@ struct MultiRoomCaptureFlowView: View {
         let identitySnapshot = identity
         let sessionSnapshot = existingSession ?? preUploadedSession?.session
         let earlySnapshot = existingSession == nil ? earlyPlan?.session : nil
+        let earlyKeysSnapshot = existingSession == nil ? earlyPlan?.roomKeys : nil
         let groupId = captureGroupId
         Task.detached(priority: .utility) {
             var storedRooms: [WalkthroughState.StoredRoom] = []
@@ -601,7 +603,8 @@ struct MultiRoomCaptureFlowView: View {
                 startedAt: Date(),
                 pendingRescan: storedRescan,
                 captureGroupId: groupId,
-                earlySession: earlySnapshot
+                earlySession: earlySnapshot,
+                earlyRoomKeys: earlyKeysSnapshot
             )
             WalkthroughStore.save(state)
         }
@@ -650,7 +653,7 @@ struct MultiRoomCaptureFlowView: View {
             if let storedGroup = state.captureGroupId {
                 captureGroupId = storedGroup
             }
-            let early = EarlyPlanUpload(session: earlySession, floorPlan: nil, uploadedAreas: [])
+            let early = EarlyPlanUpload(session: earlySession, floorPlan: nil, uploadedAreas: [], roomKeys: state.earlyRoomKeys ?? [:])
             DiagnosticsLog.shared.record("Resumed walkthrough finishes into the scan created for the early floor plan", category: .info)
             uploadTask = Task {
                 uploadProgress.begin(roomLabels: roomLabels(for: exports))
@@ -1151,10 +1154,10 @@ struct MultiRoomCaptureFlowView: View {
         let early = earlyPlan
         earlyPlan = nil
         let finished: (session: ScanSessionResponse, floorPlan: FloorPlan)?
-        if let early, early.uploadedRooms > 0 {
+        if let early, early.uploadedRooms > 0 || !early.roomKeys.isEmpty {
             finished = await replaceEarlyPlan(early, exports: exports, floors: floors)
         } else {
-            finished = await submitExportsSilent(exports, floors: floors, reuse: early?.session)
+            finished = await submitExportsSilent(exports, floors: floors, reuse: early?.session, roomKeys: early?.roomKeys ?? [:])
         }
         guard let result = finished else {
             isFinishingUnit = false
@@ -1255,25 +1258,35 @@ struct MultiRoomCaptureFlowView: View {
             coordinator.lidarRecorder.link(sessionId: session.id)
         }
         let bodyJSON: Data
+        let fingerprint: String?
         do {
             let encoder = client
             let location = capturedLocation
-            bodyJSON = try await Task.detached(priority: .utility) {
-                try encoder.encodeCaptureBody(capture: export, location: location, floor: floor)
+            let encoded = try await Task.detached(priority: .utility) { () throws -> (Data, String?) in
+                let body = try encoder.encodeCaptureBody(capture: export, location: location, floor: floor)
+                return (body, EarlyPlanUpload.fingerprint(export, location: location))
             }.value
+            bodyJSON = encoded.0
+            fingerprint = encoded.1
         } catch {
             DiagnosticsLog.shared.record("Floor plan not sent after room \(roomNumber), it goes up at Finish: \(error.localizedDescription)", category: .error)
             VuuroToast.shared.show(vuuroLocalized(Self.earlyPlanNotSentNotice))
             return
         }
+        let roomIndex = roomNumber - 1
+        let roomKey = EarlyPlanUpload.reusedKey(earlyPlan?.roomKeys ?? [:], index: roomIndex, fingerprint: fingerprint) ?? UUID().uuidString
+        if let fingerprint {
+            earlyPlan?.roomKeys[roomIndex] = EarlyRoomKey(key: roomKey, fingerprint: fingerprint)
+            persistWalkthroughProgress()
+        }
         do {
             let result = try await client.uploadCaptureKeepingRoom(
                 sessionId: session.id,
                 accessToken: session.accessToken,
-                idempotencyKey: UUID().uuidString,
+                idempotencyKey: roomKey,
                 bodyJSON: bodyJSON
             )
-            earlyPlan = EarlyPlanUpload(session: session, floorPlan: result.floorPlan, uploadedAreas: (earlyPlan?.uploadedAreas ?? []) + [export.floorAreaM2])
+            earlyPlan = EarlyPlanUpload(session: session, floorPlan: result.floorPlan, uploadedAreas: (earlyPlan?.uploadedAreas ?? []) + [export.floorAreaM2], roomKeys: earlyPlan?.roomKeys ?? [:])
             if result.addedAsNew {
                 VuuroToast.shared.show(vuuroLocalized(RescanResume.addedAsNewNotice))
             }
@@ -1367,7 +1380,7 @@ struct MultiRoomCaptureFlowView: View {
         } catch {
             if EarlyPlanUpload.isNoFloorPlanYet(error) {
                 DiagnosticsLog.shared.record("No room reached the server early, Finish sends the rooms the normal way", category: .info)
-                return await submitExportsSilent(exports, floors: floors, reuse: early.session)
+                return await submitExportsSilent(exports, floors: floors, reuse: early.session, roomKeys: early.roomKeys)
             }
             DiagnosticsLog.shared.record("Finish could not replace the rooms sent early: \(error.localizedDescription)", category: .error)
             if EarlyPlanUpload.sameRooms(early.uploadedAreas, tagged.map(\.floorAreaM2)), roomReplacements.isEmpty, let floorPlan = early.floorPlan {
@@ -1529,7 +1542,8 @@ struct MultiRoomCaptureFlowView: View {
     private func submitExportsSilent(
         _ exports: [RoomPlanCaptureExport],
         floors: [String?]? = nil,
-        reuse: ScanSessionResponse? = nil
+        reuse: ScanSessionResponse? = nil,
+        roomKeys: [Int: EarlyRoomKey] = [:]
     ) async -> (session: ScanSessionResponse, floorPlan: FloorPlan)? {
         let knownSession = existingSession ?? reuse
         guard !exports.isEmpty else {
@@ -1579,7 +1593,8 @@ struct MultiRoomCaptureFlowView: View {
                 )
                 return nil
             }
-            captures.append(.init(idempotencyKey: UUID().uuidString, bodyJSON: bodyJSON))
+            let roomKey = EarlyPlanUpload.reusedKey(roomKeys, index: index, fingerprint: EarlyPlanUpload.fingerprint(tagged, location: capturedLocation))
+            captures.append(.init(idempotencyKey: roomKey ?? UUID().uuidString, bodyJSON: bodyJSON))
         }
 
         var pending = PendingUploadState(session: knownSession, identity: identity, captures: captures, captureGroupId: captureGroupId)
@@ -1760,10 +1775,16 @@ struct DoorwayStepView: View {
     }
 }
 
+struct EarlyRoomKey: Codable, Equatable {
+    let key: String
+    let fingerprint: String
+}
+
 struct EarlyPlanUpload {
     let session: ScanSessionResponse
     let floorPlan: FloorPlan?
     let uploadedAreas: [Double]
+    var roomKeys: [Int: EarlyRoomKey] = [:]
 
     var uploadedRooms: Int { uploadedAreas.count }
 
@@ -1777,6 +1798,23 @@ struct EarlyPlanUpload {
         case .transport, .notConfigured:
             return false
         }
+    }
+
+    static func fingerprint(_ export: RoomPlanCaptureExport, location: CaptureLocation?) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        do {
+            var data = try encoder.encode(export)
+            data.append(try encoder.encode(location))
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        } catch {
+            return nil
+        }
+    }
+
+    static func reusedKey(_ keys: [Int: EarlyRoomKey], index: Int, fingerprint: String?) -> String? {
+        guard let fingerprint, let stored = keys[index], stored.fingerprint == fingerprint else { return nil }
+        return stored.key
     }
 
     static func sameRooms(_ uploaded: [Double], _ finished: [Double]) -> Bool {
