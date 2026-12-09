@@ -1151,8 +1151,10 @@ final class LidarCaptureRecorder {
             manifest?.stats.frames += 1
             if write.hadDepth { manifest?.stats.depthFrames += 1 }
             manifest?.stats.frameBytes += write.bytes
-            manifest?.stats.highResFrames = (manifest?.stats.highResFrames ?? 0) + 1
-            manifest?.stats.highResBytes = (manifest?.stats.highResBytes ?? 0) + write.bytes
+            let frames = (manifest?.stats.highResFrames ?? 0) + 1
+            let bytes = (manifest?.stats.highResBytes ?? 0) + write.bytes
+            manifest?.stats.highResFrames = frames
+            manifest?.stats.highResBytes = bytes
         case .failure(let error):
             manifest?.stats.writeFailures += 1
             roomHighResFailures += 1
