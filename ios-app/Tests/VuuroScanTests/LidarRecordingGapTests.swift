@@ -212,4 +212,19 @@ final class LidarRoomRunReportTests: XCTestCase {
         XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("\"new_mesh_anchors\""))
         XCTAssertEqual(try JSONDecoder().decode(LidarRoomRunReport.self, from: data), report)
     }
+
+    func testTheCameraFormatLightDistanceAndWaitEndsAreLoggedPerRoom() throws {
+        var report = LidarRoomRunReport(room: 1)
+        report.configAfter = LidarSessionConfigReport(sceneDepth: true, smoothedSceneDepth: true, sceneReconstruction: "mesh", videoWidth: 1920, videoHeight: 1440, videoFps: 60, fourKAvailable: true)
+        report.holdEnds = ["timed_out": 4, "steady": 9]
+        report.holdNoteShown = 2
+        report.medianLightLumens = 420
+        report.medianSubjectDistanceM = 2.4
+        let text = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
+        for key in ["video_width", "video_fps", "four_k_available", "hold_ends", "hold_note_shown", "median_light_lumens", "median_subject_distance_m"] {
+            XCTAssertTrue(text.contains("\"\(key)\""), key)
+        }
+        XCTAssertEqual(try JSONDecoder().decode(LidarRoomRunReport.self, from: Data(text.utf8)), report)
+        XCTAssertNil(try JSONDecoder().decode(LidarSessionConfigReport.self, from: Data(#"{"scene_depth":true,"smoothed_scene_depth":true,"scene_reconstruction":"mesh"}"#.utf8)).videoWidth)
+    }
 }

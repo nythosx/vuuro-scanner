@@ -24,6 +24,10 @@ MIN_FACING = 0.2
 RELAXED_FACING = 0.05
 CORNER_INSET = 0.25
 HOLD_BLUR_PX = 6.0
+BLUR_POWER = 2
+SOFT_FLOOR = 0.2
+SOFT_POWER = 2
+SCORE_VERSION = "sharp2-stairs"
 MAX_LABELS = 5
 SEAM_COST = 0.4
 BP_ROUNDS = 12
@@ -37,6 +41,7 @@ MAX_PAGES = 16
 PACKING_SHARE = 0.8
 MAX_GAIN = 1.6
 TEXTURE_LONG_SIDE = 4096
+REFERENCE_WIDTH = 1920
 HIDDEN_CLASSES = (3, 9)
 CEILING_SHADE = 0.82
 SMALL_PIECE_FACES = 50
@@ -121,7 +126,8 @@ def load_frames(folder):
             "width": int(meta["image_width"]),
             "height": int(meta["image_height"]),
             "image": image,
-            "blur": meta.get("blur_px_estimate"),
+            "blur": reference_blur(meta.get("blur_px_estimate"), int(meta["image_width"])),
+            "high_res": bool(meta.get("high_res")),
             "depth": None,
         }
         depth_name = meta.get("depth")
@@ -135,6 +141,14 @@ def load_frames(folder):
         frames.append(frame)
     frames.sort(key=lambda f: f["index"])
     return frames
+
+
+def reference_blur(blur, width):
+    if not isinstance(blur, (int, float)) or not math.isfinite(blur):
+        return None
+    if width <= 0:
+        return float(blur)
+    return float(blur) * REFERENCE_WIDTH / width
 
 
 def load_capture(path, mesh_folder=None):
@@ -237,7 +251,7 @@ def score_faces(corners, normals, frame, relaxed=False):
         ok &= ~hidden
     half_w, half_h = frame["width"] / 2, frame["height"] / 2
     off = np.maximum(np.abs(cu - half_w) / half_w, np.abs(cv - half_h) / half_h)
-    penalty = blur_penalty(frame["blur"]) * sharpness.penalty(frame.get("sharp"))
+    penalty = blur_penalty(frame["blur"]) * sharpness.penalty(frame.get("sharp")) * soft_penalty(frame.get("sharp"))
     density = frame["fx"] * frame["fy"] * facing * facing / np.maximum(distance * distance, 1e-9)
     score = np.where(ok & (density > 0), 1e6 * (1 + off) * penalty / np.maximum(density, 1e-12), np.inf)
     return score
@@ -247,7 +261,13 @@ def blur_penalty(blur):
     if not isinstance(blur, (int, float)) or not math.isfinite(blur):
         return 1.0
     ratio = max(0.0, float(blur)) / HOLD_BLUR_PX
-    return 1.0 + ratio * ratio
+    return (1.0 + ratio * ratio) ** BLUR_POWER
+
+
+def soft_penalty(share):
+    if share is None or not math.isfinite(share):
+        return 1.0
+    return 1.0 / min(1.0, max(SOFT_FLOOR, float(share))) ** SOFT_POWER
 
 
 def face_uvs(corners, frame):
@@ -875,6 +895,7 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
     measured = [f["sharp"] for f in frames if f.get("sharp") is not None]
     report["photos_with_measured_sharpness"] = len(measured)
     report["photos_below_half_sharp"] = int(sum(1 for share in measured if share < 0.5))
+    report["high_res_photos"] = int(sum(1 for f in frames if f.get("high_res")))
     if skip_blurry:
         frames, dropped = sharpness.drop_blurry(frames)
         report["blurry_photos_left_out"] = dropped
@@ -887,6 +908,14 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         faces, all_classes, all_behind = faces[under], all_classes[under], all_behind[under]
         vertices, snapped = mesh_cleanup.snap_flat(vertices, faces, boxes)
         report["flat_points_snapped"] = int(snapped.sum())
+        import stair_rebuild
+        stairs = stair_rebuild.rebuild(vertices, faces, all_classes, boxes)
+        report["stairs_rebuilt"] = stairs["report"]
+        faces, all_classes, all_behind = faces[stairs["keep"]], all_classes[stairs["keep"]], all_behind[stairs["keep"]]
+        faces = np.concatenate([faces, stairs["faces"].astype(faces.dtype) + len(vertices)])
+        vertices = np.concatenate([vertices, stairs["vertices"]])
+        all_classes = np.concatenate([all_classes, np.zeros(len(stairs["faces"]), dtype=all_classes.dtype)])
+        all_behind = np.concatenate([all_behind, np.zeros(len(stairs["faces"]), dtype=bool)])
     if fill_planes:
         fill_vertices, fill_faces, fill_classes, fill_report, fill_behind = plane_fill.plane_fill(vertices[np.unique(faces)], boxes, backing=clean, seen_past=(lambda points: seen_past_counts(points, frames)) if clean else None)
         report.update(fill_report)
@@ -1013,6 +1042,7 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         weights = mesh_cleanup.seam_weights(faces, on_plane, src, dst, mesh_cleanup.in_furniture(corners.mean(axis=1), boxes))
     labels = solve_labels(slots, costs, src, dst, seam=seam_cost, weights=weights)
     report["faces_in_photo"] = int((labels >= 0).sum())
+    report["faces_from_high_res_photos"] = int(sum(int((labels == slot).sum()) for slot, f in enumerate(frames) if f.get("high_res")))
     report["faces_filled"] = fill_from_neighbours(labels, corners, normals, frames, src, dst)
     report["faces_behind_mesh_plain"] = int((behind & (labels >= 0)).sum())
     labels[behind] = -1

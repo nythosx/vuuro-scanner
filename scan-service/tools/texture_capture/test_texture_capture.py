@@ -153,9 +153,36 @@ class TextureCaptureTests(unittest.TestCase):
         self.assertEqual(tc.blur_penalty(None), 1.0)
         self.assertEqual(tc.blur_penalty(float("nan")), 1.0)
         self.assertAlmostEqual(tc.blur_penalty(0.0), 1.0)
-        self.assertAlmostEqual(tc.blur_penalty(6.0), 2.0)
-        self.assertAlmostEqual(tc.blur_penalty(12.0), 5.0)
-        self.assertGreater(tc.blur_penalty(13.4), 5.0)
+        self.assertAlmostEqual(tc.blur_penalty(6.0), 4.0)
+        self.assertAlmostEqual(tc.blur_penalty(12.0), 25.0)
+        self.assertGreater(tc.blur_penalty(13.4), 25.0)
+
+    def test_blur_is_measured_against_a_1920_wide_photo(self):
+        self.assertAlmostEqual(tc.reference_blur(12.0, 3840), 6.0)
+        self.assertAlmostEqual(tc.reference_blur(5.0, 1920), 5.0)
+        self.assertIsNone(tc.reference_blur(None, 1920))
+        self.assertIsNone(tc.reference_blur(float("nan"), 1920))
+        self.assertAlmostEqual(tc.reference_blur(5.0, 0), 5.0)
+
+    def test_a_high_res_photo_with_the_same_real_blur_wins_over_a_normal_one(self):
+        corners = np.array([[[-0.2, -0.2, -2.0], [0.2, -0.2, -2.0], [0.0, 0.2, -2.0]]])
+        normals = np.array([[0.0, 0.0, 1.0]])
+
+        def frame(width, height, fx, blur):
+            return {"pose": np.eye(4), "view": np.eye(4), "fx": fx, "fy": fx, "cx": width / 2, "cy": height / 2, "width": width, "height": height, "blur": tc.reference_blur(blur, width), "depth": None}
+
+        normal = tc.score_faces(corners, normals, frame(1920, 1440, 1330.0, 4.0))
+        high = tc.score_faces(corners, normals, frame(4032, 3024, 2793.0, 4.0 * 4032 / 1920))
+        self.assertTrue(np.isfinite(normal[0]) and np.isfinite(high[0]))
+        self.assertLess(high[0], normal[0])
+
+    def test_a_photo_measured_soft_costs_more_and_a_sharp_one_nothing_extra(self):
+        self.assertEqual(tc.soft_penalty(None), 1.0)
+        self.assertEqual(tc.soft_penalty(float("nan")), 1.0)
+        self.assertAlmostEqual(tc.soft_penalty(1.0), 1.0)
+        self.assertAlmostEqual(tc.soft_penalty(1.4), 1.0)
+        self.assertAlmostEqual(tc.soft_penalty(0.5), 4.0)
+        self.assertAlmostEqual(tc.soft_penalty(0.05), 25.0)
 
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="vuuro-texture-")

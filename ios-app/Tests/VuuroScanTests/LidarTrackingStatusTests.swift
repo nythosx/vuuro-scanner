@@ -20,6 +20,25 @@ final class LidarPauseReasonTests: XCTestCase {
     }
 }
 
+final class LidarStairsHintTests: XCTestCase {
+    func testTheStairsTipShowsOnceWhenStairsAreFirstFoundAndHidesAfterItsTime() {
+        var hint = LidarStairsHint()
+        XCTAssertFalse(hint.update(stairsFound: false, at: 0))
+        XCTAssertTrue(hint.update(stairsFound: true, at: 5))
+        XCTAssertTrue(hint.update(stairsFound: false, at: 5 + LidarStairsHint.showSeconds - 0.1))
+        XCTAssertFalse(hint.update(stairsFound: false, at: 5 + LidarStairsHint.showSeconds))
+        XCTAssertFalse(hint.update(stairsFound: true, at: 40))
+    }
+
+    func testANewRoomCanShowTheStairsTipAgain() {
+        var hint = LidarStairsHint()
+        XCTAssertTrue(hint.update(stairsFound: true, at: 1))
+        XCTAssertFalse(hint.update(stairsFound: true, at: 30))
+        hint.reset()
+        XCTAssertTrue(hint.update(stairsFound: true, at: 31))
+    }
+}
+
 final class LidarTrackingStatusTests: XCTestCase {
     func testOneFrameThatJumpsToTheOriginIsDropped() {
         var filter = LidarPoseJumpFilter()
@@ -220,6 +239,31 @@ final class LidarTrackingStatusTests: XCTestCase {
 }
 
 final class LidarKeyframeBlurTests: XCTestCase {
+    func testAWaitKeepsTheSharpestFrameItSawAndUsesItOnlyWhenSharperThanNow() {
+        XCTAssertTrue(LidarMotionSpeed.keepsHeldCandidate(bestBlurPx: nil, blurPx: 12))
+        XCTAssertTrue(LidarMotionSpeed.keepsHeldCandidate(bestBlurPx: 12, blurPx: 5))
+        XCTAssertFalse(LidarMotionSpeed.keepsHeldCandidate(bestBlurPx: 5, blurPx: 12))
+        XCTAssertTrue(LidarMotionSpeed.usesHeldCandidate(bestBlurPx: 5, blurPx: 13))
+        XCTAssertFalse(LidarMotionSpeed.usesHeldCandidate(bestBlurPx: 5, blurPx: 2))
+        XCTAssertFalse(LidarMotionSpeed.usesHeldCandidate(bestBlurPx: nil, blurPx: 13))
+    }
+
+    func testTheLogSaysWhyAWaitForASteadierMomentEnded() {
+        XCTAssertEqual(LidarMotionSpeed.holdEnd(releasing: true, movedFar: true, waitedS: 5), "room_end")
+        XCTAssertEqual(LidarMotionSpeed.holdEnd(releasing: false, movedFar: true, waitedS: 5), "moved_far")
+        XCTAssertEqual(LidarMotionSpeed.holdEnd(releasing: false, movedFar: false, waitedS: LidarMotionSpeed.steadyWaitLimitS), "timed_out")
+        XCTAssertEqual(LidarMotionSpeed.holdEnd(releasing: false, movedFar: false, waitedS: 1), "steady")
+    }
+
+    func testTheHoldStillNoteShowsAfterASecondOfWaiting() {
+        XCTAssertFalse(LidarMotionSpeed.showsHoldNote(heldForS: 0))
+        XCTAssertFalse(LidarMotionSpeed.showsHoldNote(heldForS: 0.6))
+        XCTAssertTrue(LidarMotionSpeed.showsHoldNote(heldForS: 1))
+        XCTAssertFalse(LidarMotionSpeed.showsHoldNote(heldForS: .nan))
+        XCTAssertFalse(LidarMotionSpeed.showsHoldNote(heldForS: 2, sinceHiddenS: 1))
+        XCTAssertTrue(LidarMotionSpeed.showsHoldNote(heldForS: 2, sinceHiddenS: LidarMotionSpeed.holdNoteRestS))
+    }
+
     func testBlurGrowsWithTurnSpeedAndExposure() {
         let slow = LidarMotionSpeed.blurPixels(angularDegPerS: 10, linearMPerS: 0, exposureS: 1.0 / 60, focalPx: 1400, distanceM: 2)
         let fast = LidarMotionSpeed.blurPixels(angularDegPerS: 40, linearMPerS: 0, exposureS: 1.0 / 60, focalPx: 1400, distanceM: 2)
@@ -268,5 +312,73 @@ final class LidarKeyframeBlurTests: XCTestCase {
     func testMedianIgnoresNotANumber() {
         XCTAssertEqual(LidarMotionSpeed.median([5, .nan, 1, 3]), 3)
         XCTAssertEqual(LidarMotionSpeed.median([]), 0)
+    }
+}
+
+final class LidarHighResPlanTests: XCTestCase {
+    func testAHighResPhotoIsTakenOnlyWhenSteadyFarEnoughCoolAndUnderTheLimit() {
+        func reason(taken: Int = 0, failures: Int = 0, inFlight: Bool = false, hot: Bool = false, lowStorage: Bool = false, sharp: Bool = true, since: TimeInterval = 5, moved: Bool = true) -> String? {
+            LidarHighResPlan.skipReason(taken: taken, failures: failures, inFlight: inFlight, hot: hot, lowStorage: lowStorage, sharp: sharp, secondsSinceLast: since, movedEnough: moved)
+        }
+        XCTAssertNil(reason())
+        XCTAssertEqual(reason(failures: LidarHighResPlan.failuresToStop), "stopped_after_failures")
+        XCTAssertEqual(reason(taken: LidarHighResPlan.maxPerRoom), "room_limit")
+        XCTAssertEqual(reason(hot: true), "hot")
+        XCTAssertEqual(reason(lowStorage: true), "low_storage")
+        XCTAssertEqual(reason(inFlight: true), "busy")
+        XCTAssertEqual(reason(sharp: false), "moving")
+        XCTAssertEqual(reason(since: 0.5), "too_close")
+        XCTAssertEqual(reason(moved: false), "too_close")
+        XCTAssertEqual(LidarHighResPlan.skipReason(taken: 0, failures: 0, inFlight: false, hot: false, lowStorage: false, sharp: true, secondsSinceLast: 5, movedEnough: true, captureBytes: LidarHighResPlan.maxBytesPerCapture), "capture_size_limit")
+        XCTAssertTrue(LidarHighResPlan.counted("hot"))
+        XCTAssertFalse(LidarHighResPlan.counted("moving"))
+        XCTAssertFalse(LidarHighResPlan.counted("too_close"))
+    }
+
+    func testAHighResPhotoWithADifferentViewOrOddCentreIsLeftOut() {
+        XCTAssertNil(LidarHighResPlan.mismatch(highResFx: 2793, highResCx: 2016, highResCy: 1512, highResWidth: 4032, highResHeight: 3024, videoFx: 1330, videoWidth: 1920))
+        XCTAssertEqual(LidarHighResPlan.mismatch(highResFx: 3300, highResCx: 2016, highResCy: 1512, highResWidth: 4032, highResHeight: 3024, videoFx: 1330, videoWidth: 1920), "fov_differs")
+        XCTAssertEqual(LidarHighResPlan.mismatch(highResFx: 1330, highResCx: 968, highResCy: 728, highResWidth: 4032, highResHeight: 3024, videoFx: 1330, videoWidth: 1920), "intrinsics_off_centre")
+        XCTAssertEqual(LidarHighResPlan.mismatch(highResFx: 0, highResCx: 2016, highResCy: 1512, highResWidth: 4032, highResHeight: 3024, videoFx: 1330, videoWidth: 1920), "intrinsics_missing")
+    }
+
+    func testBlurIsComparedAsIfEveryPhotoWere1920Wide() {
+        XCTAssertEqual(LidarHighResPlan.referenceBlurPx(12, imageWidth: 3840) ?? 0, 6, accuracy: 1e-5)
+        XCTAssertEqual(LidarHighResPlan.referenceBlurPx(5, imageWidth: 1920) ?? 0, 5, accuracy: 1e-5)
+        XCTAssertNil(LidarHighResPlan.referenceBlurPx(nil, imageWidth: 1920))
+        XCTAssertNil(LidarHighResPlan.referenceBlurPx(.nan, imageWidth: 1920))
+        XCTAssertEqual(LidarHighResPlan.referenceBlurPx(5, imageWidth: 0) ?? 0, 5, accuracy: 1e-5)
+    }
+}
+
+final class LidarHeatPlanTests: XCTestCase {
+    func testOnlySeriousOrCriticalHeatEasesTheWork() {
+        XCTAssertFalse(LidarHeatPlan.isHot(.nominal))
+        XCTAssertFalse(LidarHeatPlan.isHot(.fair))
+        XCTAssertTrue(LidarHeatPlan.isHot(.serious))
+        XCTAssertTrue(LidarHeatPlan.isHot(.critical))
+        XCTAssertFalse(LidarHeatPlan.isWarm(.nominal))
+        XCTAssertTrue(LidarHeatPlan.isWarm(.fair))
+        XCTAssertEqual(LidarHeatPlan.depthOnlyIntervalS(eased: false), LidarHeatPlan.normalDepthOnlyIntervalS)
+        XCTAssertEqual(LidarHeatPlan.depthOnlyIntervalS(eased: true), LidarHeatPlan.hotDepthOnlyIntervalS)
+        XCTAssertGreaterThan(LidarHeatPlan.meshIntervalS(eased: true), LidarHeatPlan.meshIntervalS(eased: false))
+    }
+
+    func testCpuPercentIsCpuTimeOverWallTime() {
+        XCTAssertEqual(LidarHeatPlan.cpuPercent(cpuSeconds: 2.5, wallSeconds: 1) ?? 0, 250, accuracy: 1e-9)
+        XCTAssertNil(LidarHeatPlan.cpuPercent(cpuSeconds: 1, wallSeconds: 0))
+        XCTAssertNil(LidarHeatPlan.cpuPercent(cpuSeconds: -1, wallSeconds: 1))
+        XCTAssertNil(LidarHeatPlan.cpuPercent(cpuSeconds: .nan, wallSeconds: 1))
+    }
+
+    func testHeatNamesAndEventKeys() throws {
+        XCTAssertEqual(LidarHeatPlan.name(2), "serious")
+        XCTAssertEqual(LidarHeatPlan.name(9), "unknown")
+        let event = LidarThermalEvent(atS: 120, state: 2, cpuPercent: 180, batteryPercent: 64, charging: true, lowPowerMode: false, keyframes: 90, depthOnlyFrames: 400, highResFrames: 12, eased: true)
+        let data = try JSONEncoder().encode(event)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.contains("\"cpu_percent\""))
+        XCTAssertTrue(text.contains("\"battery_percent\""))
+        XCTAssertEqual(try JSONDecoder().decode(LidarThermalEvent.self, from: data), event)
     }
 }

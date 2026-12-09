@@ -49,6 +49,26 @@ final class CeilingCutTests: XCTestCase {
         return try XCTUnwrap(CeilingLine.levels(ceilingPoints: points, floorHeights: floor ? [Float](repeating: 0, count: 500) : []))
     }
 
+    func testJunkWhereNoCeilingWasReadIsCutOnlyWellAboveTheHighestCeiling() throws {
+        let levels = try slopedLevels()
+        let roof = try XCTUnwrap(CeilingCut.roofTop(levels))
+        XCTAssertEqual(roof, slope(4), accuracy: 0.1)
+        var mesh = Mesh()
+        mesh.quad(SIMD3(6, roof + 0.8, 1), SIMD3(6.4, roof + 0.8, 1), SIMD3(6.4, roof + 1.2, 1), SIMD3(6, roof + 1.2, 1))
+        mesh.quad(SIMD3(7, roof - 0.2, 1), SIMD3(7.4, roof - 0.2, 1), SIMD3(7.4, roof + 0.3, 1), SIMD3(7, roof + 0.3, 1))
+        XCTAssertNil(levels.height(x: 6.2, y: roof + 1, z: 1))
+        let cut = CeilingCut.beyondCeiling(world: mesh.world, triangles: mesh.triangles, alive: [Bool](repeating: true, count: 4), levels: levels)
+        XCTAssertEqual(cut, [true, true, false, false])
+    }
+
+    func testNoCeilingReadingAnywhereCutsNothing() {
+        let levels = CeilingLine.Levels(floors: [], fields: [nil])
+        var mesh = Mesh()
+        mesh.quad(SIMD3(0, 9, 0), SIMD3(1, 9, 0), SIMD3(1, 10, 0), SIMD3(0, 10, 0))
+        XCTAssertNil(CeilingCut.roofTop(levels))
+        XCTAssertEqual(CeilingCut.beyondCeiling(world: mesh.world, triangles: mesh.triangles, alive: [true, true], levels: levels), [false, false])
+    }
+
     func testStripAboveASlopedCeilingIsCutAndTheWallStays() throws {
         let levels = try slopedLevels()
         var mesh = Mesh()

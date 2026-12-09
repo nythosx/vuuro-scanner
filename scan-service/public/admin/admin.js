@@ -2520,7 +2520,7 @@ async function loadStorage() {
   const container = $('#storageContent');
   container.innerHTML = loadingHtml('Adding up the storage…');
   try {
-    const data = await adminJson('GET', '/admin/storage');
+    const data = await adminJson('GET', '/admin/storage' + (storageSort === 'largest' ? '' : '?sort=' + encodeURIComponent(storageSort)));
     renderStorage(data);
   } catch (err) {
     renderError(container, 'Could not load the storage: ' + err.message, loadStorage);
@@ -2597,7 +2597,7 @@ function renderStorage(data) {
     (data.orphan_folders ? '<div class="build-row storage-orphans"><div class="build-main"><span>' + escapeHtml(String(data.orphan_folders)) + ' folders (' + escapeHtml(sizeText(data.orphan_bytes)) + ') belong to no scan on this server.</span></div><div class="build-actions"><button type="button" class="danger-btn" id="storageOrphanBtn">Remove these folders</button></div><p class="build-row-result hidden" id="storageOrphanResult"></p></div>' : '') +
     (data.local_build_bytes ? '<p class="muted">Builds from capture zips on this computer: ' + escapeHtml(sizeText(data.local_build_bytes)) + '. Delete them under Imports.</p>' : '') +
     '<p>Scans that are deleted here are gone for good, with their floor plan, photos, tour photos and 3D model. To delete only the LiDAR capture or only the 3D model of a scan, use the buttons on its row. To delete scans after a number of days without doing it by hand, turn on automatic deletion under Settings.</p>' +
-    '<h2>Scans' + (data.scans_shown < data.scan_count ? ' (the ' + escapeHtml(String(data.scans_shown)) + ' largest)' : '') + ', by property and unit</h2>' +
+    '<h2>Scans' + (data.scans_shown < data.scan_count ? ' (the first ' + escapeHtml(String(data.scans_shown)) + ' of ' + escapeHtml(String(data.scan_count)) + ')' : '') + ', by property and unit</h2>' +
     '<label class="storage-sort">Sort <select id="storageSortSelect">' +
       [['largest', 'Largest first'], ['smallest', 'Smallest first'], ['newest', 'Newest first'], ['oldest', 'Oldest first'], ['property', 'Property A–Z']]
         .map(([value, label]) => '<option value="' + value + '"' + (value === storageSort ? ' selected' : '') + '>' + label + '</option>').join('') +
@@ -2613,7 +2613,11 @@ function renderStorage(data) {
 
   container.querySelector('#storageSortSelect').addEventListener('change', (event) => {
     storageSort = event.target.value;
-    if (storageData) renderStorage(storageData);
+    if (storageData && storageData.scans_shown >= storageData.scan_count) {
+      renderStorage(storageData);
+    } else {
+      loadStorage();
+    }
   });
   const orphanButton = container.querySelector('#storageOrphanBtn');
   if (orphanButton) {

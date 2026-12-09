@@ -378,7 +378,20 @@ function deleteStorageFolder(string $folder): int
     return $bytes;
 }
 
-function storageOverview(ScanSessionRepository $repo, int $limit): array
+const STORAGE_SORTS = ['largest', 'smallest', 'newest', 'oldest', 'property'];
+
+function storageScanOrder(string $sort): callable
+{
+    return match ($sort) {
+        'smallest' => static fn (array $a, array $b): int => $a['bytes'] <=> $b['bytes'] ?: strcmp($b['created_at'], $a['created_at']),
+        'newest' => static fn (array $a, array $b): int => strcmp($b['created_at'], $a['created_at']) ?: strcmp($a['id'], $b['id']),
+        'oldest' => static fn (array $a, array $b): int => strcmp($a['created_at'], $b['created_at']) ?: strcmp($a['id'], $b['id']),
+        'property' => static fn (array $a, array $b): int => strcasecmp($a['property_id'], $b['property_id']) ?: strcasecmp($a['unit_id'], $b['unit_id']) ?: strcmp($b['created_at'], $a['created_at']),
+        default => static fn (array $a, array $b): int => $b['bytes'] <=> $a['bytes'] ?: strcmp($b['created_at'], $a['created_at']),
+    };
+}
+
+function storageOverview(ScanSessionRepository $repo, int $limit, string $sort = 'largest'): array
 {
     $sessions = [];
     foreach ($repo->listSessionSummaries() as $row) {
@@ -419,7 +432,7 @@ function storageOverview(ScanSessionRepository $repo, int $limit): array
             'kinds' => $kinds,
         ];
     }
-    usort($scans, static fn (array $a, array $b): int => $b['bytes'] <=> $a['bytes'] ?: strcmp($b['created_at'], $a['created_at']));
+    usort($scans, storageScanOrder($sort));
     $dataDir = __DIR__ . '/../data';
     $databasePath = getenv('SCAN_SERVICE_DB_PATH') ?: $dataDir . '/scan_service.sqlite';
     $databaseBytes = is_file($databasePath) ? (int) filesize($databasePath) : 0;
@@ -438,6 +451,7 @@ function storageOverview(ScanSessionRepository $repo, int $limit): array
         'disk_total_bytes' => is_float($diskTotal) ? (int) $diskTotal : null,
         'scans' => array_slice($scans, 0, $limit),
         'scans_shown' => min($limit, count($scans)),
+        'sort' => in_array($sort, STORAGE_SORTS, true) ? $sort : 'largest',
     ];
 }
 
@@ -4255,7 +4269,12 @@ if ($method === 'GET' && ($path === '/admin/storage' || preg_match('#^/admin/sto
         return;
     }
     if ($path === '/admin/storage') {
-        respond(200, storageOverview($repo, 200));
+        $storageSort = isset($_GET['sort']) && is_string($_GET['sort']) && $_GET['sort'] !== '' ? $_GET['sort'] : 'largest';
+        if (!in_array($storageSort, STORAGE_SORTS, true)) {
+            respondError(422, 'invalid_sort', 'sort must be one of: ' . implode(', ', STORAGE_SORTS) . '.');
+            return;
+        }
+        respond(200, storageOverview($repo, 200, $storageSort));
         return;
     }
     $storageSession = $repo->find($storageMatch[1]);

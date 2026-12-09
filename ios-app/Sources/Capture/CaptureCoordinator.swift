@@ -565,6 +565,7 @@ extension CaptureCoordinator: RoomCaptureSessionDelegate {
         let stairs = room.objects.filter { $0.category == .stairs }.compactMap { ScanCoverageStair(transform: $0.transform, dimensions: $0.dimensions) }
         Task { @MainActor in
             self.lidarRecorder.coverage.updateWalls(walls, stairs: stairs, roomAreaM2: stats.areaM2 > 0 ? stats.areaM2 : nil)
+            self.lidarRecorder.noteStairs(found: !stairs.isEmpty)
             if self.isApproachingSizeLimit != exceedsSizeLimit {
                 self.isApproachingSizeLimit = exceedsSizeLimit
             }

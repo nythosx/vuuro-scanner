@@ -79,7 +79,7 @@ var LIVE_TURN_RATE = 3;
 var LIVE_MAX_TURN_RAD_S = 70 * Math.PI / 180;
 var ORBIT_BACK_M = 3.5;
 var ORBIT_UP_M = 3.2;
-var PICK_VERTEX = ['varying vec3 vP;', 'void main() {', '  vec4 mv = modelViewMatrix * vec4(position, 1.0);', '  vP = mv.xyz;', '  gl_Position = projectionMatrix * mv;', '}'].join(String.fromCharCode(10));
+var PICK_VERTEX = ['varying vec3 vP;', 'varying vec3 vHideWorld;', 'void main() {', '  vec4 mv = modelViewMatrix * vec4(position, 1.0);', '  vP = mv.xyz;', '  vHideWorld = (modelMatrix * vec4(position, 1.0)).xyz;', '  gl_Position = projectionMatrix * mv;', '}'].join(String.fromCharCode(10));
 var PICK_DEPTH_FRAGMENT = [
   'uniform float uFar;',
   'varying vec3 vP;',
@@ -1316,10 +1316,46 @@ Viewer.prototype.visibleHits = function () {
 };
 
 Viewer.prototype.makePickMaterial = function (fragment) {
-  return new THREE.ShaderMaterial({ vertexShader: PICK_VERTEX, fragmentShader: fragment, uniforms: { uFar: { value: this.camera.far } }, side: THREE.DoubleSide });
+  var withCeiling = !!(this.renderer && this.renderer.capabilities.isWebGL2);
+  var nl = String.fromCharCode(10);
+  var clipped = fragment
+    .replace('varying vec3 vP;', 'varying vec3 vP;' + nl + 'uniform float uPickClip;' + nl + HIDE_DECLARE + (withCeiling ? nl + CEIL_DECLARE : ''))
+    .replace('void main() {', 'void main() {' + nl + 'if (uPickClip > 0.5) {' + nl + HIDE_TEST + (withCeiling ? nl + CEIL_TEST : '') + nl + '}');
+  var uniforms = {
+    uFar: { value: this.camera.far },
+    uPickClip: { value: 0 },
+    uHideA: { value: [] },
+    uHideB: { value: [] },
+    uHideC: { value: [] }
+  };
+  for (var slot = 0; slot < HIDE_SLOTS; slot++) {
+    uniforms.uHideA.value.push(new THREE.Vector4());
+    uniforms.uHideB.value.push(new THREE.Vector4());
+    uniforms.uHideC.value.push(new THREE.Vector3());
+  }
+  if (withCeiling) {
+    uniforms.uCeilTex = { value: null };
+    uniforms.uCeilGrid = { value: new THREE.Vector4(0, 0, 1, 1) };
+    uniforms.uCeilOn = { value: 0 };
+  }
+  return new THREE.ShaderMaterial({ vertexShader: PICK_VERTEX, fragmentShader: clipped, uniforms: uniforms, side: THREE.DoubleSide });
 };
 
-Viewer.prototype.renderPick = function (camera, withNormal, width) {
+Viewer.prototype.syncPickClip = function (material, clip) {
+  var source = this.hideUniforms;
+  var uniforms = material.uniforms;
+  uniforms.uPickClip.value = clip && source && this.mode !== 'mesh' ? 1 : 0;
+  if (!source) {
+    return;
+  }
+  ['uHideA', 'uHideB', 'uHideC', 'uCeilTex', 'uCeilGrid', 'uCeilOn'].forEach(function (name) {
+    if (uniforms[name] && source[name]) {
+      uniforms[name].value = source[name].value;
+    }
+  });
+};
+
+Viewer.prototype.renderPick = function (camera, withNormal, width, clip) {
   var renderer = this.renderer;
   var scene = this.scene;
   var shownReticle = this.reticle.visible;
@@ -1359,6 +1395,8 @@ Viewer.prototype.renderPick = function (camera, withNormal, width) {
   this.pickDepth.side = side;
   this.pickNormal.side = side;
   this.pickDepth.uniforms.uFar.value = camera.far;
+  this.syncPickClip(this.pickDepth, clip);
+  this.syncPickClip(this.pickNormal, clip);
   var depthBytes = read(this.pickDepth);
   var normalBytes = withNormal ? read(this.pickNormal) : null;
   scene.overrideMaterial = null;
@@ -1407,7 +1445,7 @@ Viewer.prototype.gpuPick = function (clientX, clientY) {
   var origin = this.raycaster.ray.origin.clone();
   var direction = this.raycaster.ray.direction.clone();
   this.camera.setViewOffset(rect.width, rect.height, Math.floor(px), Math.floor(py), 1, 1);
-  var result = this.renderPick(this.camera, true);
+  var result = this.renderPick(this.camera, true, 1, true);
   this.camera.clearViewOffset();
   if (!result) {
     return null;
@@ -1452,16 +1490,59 @@ Viewer.prototype.gpuFan = function (origin, direction, halfAngle, far) {
 };
 
 Viewer.prototype.surfaceAt = function (clientX, clientY, withStand) {
-  var hit = this.gpuPick(clientX, clientY);
+  var hit = this.hitboxPick(clientX, clientY) || this.gpuPick(clientX, clientY);
   if (!hit || hit.distance > WALK_REACH_M * 2) {
     return null;
   }
   var stand = null;
   if (withStand) {
-    var level = hit.normal.y >= FLOOR_NORMAL_Y && Math.abs(hit.point.y - this.stand.y) <= STAND_STEP_M;
+    var level = !hit.furniture && hit.normal.y >= FLOOR_NORMAL_Y && Math.abs(hit.point.y - this.stand.y) <= STAND_STEP_M;
     stand = level ? hit.point.clone() : this.floorNear(hit.point);
   }
   return { point: hit.point, normal: hit.normal, stand: stand };
+};
+
+function hitboxIsFurniture(object) {
+  for (var node = object; node; node = node.parent) {
+    if (/^furniture/i.test(node.name || '')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+Viewer.prototype.hitboxPick = function (clientX, clientY) {
+  if (!this.planScene || this.layer !== 'scan') {
+    return null;
+  }
+  var rect = this.renderer.domElement.getBoundingClientRect();
+  var px = clientX - rect.left;
+  var py = clientY - rect.top;
+  if (px < 0 || py < 0 || px >= rect.width || py >= rect.height) {
+    return null;
+  }
+  if (!this.hitboxRay) {
+    this.hitboxRay = new THREE.Raycaster();
+  }
+  this.hitboxRay.setFromCamera(new THREE.Vector2((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1), this.camera);
+  var camera = this.camera.position;
+  var hits = this.hitboxRay.intersectObject(this.planScene, true);
+  for (var i = 0; i < hits.length; i++) {
+    var box = hits[i];
+    var data = box.object.userData || {};
+    if (!box.face) {
+      continue;
+    }
+    if (data.wall && data.inward && data.mid && (camera.x - data.mid[0]) * data.inward[0] + (camera.z - data.mid[1]) * data.inward[1] < -0.05) {
+      continue;
+    }
+    var normal = box.face.normal.clone().transformDirection(box.object.matrixWorld);
+    if (normal.dot(this.hitboxRay.ray.direction) > 0) {
+      normal.negate();
+    }
+    return { point: box.point.clone(), normal: normal, distance: box.distance, furniture: hitboxIsFurniture(box.object) };
+  }
+  return null;
 };
 
 Viewer.prototype.floorNear = function (point) {

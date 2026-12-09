@@ -13,6 +13,13 @@ enum FacingWallHide {
     static let fallbackHeightM: Float = 3
     static let maximumSlabs = 64
     static let ceilingMarginM: Float = 0.5
+    static let parallelDot: Float = 0.9
+    static let uprightNormalY: Float = 0.3
+    static let nearWallM: Float = 0.15
+
+    static func isWallPart(_ classId: UInt8) -> Bool {
+        classId == DepthMeshFusion.wallClass || classId == DepthMeshFusion.windowClass || classId == DepthMeshFusion.doorClass
+    }
 
     struct Slab: Equatable {
         var mid: SIMD2<Float>
@@ -30,6 +37,21 @@ enum FacingWallHide {
             let u = simd_dot(flat, along)
             let n = simd_dot(flat, inward)
             return u > u0 && u < u1 && n > n0 && n < n1 && point.y > y0 && point.y < y1
+        }
+
+        func hides(_ corners: [SIMD3<Float>], classId: UInt8) -> Bool {
+            guard corners.count == 3 else { return false }
+            let centre = (corners[0] + corners[1] + corners[2]) / 3
+            guard contains(centre) else { return false }
+            if FacingWallHide.isWallPart(classId) { return true }
+            let n = simd_dot(SIMD2<Float>(centre.x, centre.z), inward)
+            let line = n0 + FacingWallHide.outsideM + FacingWallHide.wallHalfM
+            guard abs(n - line) <= FacingWallHide.wallHalfM + FacingWallHide.nearWallM else { return false }
+            let across = simd_cross(corners[1] - corners[0], corners[2] - corners[0])
+            let length = simd_length(across)
+            guard length > 1e-12 else { return false }
+            let normal = across / length
+            return abs(normal.y) < FacingWallHide.uprightNormalY && abs(simd_dot(SIMD2<Float>(normal.x, normal.z), inward)) >= FacingWallHide.parallelDot
         }
 
         func faces(camera: SIMD3<Float>) -> Bool {
@@ -105,10 +127,9 @@ enum FacingWallHide {
                     let moved = transform * SIMD4<Float>(positions[at], positions[at + 1], positions[at + 2], 1)
                     corners.append(SIMD3<Float>(moved.x, moved.y, moved.z))
                 }
-                let point = (corners[0] + corners[1] + corners[2]) / 3
                 if let levels = ceiling, isCeilingZone(corners, levels) {
                     ceilingLists[groupIndex].append(contentsOf: [UInt32(vertex), UInt32(vertex + 1), UInt32(vertex + 2)])
-                } else if let slab = slabs.firstIndex(where: { $0.contains(point) }) {
+                } else if let slab = slabs.firstIndex(where: { $0.hides(corners, classId: group.classId) }) {
                     bySlab[slab, default: [[UInt32]](repeating: [], count: usable.count)][groupIndex].append(contentsOf: [UInt32(vertex), UInt32(vertex + 1), UInt32(vertex + 2)])
                 } else {
                     kept.append(UInt32(vertex))

@@ -110,9 +110,9 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertEqual(MeshPhotoTexturer.steadiness(motionDegPerS: 0, blurPx: 6), 0.5, accuracy: 0.001)
         XCTAssertEqual(MeshPhotoTexturer.blurPenalty(nil), 1, accuracy: 0.001)
         XCTAssertEqual(MeshPhotoTexturer.blurPenalty(0), 1, accuracy: 0.001)
-        XCTAssertEqual(MeshPhotoTexturer.blurPenalty(6), 2, accuracy: 0.001)
-        XCTAssertEqual(MeshPhotoTexturer.blurPenalty(12), 5, accuracy: 0.001)
-        XCTAssertGreaterThan(MeshPhotoTexturer.blurPenalty(13.4), 5)
+        XCTAssertEqual(MeshPhotoTexturer.blurPenalty(6), 4, accuracy: 0.001)
+        XCTAssertEqual(MeshPhotoTexturer.blurPenalty(12), 25, accuracy: 0.001)
+        XCTAssertGreaterThan(MeshPhotoTexturer.blurPenalty(13.4), 25)
     }
 
     func testGainsEvenOutABrighterPhoto() {

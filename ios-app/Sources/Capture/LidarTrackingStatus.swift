@@ -73,6 +73,30 @@ struct LidarMotionSpeed {
     static let paceFastPx: Float = 6
     static let paceOkPx: Float = 4
 
+    static let holdNoteAfterS: TimeInterval = 1
+    static let holdNoteRestS: TimeInterval = 6
+
+    static func showsHoldNote(heldForS: TimeInterval, sinceHiddenS: TimeInterval = .infinity) -> Bool {
+        heldForS.isFinite && heldForS >= holdNoteAfterS && sinceHiddenS >= holdNoteRestS
+    }
+
+    static func keepsHeldCandidate(bestBlurPx: Float?, blurPx: Float) -> Bool {
+        guard let bestBlurPx else { return true }
+        return blurPx < bestBlurPx
+    }
+
+    static func usesHeldCandidate(bestBlurPx: Float?, blurPx: Float) -> Bool {
+        guard let bestBlurPx else { return false }
+        return bestBlurPx < blurPx
+    }
+
+    static func holdEnd(releasing: Bool, movedFar: Bool, waitedS: TimeInterval) -> String {
+        if releasing { return "room_end" }
+        if movedFar { return "moved_far" }
+        if waitedS >= steadyWaitLimitS { return "timed_out" }
+        return "steady"
+    }
+
     static func holdsKeyframe(steady: Bool, blurPx: Float = 0, secondsSinceLastKeyframe: TimeInterval, movedFar: Bool = false) -> Bool {
         (!steady || blurPx > gateBlurPx) && secondsSinceLastKeyframe < steadyWaitLimitS && !movedFar
     }
@@ -137,6 +161,114 @@ struct LidarMotionSpeed {
         let sorted = values.filter(\.isFinite).sorted()
         guard !sorted.isEmpty else { return 0 }
         return sorted[sorted.count / 2]
+    }
+}
+
+enum LidarHeatPlan {
+    static let normalDepthOnlyIntervalS: TimeInterval = 0.2
+    static let hotDepthOnlyIntervalS: TimeInterval = 0.5
+    static let normalMeshIntervalS: TimeInterval = 10
+    static let hotMeshIntervalS: TimeInterval = 20
+
+    static func isHot(_ state: ProcessInfo.ThermalState) -> Bool {
+        state == .serious || state == .critical
+    }
+
+    static func isWarm(_ state: ProcessInfo.ThermalState) -> Bool {
+        state != .nominal
+    }
+
+    static func depthOnlyIntervalS(eased: Bool) -> TimeInterval {
+        eased ? hotDepthOnlyIntervalS : normalDepthOnlyIntervalS
+    }
+
+    static func meshIntervalS(eased: Bool) -> TimeInterval {
+        eased ? hotMeshIntervalS : normalMeshIntervalS
+    }
+
+    static func cpuPercent(cpuSeconds: Double, wallSeconds: Double) -> Double? {
+        guard cpuSeconds.isFinite, wallSeconds.isFinite, wallSeconds > 0, cpuSeconds >= 0 else { return nil }
+        return cpuSeconds / wallSeconds * 100
+    }
+
+    static func name(_ state: Int) -> String {
+        switch state {
+        case 0: return "nominal"
+        case 1: return "fair"
+        case 2: return "serious"
+        case 3: return "critical"
+        default: return "unknown"
+        }
+    }
+}
+
+struct LidarThermalEvent: Codable, Equatable, Sendable {
+    var atS: Double
+    var state: Int
+    var cpuPercent: Double?
+    var batteryPercent: Int?
+    var charging: Bool?
+    var lowPowerMode: Bool
+    var keyframes: Int
+    var depthOnlyFrames: Int
+    var highResFrames: Int
+    var eased: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case atS = "at_s"
+        case state
+        case cpuPercent = "cpu_percent"
+        case batteryPercent = "battery_percent"
+        case charging
+        case lowPowerMode = "low_power_mode"
+        case keyframes
+        case depthOnlyFrames = "depth_only_frames"
+        case highResFrames = "high_res_frames"
+        case eased
+    }
+}
+
+enum LidarHighResPlan {
+    static let maxPerRoom = 60
+    static let minDistanceM: Float = 1.0
+    static let minTurnDeg: Float = 35
+    static let minIntervalS: TimeInterval = 1.5
+    static let failuresToStop = 3
+    static let maxBytesPerCapture: Int64 = 150 * 1024 * 1024
+    static let referenceWidth: Float = 1920
+
+    static func skipReason(taken: Int, failures: Int, inFlight: Bool, hot: Bool, lowStorage: Bool, sharp: Bool, secondsSinceLast: TimeInterval, movedEnough: Bool, captureBytes: Int64 = 0) -> String? {
+        if failures >= failuresToStop { return "stopped_after_failures" }
+        if taken >= maxPerRoom { return "room_limit" }
+        if captureBytes >= maxBytesPerCapture { return "capture_size_limit" }
+        if hot { return "hot" }
+        if lowStorage { return "low_storage" }
+        if inFlight { return "busy" }
+        if !sharp { return "moving" }
+        if secondsSinceLast < minIntervalS || !movedEnough { return "too_close" }
+        return nil
+    }
+
+    static func counted(_ reason: String) -> Bool {
+        reason != "moving" && reason != "too_close"
+    }
+
+    static let fovTolerance: Float = 0.03
+    static let centreTolerance: Float = 0.1
+
+    static func mismatch(highResFx: Float, highResCx: Float, highResCy: Float, highResWidth: Float, highResHeight: Float, videoFx: Float, videoWidth: Float) -> String? {
+        guard highResWidth > 0, highResHeight > 0, videoWidth > 0, highResFx > 0, videoFx > 0 else { return "intrinsics_missing" }
+        if abs(highResCx / highResWidth - 0.5) > centreTolerance || abs(highResCy / highResHeight - 0.5) > centreTolerance { return "intrinsics_off_centre" }
+        let high = highResFx / highResWidth
+        let video = videoFx / videoWidth
+        if abs(high - video) / video > fovTolerance { return "fov_differs" }
+        return nil
+    }
+
+    static func referenceBlurPx(_ blurPx: Float?, imageWidth: Float) -> Float? {
+        guard let blurPx, blurPx.isFinite else { return nil }
+        guard imageWidth.isFinite, imageWidth > 0 else { return blurPx }
+        return blurPx * referenceWidth / imageWidth
     }
 }
 
@@ -221,17 +353,36 @@ struct LidarPauseWatch {
     }
 }
 
+struct LidarStairsHint: Equatable {
+    static let showSeconds: TimeInterval = 10
+    private(set) var shownAt: TimeInterval?
+
+    mutating func update(stairsFound: Bool, at now: TimeInterval) -> Bool {
+        if shownAt == nil, stairsFound { shownAt = now }
+        guard let shownAt else { return false }
+        return now - shownAt < Self.showSeconds
+    }
+
+    mutating func reset() {
+        shownAt = nil
+    }
+}
+
 @MainActor
 final class LidarRecordingStatus: ObservableObject {
     @Published private(set) var pausedReason: LidarSkipReason?
     @Published private(set) var storageNote: String?
     @Published private(set) var heatNote: String?
     @Published private(set) var blurNote: String?
+    @Published private(set) var stairsNote: String?
+    @Published private(set) var holdNote: String?
     @Published private(set) var paceFast = false
     @Published private(set) var paceRatio: Float?
     private var watch = LidarPauseWatch()
 
     nonisolated static let slowDownText = "Turn slower for sharp photos."
+    nonisolated static let holdStillText = "Hold still for a moment for a sharp photo."
+    nonisolated static let stairsText = "Stairs found. Stand at the top and point the phone slowly down the steps and along the railing."
     nonisolated static let paceText = "Slow down"
     nonisolated static let paceOkText = "Pan speed"
 
@@ -248,6 +399,8 @@ final class LidarRecordingStatus: ObservableObject {
         if pausedReason != nil { pausedReason = nil }
         if heatNote != nil { heatNote = nil }
         if blurNote != nil { blurNote = nil }
+        if stairsNote != nil { stairsNote = nil }
+        if holdNote != nil { holdNote = nil }
         if paceFast { paceFast = false }
         if paceRatio != nil { paceRatio = nil }
     }
@@ -262,6 +415,14 @@ final class LidarRecordingStatus: ObservableObject {
 
     func setBlurNote(_ note: String?) {
         if note != blurNote { blurNote = note }
+    }
+
+    func setHoldNote(_ note: String?) {
+        if note != holdNote { holdNote = note }
+    }
+
+    func setStairsNote(_ note: String?) {
+        if note != stairsNote { stairsNote = note }
     }
 
     func setStorageNote(_ note: String?) {
@@ -364,9 +525,17 @@ struct LidarRecordingPausedBanner: View {
                 line(note, icon: "thermometer")
                     .accessibilityIdentifier("capture.lidarHeat")
             }
-            if let note = status.blurNote, status.pausedReason == nil {
+            if let note = status.holdNote, status.pausedReason == nil {
+                line(note, icon: "hand.raised.fill")
+                    .accessibilityIdentifier("capture.lidarHoldStill")
+            }
+            if let note = status.blurNote, status.pausedReason == nil, status.holdNote == nil {
                 line(note, icon: "tortoise.fill")
                     .accessibilityIdentifier("capture.lidarSlowDown")
+            }
+            if let note = status.stairsNote, status.pausedReason == nil {
+                line(note, icon: "figure.stairs")
+                    .accessibilityIdentifier("capture.lidarStairs")
             }
             if let ratio = status.paceRatio, status.pausedReason == nil {
                 LidarPaceGauge(ratio: ratio, fast: status.paceFast)

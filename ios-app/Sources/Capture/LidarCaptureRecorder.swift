@@ -37,6 +37,9 @@ struct LidarCaptureStats: Codable, Equatable {
     var lowestFreeDiskMB: Int?
     var poseResets: Int?
     var poseResetEvents: [LidarPoseReset]?
+    var highResFrames: Int?
+    var highResBytes: Int64?
+    var thermalEvents: [LidarThermalEvent]?
 
     var totalBytes: Int64 { frameBytes + meshBytes + (depthOnlyBytes ?? 0) }
 
@@ -61,6 +64,9 @@ struct LidarCaptureStats: Codable, Equatable {
         case lowestFreeDiskMB = "lowest_free_disk_mb"
         case poseResets = "pose_resets"
         case poseResetEvents = "pose_reset_events"
+        case highResFrames = "high_res_frames"
+        case highResBytes = "high_res_bytes"
+        case thermalEvents = "thermal_events"
     }
 }
 
@@ -68,6 +74,11 @@ struct LidarSessionConfigReport: Codable, Equatable {
     var sceneDepth: Bool
     var smoothedSceneDepth: Bool
     var sceneReconstruction: String
+    var videoWidth: Int? = nil
+    var videoHeight: Int? = nil
+    var videoFps: Int? = nil
+    var fourKAvailable: Bool? = nil
+    var highResRecommended: Bool? = nil
 
     static let settleLimitS: TimeInterval = 10
 
@@ -83,6 +94,11 @@ struct LidarSessionConfigReport: Codable, Equatable {
         case sceneDepth = "scene_depth"
         case smoothedSceneDepth = "smoothed_scene_depth"
         case sceneReconstruction = "scene_reconstruction"
+        case videoWidth = "video_width"
+        case videoHeight = "video_height"
+        case videoFps = "video_fps"
+        case fourKAvailable = "four_k_available"
+        case highResRecommended = "high_res_recommended"
     }
 }
 
@@ -103,6 +119,20 @@ struct LidarRoomRunReport: Codable, Equatable {
     var medianExposureMs: Double? = nil
     var heldKeyframes: Int? = nil
     var heldStillBlurry: Int? = nil
+    var heldSharperKept: Int? = nil
+    var holdEnds: [String: Int]? = nil
+    var holdNoteShown: Int? = nil
+    var medianLightLumens: Double? = nil
+    var medianSubjectDistanceM: Double? = nil
+    var highResTaken: Int? = nil
+    var highResFailed: Int? = nil
+    var highResSkipped: [String: Int]? = nil
+    var worstThermalState: Int? = nil
+    var secondsWarm: Double? = nil
+    var secondsHot: Double? = nil
+    var averageCpuPercent: Double? = nil
+    var peakCpuPercent: Double? = nil
+    var secondsEased: Double? = nil
 
     var meshGrew: Bool { newMeshAnchors > 0 || meshFacesMax > meshFacesAtStart }
 
@@ -123,6 +153,20 @@ struct LidarRoomRunReport: Codable, Equatable {
         case medianExposureMs = "median_exposure_ms"
         case heldKeyframes = "held_keyframes"
         case heldStillBlurry = "held_still_blurry"
+        case heldSharperKept = "held_sharper_kept"
+        case holdEnds = "hold_ends"
+        case holdNoteShown = "hold_note_shown"
+        case medianLightLumens = "median_light_lumens"
+        case medianSubjectDistanceM = "median_subject_distance_m"
+        case highResTaken = "high_res_taken"
+        case highResFailed = "high_res_failed"
+        case highResSkipped = "high_res_skipped"
+        case worstThermalState = "worst_thermal_state"
+        case secondsWarm = "seconds_warm"
+        case secondsHot = "seconds_hot"
+        case averageCpuPercent = "average_cpu_percent"
+        case peakCpuPercent = "peak_cpu_percent"
+        case secondsEased = "seconds_eased"
     }
 }
 
@@ -197,6 +241,28 @@ struct LidarKeyframe {
     var linearMPerS: Float = 0
     var exposureS: Double = 0
     var blurPx: Float = 0
+    var lightLumens: Float? = nil
+    var subjectDistanceM: Float? = nil
+    var holdEnd: String? = nil
+    var heldS: Double? = nil
+    var fromHeld = false
+    var highRes = false
+}
+
+struct LidarHeldKeyframe {
+    let image: CIImage
+    let imageWidth: Int
+    let imageHeight: Int
+    let depthData: ARDepthData?
+    let pose: simd_float4x4
+    let intrinsics: simd_float3x3
+    let timestamp: TimeInterval
+    let motionDegPerS: Float
+    let linearMPerS: Float
+    let exposureS: Double
+    let blurPx: Float
+    let lightLumens: Float?
+    let subjectDistanceM: Float?
 }
 
 struct LidarKeyframeWrite {
@@ -243,7 +309,7 @@ final class LidarCaptureRecorder {
     static let depthFramesFolder = "depth_frames"
     static let depthOnlyMinDistanceM: Float = 0.1
     static let depthOnlyMinTurnDeg: Float = 5
-    static let depthOnlyMinIntervalS: TimeInterval = 0.1
+    static let depthOnlyMinIntervalS: TimeInterval = LidarHeatPlan.normalDepthOnlyIntervalS
 
     private(set) var directory: URL?
     private(set) var manifest: LidarCaptureManifest?
@@ -286,9 +352,37 @@ final class LidarCaptureRecorder {
     private var roomStartFrames = 0
     private var roomBlurs: [Float] = []
     private var slowDownShown = 0
+    private var stairsHint = LidarStairsHint()
     private var roomExposures: [Double] = []
     private var keyframeHeld = false
     private var releasingHeldKeyframe = false
+    private var bestHeld: LidarHeldKeyframe?
+    private var heldSince: TimeInterval?
+    private var roomHeldBestKept = 0
+    private var roomHoldEnds: [String: Int] = [:]
+    private var roomHoldNoteShown = 0
+    private var roomLights: [Float] = []
+    private var roomDistances: [Float] = []
+    private var highResInFlight = false
+    private var lastHighResPose: simd_float4x4?
+    private var lastHighResAt: TimeInterval = -.infinity
+    private var roomHighResTaken = 0
+    private var roomHighResFailures = 0
+    private var roomHighResSkips: [String: Int] = [:]
+    private var highResWarmedUp = false
+    private var videoFxPerWidth: (fx: Float, width: Float)?
+    private var holdNoteHiddenAt: TimeInterval = -.infinity
+    private var heatEased = false
+    private var lastThermalState: Int?
+    private var lastCpuClock: clock_t?
+    private var lastCpuAt: Date?
+    private var roomWorstThermal = 0
+    private var roomSecondsWarm: Double = 0
+    private var roomSecondsHot: Double = 0
+    private var roomSecondsEased: Double = 0
+    private var roomCpuSum: Double = 0
+    private var roomCpuSamples = 0
+    private var roomCpuPeak: Double = 0
     private var lastPaceHapticAt: TimeInterval = -.infinity
     private var paceBlur: Float = 0
     private let paceHaptic = UIImpactFeedbackGenerator(style: .light)
@@ -359,8 +453,36 @@ final class LidarCaptureRecorder {
         paceBlur = 0
         roomBlurs = []
         slowDownShown = 0
+        stairsHint.reset()
         roomExposures = []
         keyframeHeld = false
+        bestHeld = nil
+        heldSince = nil
+        roomHeldBestKept = 0
+        roomHoldEnds = [:]
+        roomHoldNoteShown = 0
+        roomLights = []
+        roomDistances = []
+        highResInFlight = false
+        lastHighResPose = nil
+        lastHighResAt = -.infinity
+        roomHighResTaken = 0
+        roomHighResFailures = 0
+        roomHighResSkips = [:]
+        highResWarmedUp = false
+        videoFxPerWidth = nil
+        holdNoteHiddenAt = -.infinity
+        lastThermalState = nil
+        lastCpuClock = nil
+        lastCpuAt = nil
+        roomWorstThermal = 0
+        roomSecondsWarm = 0
+        roomSecondsHot = 0
+        roomSecondsEased = 0
+        roomCpuSum = 0
+        roomCpuSamples = 0
+        roomCpuPeak = 0
+        UIDevice.current.isBatteryMonitoringEnabled = true
         roomHeldKeyframes = 0
         roomHeldStillBlurry = 0
         roomFirstKeyframe = frameIndex + 1
@@ -572,7 +694,7 @@ final class LidarCaptureRecorder {
             manifest?.stats.sceneDepthSeen = true
         }
         let now = frame.timestamp
-        if !meshAnchors.isEmpty, !meshWriteInFlight, now - lastMeshAt >= Self.meshSnapshotIntervalS {
+        if !meshAnchors.isEmpty, !meshWriteInFlight, now - lastMeshAt >= LidarHeatPlan.meshIntervalS(eased: heatEased) {
             lastMeshAt = now
             snapshotMesh(meshAnchors, at: now)
         }
@@ -591,6 +713,7 @@ final class LidarCaptureRecorder {
             var events = manifest?.stats.poseResetEvents ?? []
             events.append(LidarPoseReset(room: manifest?.roomRuns ?? 0, atS: elapsed, roomFirstKeyframe: roomFirstKeyframe, firstKeyframeAfter: frameIndex + 1, roomFirstDepthFrame: roomFirstDepthFrame, firstDepthFrameAfter: depthIndex + 1))
             manifest?.stats.poseResetEvents = events
+            bestHeld = nil
             DiagnosticsLog.shared.record(String(format: "LiDAR position reset accepted at %.1f s after %ld jumped frames", elapsed, jumpsBefore), category: .state)
         }
         if let reason = LidarSkipReason.tracking(frame.camera.trackingState) {
@@ -720,12 +843,28 @@ final class LidarCaptureRecorder {
                 report.medianExposureMs = Double(LidarMotionSpeed.median(roomExposures.map { Float($0 * 1000) }))
                 report.heldKeyframes = roomHeldKeyframes
                 report.heldStillBlurry = roomHeldStillBlurry
+                report.heldSharperKept = roomHeldBestKept
+                report.holdEnds = roomHoldEnds
+                report.holdNoteShown = roomHoldNoteShown
+                if !roomLights.isEmpty { report.medianLightLumens = Double(LidarMotionSpeed.median(roomLights)) }
+                if !roomDistances.isEmpty { report.medianSubjectDistanceM = Double(LidarMotionSpeed.median(roomDistances)) }
+            }
+            report.highResTaken = roomHighResTaken
+            report.highResFailed = roomHighResFailures
+            report.highResSkipped = roomHighResSkips
+            report.worstThermalState = roomWorstThermal
+            report.secondsWarm = roomSecondsWarm.rounded()
+            report.secondsHot = roomSecondsHot.rounded()
+            report.secondsEased = roomSecondsEased.rounded()
+            if roomCpuSamples > 0 {
+                report.averageCpuPercent = (roomCpuSum / Double(roomCpuSamples)).rounded()
+                report.peakCpuPercent = roomCpuPeak.rounded()
             }
             if let started { report.durationS = Date().timeIntervalSince(started) }
         }
         if let report = manifest?.roomReports?.last {
             DiagnosticsLog.shared.record(
-                "LiDAR room \(report.room): mesh \(report.configAtEnd?.sceneReconstruction ?? report.configAfter?.sceneReconstruction ?? "unknown"), \(report.newMeshAnchors) new mesh pieces, triangles \(report.meshFacesAtStart) to \(report.meshFacesMax), depth \(report.depthSeen ? "yes" : "no"), \(report.keyframes) keyframes, \(report.blurryKeyframes ?? 0) with blur above \(Int(LidarMotionSpeed.blurryPx)) px, median blur \(String(format: "%.1f", report.medianBlurPx ?? 0)) px, median exposure \(String(format: "%.1f", report.medianExposureMs ?? 0)) ms, \(report.heldKeyframes ?? 0) waited for a steadier moment, \(report.heldStillBlurry ?? 0) still blurry when the wait ended",
+                "LiDAR room \(report.room): mesh \(report.configAtEnd?.sceneReconstruction ?? report.configAfter?.sceneReconstruction ?? "unknown"), \(report.newMeshAnchors) new mesh pieces, triangles \(report.meshFacesAtStart) to \(report.meshFacesMax), depth \(report.depthSeen ? "yes" : "no"), \(report.keyframes) keyframes, \(report.blurryKeyframes ?? 0) with blur above \(Int(LidarMotionSpeed.blurryPx)) px, median blur \(String(format: "%.1f", report.medianBlurPx ?? 0)) px, median exposure \(String(format: "%.1f", report.medianExposureMs ?? 0)) ms, \(report.heldKeyframes ?? 0) waited for a steadier moment, \(report.heldStillBlurry ?? 0) still blurry when the wait ended, \(report.heldSharperKept ?? 0) used a sharper frame from the wait, wait ends \(report.holdEnds ?? [:]), hold still note \(report.holdNoteShown ?? 0) time(s), median light \(String(format: "%.0f", report.medianLightLumens ?? 0)) lm, median subject distance \(String(format: "%.2f", report.medianSubjectDistanceM ?? 0)) m, high resolution photos \(report.highResTaken ?? 0) taken, \(report.highResFailed ?? 0) failed, skipped \(report.highResSkipped ?? [:]), hottest \(LidarHeatPlan.name(report.worstThermalState ?? 0)), \(Int(report.secondsWarm ?? 0)) s warm, \(Int(report.secondsHot ?? 0)) s hot, \(Int(report.secondsEased ?? 0)) s with less work for heat, CPU average \(Int(report.averageCpuPercent ?? 0))% peak \(Int(report.peakCpuPercent ?? 0))%",
                 category: .state
             )
         }
@@ -769,6 +908,33 @@ final class LidarCaptureRecorder {
         }
     }
 
+    func noteStairs(found: Bool) {
+        updateStairsNote(found: found)
+    }
+
+    private func updateStairsNote(found: Bool) {
+        let firstTime = found && stairsHint.shownAt == nil
+        let show = stairsHint.update(stairsFound: found, at: ProcessInfo.processInfo.systemUptime)
+        if firstTime {
+            DiagnosticsLog.shared.record("Stairs tip shown: RoomPlan found stairs in this room", category: .state)
+        }
+        let showing = status.stairsNote != nil
+        guard show != showing else { return }
+        status.setStairsNote(show ? vuuroLocalized(LidarRecordingStatus.stairsText) : nil)
+    }
+
+    private func updateHoldNote(heldForS: TimeInterval, at now: TimeInterval) {
+        let showing = status.holdNote != nil
+        let show = showing ? heldForS > 0 : LidarMotionSpeed.showsHoldNote(heldForS: heldForS, sinceHiddenS: now - holdNoteHiddenAt)
+        guard show != showing else { return }
+        status.setHoldNote(show ? vuuroLocalized(LidarRecordingStatus.holdStillText) : nil)
+        if show {
+            roomHoldNoteShown += 1
+        } else {
+            holdNoteHiddenAt = now
+        }
+    }
+
     private func updateSlowDownCue() {
         let showing = status.blurNote != nil
         let show = LidarMotionSpeed.slowDownCue(recentBlurPx: Array(roomBlurs.suffix(LidarMotionSpeed.slowDownWindow)), showing: showing)
@@ -781,6 +947,9 @@ final class LidarCaptureRecorder {
     }
 
     private func sampleKeyframe(_ frame: ARFrame, at now: TimeInterval, directory: URL, mark: GapMark) -> LidarSkipReason? {
+        if status.stairsNote != nil {
+            updateStairsNote(found: false)
+        }
         if status.blurNote != nil, LidarMotionSpeed.clearsSlowDownCue(steady: motion.steady, secondsSinceLastKeyframe: now - lastKeyframeAt) {
             status.setBlurNote(nil)
             DiagnosticsLog.shared.record("Turn slower cue hidden: the phone has been steady for \(Int(LidarMotionSpeed.slowDownClearAfterS)) s", category: .state)
@@ -791,28 +960,165 @@ final class LidarCaptureRecorder {
         let depthData = Self.usableDepth(frame)
         let intrinsics = frame.camera.intrinsics
         let exposure = frame.camera.exposureDuration
-        let blur = LidarMotionSpeed.blurPixels(angularDegPerS: motion.angularDegPerS, linearMPerS: motion.linearMPerS, exposureS: exposure, focalPx: intrinsics[0][0], distanceM: depthData.flatMap { Self.centerDepthM($0.depthMap) } ?? LidarMotionSpeed.assumedDistanceM)
+        let subjectDistance = depthData.flatMap { Self.centerDepthM($0.depthMap) }
+        let light = frame.lightEstimate.map { Float($0.ambientIntensity) }
+        let blur = LidarMotionSpeed.blurPixels(angularDegPerS: motion.angularDegPerS, linearMPerS: motion.linearMPerS, exposureS: exposure, focalPx: intrinsics[0][0], distanceM: subjectDistance ?? LidarMotionSpeed.assumedDistanceM)
         let movedFar = lastPose.map { Self.movedEnough(from: $0, to: pose, distance: Self.keyframeHoldMaxDistanceM, turnDeg: Self.keyframeHoldMaxTurnDeg) } ?? true
         if !releasingHeldKeyframe, LidarMotionSpeed.holdsKeyframe(steady: motion.steady, blurPx: blur, secondsSinceLastKeyframe: now - lastKeyframeAt, movedFar: movedFar) {
             keyframeHeld = true
+            if LidarMotionSpeed.keepsHeldCandidate(bestBlurPx: bestHeld?.blurPx, blurPx: blur) {
+                let resolution = frame.camera.imageResolution
+                bestHeld = LidarHeldKeyframe(
+                    image: CIImage(cvPixelBuffer: frame.capturedImage),
+                    imageWidth: Int(resolution.width),
+                    imageHeight: Int(resolution.height),
+                    depthData: depthData,
+                    pose: pose,
+                    intrinsics: intrinsics,
+                    timestamp: now,
+                    motionDegPerS: motion.angularDegPerS,
+                    linearMPerS: motion.linearMPerS,
+                    exposureS: exposure,
+                    blurPx: blur,
+                    lightLumens: light,
+                    subjectDistanceM: subjectDistance
+                )
+            }
+            let since = heldSince ?? now
+            heldSince = since
+            updateHoldNote(heldForS: now - since, at: now)
             return .waiting
         }
         guard !frameWriteInFlight else {
             manifest?.stats.skippedBusyFrames += 1
             return .writerBusy
         }
-        lastPose = pose
+        let resolution = frame.camera.imageResolution
+        let held = keyframeHeld && LidarMotionSpeed.usesHeldCandidate(bestBlurPx: bestHeld?.blurPx, blurPx: blur) ? bestHeld : nil
+        let chosen = held ?? LidarHeldKeyframe(
+            image: CIImage(cvPixelBuffer: frame.capturedImage),
+            imageWidth: Int(resolution.width),
+            imageHeight: Int(resolution.height),
+            depthData: depthData,
+            pose: pose,
+            intrinsics: intrinsics,
+            timestamp: now,
+            motionDegPerS: motion.angularDegPerS,
+            linearMPerS: motion.linearMPerS,
+            exposureS: exposure,
+            blurPx: blur,
+            lightLumens: light,
+            subjectDistanceM: subjectDistance
+        )
+        let holdEnd = keyframeHeld ? LidarMotionSpeed.holdEnd(releasing: releasingHeldKeyframe, movedFar: movedFar, waitedS: now - lastKeyframeAt) : nil
+        let heldS = keyframeHeld ? heldSince.map { now - $0 } : nil
+        lastPose = chosen.pose
         lastKeyframeAt = now
         frameIndex += 1
         if keyframeHeld {
             roomHeldKeyframes += 1
-            if !motion.steady || blur > LidarMotionSpeed.gateBlurPx { roomHeldStillBlurry += 1 }
+            if chosen.blurPx > LidarMotionSpeed.gateBlurPx { roomHeldStillBlurry += 1 }
+            if held != nil { roomHeldBestKept += 1 }
+            if let holdEnd { roomHoldEnds[holdEnd, default: 0] += 1 }
             keyframeHeld = false
         }
-        let resolution = frame.camera.imageResolution
-        roomBlurs.append(blur)
+        bestHeld = nil
+        heldSince = nil
+        updateHoldNote(heldForS: 0, at: now)
+        videoFxPerWidth = (chosen.intrinsics[0][0], Float(chosen.imageWidth))
+        roomBlurs.append(chosen.blurPx)
         updateSlowDownCue()
-        roomExposures.append(exposure)
+        roomExposures.append(chosen.exposureS)
+        if let lightLumens = chosen.lightLumens { roomLights.append(lightLumens) }
+        if let subjectDistanceM = chosen.subjectDistanceM { roomDistances.append(subjectDistanceM) }
+        let keyframe = LidarKeyframe(
+            index: frameIndex,
+            image: chosen.image,
+            imageWidth: chosen.imageWidth,
+            imageHeight: chosen.imageHeight,
+            depthData: chosen.depthData,
+            transform: Self.flatten(chosen.pose),
+            intrinsics: [chosen.intrinsics[0][0], chosen.intrinsics[1][1], chosen.intrinsics[2][0], chosen.intrinsics[2][1]],
+            timestamp: chosen.timestamp,
+            tracking: "normal",
+            motionDegPerS: chosen.motionDegPerS,
+            linearMPerS: chosen.linearMPerS,
+            exposureS: chosen.exposureS,
+            blurPx: chosen.blurPx,
+            lightLumens: chosen.lightLumens,
+            subjectDistanceM: chosen.subjectDistanceM,
+            holdEnd: holdEnd,
+            heldS: heldS,
+            fromHeld: held != nil
+        )
+        frameWriteInFlight = true
+        let writer = self.writer
+        Task { [weak self] in
+            let result = await writer.writeKeyframe(keyframe, to: directory.appendingPathComponent(Self.framesFolder, isDirectory: true))
+            self?.frameWriteFinished(result, mark: mark)
+        }
+        considerHighRes(sharp: !releasingHeldKeyframe && held == nil && motion.steady && chosen.blurPx <= LidarMotionSpeed.gateBlurPx, pose: pose, at: now, directory: directory)
+        return nil
+    }
+
+    private func considerHighRes(sharp: Bool, pose: simd_float4x4, at now: TimeInterval, directory: URL) {
+        guard let session else { return }
+        let moved = lastHighResPose.map { Self.movedEnough(from: $0, to: pose, distance: LidarHighResPlan.minDistanceM, turnDeg: LidarHighResPlan.minTurnDeg) } ?? true
+        let hot = LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState)
+        let lowStorage = storageLevel != .ok
+        if let reason = LidarHighResPlan.skipReason(taken: roomHighResTaken, failures: roomHighResFailures, inFlight: highResInFlight, hot: hot, lowStorage: lowStorage, sharp: sharp, secondsSinceLast: now - lastHighResAt, movedEnough: moved, captureBytes: manifest?.stats.highResBytes ?? 0) {
+            if LidarHighResPlan.counted(reason) { roomHighResSkips[reason, default: 0] += 1 }
+            return
+        }
+        highResInFlight = true
+        lastHighResAt = now
+        let resets = manifest?.stats.poseResets ?? 0
+        let room = manifest?.roomRuns ?? 0
+        session.captureHighResolutionFrame { [weak self] frame, error in
+            Task { @MainActor in
+                self?.highResCaptured(frame, error: error, resets: resets, room: room, directory: directory)
+            }
+        }
+    }
+
+    private func highResCaptured(_ frame: ARFrame?, error: Error?, resets: Int, room: Int, directory: URL) {
+        guard let frame else {
+            highResInFlight = false
+            roomHighResFailures += 1
+            DiagnosticsLog.shared.record("High resolution photo failed (\(roomHighResFailures) in this room): \(error?.localizedDescription ?? "no frame returned")", category: .state)
+            if roomHighResFailures == LidarHighResPlan.failuresToStop {
+                DiagnosticsLog.shared.record("High resolution photos stopped for this room after \(LidarHighResPlan.failuresToStop) failures", category: .state)
+            }
+            return
+        }
+        guard pollTask != nil, manifest?.roomRuns == room, (manifest?.stats.poseResets ?? 0) == resets, LidarSkipReason.tracking(frame.camera.trackingState) == nil else {
+            highResInFlight = false
+            roomHighResSkips["dropped_position_changed", default: 0] += 1
+            return
+        }
+        let pose = frame.camera.transform
+        let intrinsics = frame.camera.intrinsics
+        let resolution = frame.camera.imageResolution
+        guard highResWarmedUp else {
+            highResWarmedUp = true
+            highResInFlight = false
+            roomHighResSkips["first_photo_warm_up", default: 0] += 1
+            return
+        }
+        if let video = videoFxPerWidth, let problem = LidarHighResPlan.mismatch(highResFx: intrinsics[0][0], highResCx: intrinsics[2][0], highResCy: intrinsics[2][1], highResWidth: Float(resolution.width), highResHeight: Float(resolution.height), videoFx: video.fx, videoWidth: video.width) {
+            highResInFlight = false
+            roomHighResFailures += 1
+            roomHighResSkips[problem, default: 0] += 1
+            DiagnosticsLog.shared.record("High resolution photo left out (\(problem)): \(Int(resolution.width))x\(Int(resolution.height)) fx \(intrinsics[0][0]) cx \(intrinsics[2][0]) cy \(intrinsics[2][1]), video fx \(video.fx) at width \(Int(video.width))", category: .state)
+            return
+        }
+        let exposure = frame.camera.exposureDuration
+        let depthData = Self.usableDepth(frame)
+        let subjectDistance = depthData.flatMap { Self.centerDepthM($0.depthMap) }
+        let blur = LidarMotionSpeed.blurPixels(angularDegPerS: motion.angularDegPerS, linearMPerS: motion.linearMPerS, exposureS: exposure, focalPx: intrinsics[0][0], distanceM: subjectDistance ?? LidarMotionSpeed.assumedDistanceM)
+        frameIndex += 1
+        lastHighResPose = pose
+        roomHighResTaken += 1
         let keyframe = LidarKeyframe(
             index: frameIndex,
             image: CIImage(cvPixelBuffer: frame.capturedImage),
@@ -821,24 +1127,41 @@ final class LidarCaptureRecorder {
             depthData: depthData,
             transform: Self.flatten(pose),
             intrinsics: [intrinsics[0][0], intrinsics[1][1], intrinsics[2][0], intrinsics[2][1]],
-            timestamp: now,
+            timestamp: frame.timestamp,
             tracking: "normal",
             motionDegPerS: motion.angularDegPerS,
             linearMPerS: motion.linearMPerS,
             exposureS: exposure,
-            blurPx: blur
+            blurPx: blur,
+            lightLumens: frame.lightEstimate.map { Float($0.ambientIntensity) },
+            subjectDistanceM: subjectDistance,
+            highRes: true
         )
-        frameWriteInFlight = true
         let writer = self.writer
         Task { [weak self] in
             let result = await writer.writeKeyframe(keyframe, to: directory.appendingPathComponent(Self.framesFolder, isDirectory: true))
-            self?.frameWriteFinished(result, mark: mark)
+            self?.highResWriteFinished(result)
         }
-        return nil
+    }
+
+    private func highResWriteFinished(_ result: Result<LidarKeyframeWrite, Error>) {
+        highResInFlight = false
+        switch result {
+        case .success(let write):
+            manifest?.stats.frames += 1
+            if write.hadDepth { manifest?.stats.depthFrames += 1 }
+            manifest?.stats.frameBytes += write.bytes
+            manifest?.stats.highResFrames = (manifest?.stats.highResFrames ?? 0) + 1
+            manifest?.stats.highResBytes = (manifest?.stats.highResBytes ?? 0) + write.bytes
+        case .failure(let error):
+            manifest?.stats.writeFailures += 1
+            roomHighResFailures += 1
+            DiagnosticsLog.shared.record("High resolution photo write failed: \(error.localizedDescription)", category: .error)
+        }
     }
 
     private func sampleDepthOnly(_ frame: ARFrame, at now: TimeInterval, directory: URL, mark: GapMark) -> LidarSkipReason? {
-        guard now - lastDepthAt >= Self.depthOnlyMinIntervalS else { return .waiting }
+        guard now - lastDepthAt >= LidarHeatPlan.depthOnlyIntervalS(eased: heatEased) else { return .waiting }
         guard !depthWriteInFlight else { return .writerBusy }
         let pose = frame.camera.transform
         if let lastDepthPose, !Self.movedEnough(from: lastDepthPose, to: pose, distance: Self.depthOnlyMinDistanceM, turnDeg: Self.depthOnlyMinTurnDeg) { return .notMoved }
@@ -938,9 +1261,11 @@ final class LidarCaptureRecorder {
     private func sampleHealth() {
         let now = Date()
         guard now.timeIntervalSince(lastHealthAt) >= Self.healthSampleIntervalS else { return }
+        let step = lastHealthAt == .distantPast ? 0 : min(now.timeIntervalSince(lastHealthAt), 5)
         lastHealthAt = now
         let thermalState = ProcessInfo.processInfo.thermalState
         let thermal = thermalState.rawValue
+        sampleHeat(thermalState, step: step, now: now)
         if thermal > (manifest?.stats.worstThermalState ?? 0) { manifest?.stats.worstThermalState = thermal }
         let heat = LidarRecordingStatus.heatNote(thermalState)
         if heat != nil, status.heatNote == nil {
@@ -952,6 +1277,52 @@ final class LidarCaptureRecorder {
             manifest?.stats.lowestFreeMemoryMB = freeMB
         }
         sampleStorage(now)
+    }
+
+    private func sampleHeat(_ state: ProcessInfo.ThermalState, step: TimeInterval, now: Date) {
+        let thermal = state.rawValue
+        roomWorstThermal = max(roomWorstThermal, thermal)
+        if LidarHeatPlan.isWarm(state) { roomSecondsWarm += step }
+        if LidarHeatPlan.isHot(state) { roomSecondsHot += step }
+        if heatEased { roomSecondsEased += step }
+        let clockNow = clock()
+        var cpu: Double?
+        if let lastCpuClock, let lastCpuAt, clockNow >= lastCpuClock {
+            cpu = LidarHeatPlan.cpuPercent(cpuSeconds: Double(clockNow - lastCpuClock) / Double(CLOCKS_PER_SEC), wallSeconds: now.timeIntervalSince(lastCpuAt))
+        }
+        lastCpuClock = clockNow
+        lastCpuAt = now
+        if let cpu {
+            roomCpuSum += cpu
+            roomCpuSamples += 1
+            roomCpuPeak = max(roomCpuPeak, cpu)
+        }
+        let eased = LidarHeatPlan.isHot(state)
+        let easedChanged = eased != heatEased
+        heatEased = eased
+        guard thermal != lastThermalState || easedChanged else { return }
+        let first = lastThermalState == nil
+        lastThermalState = thermal
+        if first && !LidarHeatPlan.isWarm(state) { return }
+        let device = UIDevice.current
+        let battery = device.batteryLevel >= 0 ? Int((device.batteryLevel * 100).rounded()) : nil
+        let charging: Bool? = device.batteryState == .unknown ? nil : (device.batteryState == .charging || device.batteryState == .full)
+        let event = LidarThermalEvent(
+            atS: (startedAt.map { now.timeIntervalSince($0) } ?? 0).rounded(),
+            state: thermal,
+            cpuPercent: cpu.map { $0.rounded() },
+            batteryPercent: battery,
+            charging: charging,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+            keyframes: frameIndex,
+            depthOnlyFrames: depthIndex,
+            highResFrames: manifest?.stats.highResFrames ?? 0,
+            eased: eased
+        )
+        var events = manifest?.stats.thermalEvents ?? []
+        events.append(event)
+        manifest?.stats.thermalEvents = events
+        DiagnosticsLog.shared.record("LiDAR heat \(LidarHeatPlan.name(thermal)) at \(Int(event.atS)) s: CPU \(cpu.map { "\(Int($0))%" } ?? "not known"), battery \(battery.map { "\($0)%" } ?? "not known"), charging \(charging.map { $0 ? "yes" : "no" } ?? "not known"), Low Power Mode \(event.lowPowerMode ? "on" : "off"), \(frameIndex) photos, \(depthIndex) depth frames, \(event.highResFrames) high resolution\(easedChanged ? (eased ? ", less work for heat on: depth every \(LidarHeatPlan.hotDepthOnlyIntervalS) s, mesh every \(Int(LidarHeatPlan.hotMeshIntervalS)) s, no high resolution photos" : ", less work for heat off") : "")", category: .state)
     }
 
     private func sampleStorage(_ now: Date) {
@@ -1023,10 +1394,16 @@ final class LidarCaptureRecorder {
         } else {
             reconstruction = options.isEmpty ? "none" : "other"
         }
+        let format = configuration.videoFormat
         return LidarSessionConfigReport(
             sceneDepth: configuration.frameSemantics.contains(.sceneDepth),
             smoothedSceneDepth: configuration.frameSemantics.contains(.smoothedSceneDepth),
-            sceneReconstruction: reconstruction
+            sceneReconstruction: reconstruction,
+            videoWidth: Int(format.imageResolution.width),
+            videoHeight: Int(format.imageResolution.height),
+            videoFps: format.framesPerSecond,
+            fourKAvailable: ARWorldTrackingConfiguration.recommendedVideoFormatFor4KResolution != nil,
+            highResRecommended: format.isRecommendedForHighResolutionFrameCapturing
         )
     }
 
@@ -1273,8 +1650,14 @@ actor LidarCaptureWriter {
                 "motion_deg_per_s": Double(keyframe.motionDegPerS),
                 "motion_m_per_s": Double(keyframe.linearMPerS),
                 "exposure_s": keyframe.exposureS,
-                "blur_px_estimate": Double(keyframe.blurPx)
+                "blur_px_estimate": Double(keyframe.blurPx),
+                "from_held": keyframe.fromHeld
             ]
+            if keyframe.highRes { meta["high_res"] = true }
+            if let lightLumens = keyframe.lightLumens { meta["light_lumens"] = Double(lightLumens) }
+            if let subjectDistanceM = keyframe.subjectDistanceM { meta["subject_distance_m"] = Double(subjectDistanceM) }
+            if let holdEnd = keyframe.holdEnd { meta["hold_end"] = holdEnd }
+            if let heldS = keyframe.heldS { meta["held_s"] = heldS }
             let depth = keyframe.depthData.flatMap(LidarCaptureRecorder.copyDepth)
             if let depth {
                 try depth.millimeters.write(to: framesDirectory.appendingPathComponent("\(stem).depth"), options: .atomic)

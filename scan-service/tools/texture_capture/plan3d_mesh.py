@@ -22,6 +22,7 @@ PARTITION_DENSITY = 0.35
 PARTITION_ROUNDS = 8
 PARTITION_TRIALS = 300
 PARTITION_MIN_SPAN = 0.8
+PARTITION_FLOOR_REACH = 0.8
 STAIRS_BIN = 0.1
 STAIRS_MIN_POINTS = 150
 STAIRS_BELOW = 0.3
@@ -294,6 +295,8 @@ def find_partitions(mesh, outline, level, height, boxes, seed=3):
             continue
         span = float(np.percentile(points3[near, 1], 95) - np.percentile(points3[near, 1], 5))
         if span < PARTITION_MIN_SPAN:
+            continue
+        if float(np.percentile(points3[near, 1], 5)) > level + PARTITION_FLOOR_REACH:
             continue
         segments.append((a, b))
     return segments

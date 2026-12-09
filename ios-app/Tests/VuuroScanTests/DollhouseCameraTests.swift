@@ -364,4 +364,13 @@ final class DollhouseCameraTests: XCTestCase {
         clear.transparency = 0
         XCTAssertFalse(DollhouseCamera.shows(clear))
     }
+
+    func testDraggingRightTurnsTheModelRightLikeDraggingDownTiltsItDown() {
+        let yaw: Float = 0.7
+        let turned = DollhouseCamera.turnedYaw(yaw, dragX: 50, sensitivity: DollhouseCamera.rotationSensitivity)
+        let before = SIMD2<Float>(cos(yaw), sin(yaw))
+        let after = SIMD2<Float>(cos(turned), sin(turned))
+        let screenRight = SIMD2<Float>(sin(yaw), -cos(yaw))
+        XCTAssertLessThan(simd_dot(after - before, screenRight), 0)
+    }
 }

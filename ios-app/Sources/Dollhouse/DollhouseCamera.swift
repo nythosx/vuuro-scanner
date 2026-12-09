@@ -217,7 +217,7 @@ final class DollhouseCamera: NSObject {
         let translation = Self.dominantAxis(gesture.translation(in: view))
         gesture.setTranslation(.zero, in: view)
         let sensitivity = Self.rotationSensitivity * Self.storedSpeed(Self.rotationSpeedKey, fallback: Self.defaultRotationSpeed)
-        yaw -= Float(translation.x) * sensitivity
+        yaw = Self.turnedYaw(yaw, dragX: Float(translation.x), sensitivity: sensitivity)
         pitch = Self.clampedPitch(pitch + Float(translation.y) * sensitivity)
         update()
         if gesture.state == .ended {
@@ -226,10 +226,14 @@ final class DollhouseCamera: NSObject {
                 stopInertia()
                 return
             }
-            yawVelocity = Self.clampedSpin(-Float(velocity.x) * sensitivity)
+            yawVelocity = Self.clampedSpin(Float(velocity.x) * sensitivity)
             pitchVelocity = 0
             startInertia()
         }
+    }
+
+    static func turnedYaw(_ yaw: Float, dragX: Float, sensitivity: Float) -> Float {
+        yaw + dragX * sensitivity
     }
 
     static func dominantAxis(_ translation: CGPoint) -> CGPoint {

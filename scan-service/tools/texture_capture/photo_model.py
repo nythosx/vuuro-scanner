@@ -193,7 +193,7 @@ def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_plan
     log(f"capture {capture_id}: {written} files unpacked, {skipped} already there")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     part = out + ".part"
-    cache = os.path.join(folder, f"scores{'-fill' if fill_planes else ''}{'-clean-ceil' if clean else ''}{'-struct' if structure_planes else ''}{'-' + str(max_frames) if max_frames else ''}.npz")
+    cache = os.path.join(folder, f"scores-{texture_capture.SCORE_VERSION}{'-fill' if fill_planes else ''}{'-clean-ceil' if clean else ''}{'-struct' if structure_planes else ''}{'-' + str(max_frames) if max_frames else ''}.npz")
     try:
         report = texture_capture.texture_capture(folder, part, max_frames, log=log, cache=cache, colour=colour, free_space=free_space, fill_planes=fill_planes, clean=clean, structure_planes=structure_planes, seam_cost=seam_cost)
         problem = glb_problem(part)

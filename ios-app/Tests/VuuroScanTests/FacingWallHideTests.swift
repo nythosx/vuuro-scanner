@@ -65,6 +65,26 @@ final class FacingWallHideTests: XCTestCase {
         XCTAssertEqual(split.slabs[front ?? -1], [[0, 1, 2], []])
     }
 
+    func testFurnitureAgainstTheWallStaysAndOnlyItsFaceOnTheWallIsHidden() throws {
+        let slabs = FacingWallHide.slabs(from: room())
+        let front = try XCTUnwrap(slabs.first { abs($0.mid.y) < 1e-5 })
+        let bedTop: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.1), SIMD3(2, 0.5, 0.1), SIMD3(1, 0.5, 0.4)]
+        let wardrobeSide: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.05), SIMD3(1, 0.5, 0.45), SIMD3(1, 1.5, 0.05)]
+        let wardrobeBack: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.1), SIMD3(2, 0.5, 0.1), SIMD3(1, 1.5, 0.1)]
+        let neighbourFront: [SIMD3<Float>] = [SIMD3(1, 0.5, -0.6), SIMD3(2, 0.5, -0.6), SIMD3(1, 1.5, -0.6)]
+        let cabinetFront: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.4), SIMD3(2, 0.5, 0.4), SIMD3(1, 1.5, 0.4)]
+        let wallOutside: [SIMD3<Float>] = [SIMD3(1, 0.5, -0.6), SIMD3(2, 0.5, -0.6), SIMD3(1, 1.5, -0.6)]
+        XCTAssertFalse(front.hides(bedTop, classId: 0))
+        XCTAssertFalse(front.hides(wardrobeSide, classId: 0))
+        XCTAssertTrue(front.hides(wardrobeBack, classId: 0))
+        XCTAssertFalse(front.hides(neighbourFront, classId: 4))
+        XCTAssertFalse(front.hides(cabinetFront, classId: 0))
+        XCTAssertFalse(front.hides(neighbourFront, classId: 0))
+        XCTAssertTrue(front.hides(wallOutside, classId: DepthMeshFusion.wallClass))
+        XCTAssertTrue(front.hides(bedTop, classId: DepthMeshFusion.windowClass))
+        XCTAssertFalse(front.hides(bedTop.map { $0 + SIMD3(0, 0, 0.5) }, classId: DepthMeshFusion.wallClass))
+    }
+
     func testNoFloorOutlineMeansNothingIsHidden() {
         let boxes = room().filter { $0.kind != "floor" }
         XCTAssertTrue(FacingWallHide.slabs(from: boxes).isEmpty)

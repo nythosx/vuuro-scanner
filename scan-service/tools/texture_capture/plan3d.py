@@ -879,23 +879,22 @@ def hole_corners(centre, axis, across, L, Wd):
     return np.array([centre + across * sx * Wd / 2 + axis * sz * L / 2 for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
 
 
-def build_stairs(geometry, boxes, outline, mesh):
-    holes = []
-    report = []
+def fit_stairs(boxes, outline, level, mesh):
+    fits = []
     handled = set()
     if mesh is None:
-        return holes, report, handled
+        return fits, handled
     outer = [tuple(p) for p in (outline if signed_area(outline) > 0 else outline[::-1])]
     for cluster in cluster_stairs(boxes):
         top_of_boxes = max(float(b["transform"][13]) + float(b["dimensions"][1]) / 2 for b in cluster["boxes"])
-        if top_of_boxes - geometry.level > 0.5:
+        if top_of_boxes - level > 0.5:
             continue
         for b in cluster["boxes"]:
             handled.add(id(b))
         seed = np.mean(np.array(cluster["corners"]), axis=0)
-        well = plan3d_mesh.stairwell(mesh, outline, geometry.level, seed)
+        well = plan3d_mesh.stairwell(mesh, outline, level, seed)
         if well is None:
-            report.append({"skipped": "no stairwell found in the mesh"})
+            fits.append({"skipped": "no stairwell found in the mesh"})
             continue
         centre, axis, across, L, Wd = well
         shrink = 0.0
@@ -908,36 +907,53 @@ def build_stairs(geometry, boxes, outline, mesh):
                 break
             shrink += 0.08
         if ring is None or L < 0.6 or Wd < 0.5:
-            report.append({"skipped": "the stairwell touches the room outline"})
+            fits.append({"skipped": "the stairwell touches the room outline"})
             continue
-        profile = plan3d_mesh.stairs_profile(mesh, centre, axis, across, L, Wd, geometry.level)
-        direction = profile["direction"]
+        profile = plan3d_mesh.stairs_profile(mesh, centre, axis, across, L, Wd, level)
         drop = profile["drop"]
         steps = int(clamp(round(drop / STAIR_STEP), 4, 18))
-        rise, run = drop / steps, L / steps
-        origin = np.array([centre[0], geometry.level, centre[1]])
-        right = np.array([across[0], 0.0, across[1]])
-        front = np.array([axis[0], 0.0, axis[1]])
-        parts = stair_blocks(L, Wd, steps, rise, run, direction, -drop)
-        wall = 0.08
-        low_end = direction * L / 2
-        side = [
-            (-Wd / 2 - wall, -Wd / 2, -drop, -0.005, -L / 2, L / 2, 0.9),
-            (Wd / 2, Wd / 2 + wall, -drop, -0.005, -L / 2, L / 2, 0.9),
-            (-Wd / 2, Wd / 2, -drop, -0.005, min(low_end, low_end + direction * wall), max(low_end, low_end + direction * wall), 0.9),
-        ]
         blocked = set()
         for sign in (-1, 1):
             point = np.array(centre) + across * sign * (Wd / 2 + 0.12)
             if plan3d_mesh.distance_to_outline(point[None, :], outline)[0] < 0.25:
                 blocked.add(sign)
+        fits.append({"centre": np.array(centre, dtype=np.float64), "axis": np.array(axis, dtype=np.float64), "across": np.array(across, dtype=np.float64), "length": float(L), "width": float(Wd), "drop": float(drop), "steps": steps, "direction": profile["direction"], "blocked": blocked, "ring": ring, "fitted": profile["fitted"]})
+    return fits, handled
+
+
+def stair_sides(L, Wd, drop, direction, wall=0.08):
+    low_end = direction * L / 2
+    return [
+        (-Wd / 2 - wall, -Wd / 2, -drop, -0.005, -L / 2, L / 2, 0.9),
+        (Wd / 2, Wd / 2 + wall, -drop, -0.005, -L / 2, L / 2, 0.9),
+        (-Wd / 2, Wd / 2, -drop, -0.005, min(low_end, low_end + direction * wall), max(low_end, low_end + direction * wall), 0.9),
+    ]
+
+
+def build_stairs(geometry, boxes, outline, mesh):
+    holes = []
+    report = []
+    fits, handled = fit_stairs(boxes, outline, geometry.level, mesh)
+    for fit in fits:
+        if "skipped" in fit:
+            report.append(fit)
+            continue
+        centre, axis, across = fit["centre"], fit["axis"], fit["across"]
+        L, Wd, drop, steps, direction, blocked = fit["length"], fit["width"], fit["drop"], fit["steps"], fit["direction"], fit["blocked"]
+        rise, run = drop / steps, L / steps
+        origin = np.array([centre[0], geometry.level, centre[1]])
+        right = np.array([across[0], 0.0, across[1]])
+        front = np.array([axis[0], 0.0, axis[1]])
+        parts = stair_blocks(L, Wd, steps, rise, run, direction, -drop)
+        side = stair_sides(L, Wd, drop, direction)
         colour = COLOURS.get("stairs", GENERIC)
+        ring = fit["ring"]
         for x0, x1, y0, y1, z0, z1, shade in parts + side:
             geometry.box(origin, right, front, x0, x1, y0, y1, z0, z1, colour, shade)
         for x0, x1, y0, y1, z0, z1, shade in stair_rails(L, Wd, blocked):
             geometry.box(origin, right, front, x0, x1, y0, y1, z0, z1, RAIL, shade)
         holes.append(ring)
-        report.append({"direction": "down", "drop_m": round(drop, 2), "steps": steps, "length_m": round(L, 2), "width_m": round(Wd, 2), "rails": 2 - len(blocked), "fit_from_mesh": profile["fitted"]})
+        report.append({"direction": "down", "drop_m": round(drop, 2), "steps": steps, "length_m": round(L, 2), "width_m": round(Wd, 2), "rails": 2 - len(blocked), "fit_from_mesh": fit["fitted"]})
     return holes, report, handled
 
 

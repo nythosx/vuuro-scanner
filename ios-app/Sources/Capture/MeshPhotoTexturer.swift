@@ -640,7 +640,8 @@ enum MeshPhotoTexturer {
     static func blurPenalty(_ blurPx: Float?) -> Float {
         guard let blurPx, blurPx.isFinite else { return 1 }
         let ratio = max(0, blurPx) / LidarMotionSpeed.holdBlurPx
-        return 1 + ratio * ratio
+        let single = 1 + ratio * ratio
+        return single * single
     }
 
     static func facesByVertex(_ input: PartInput, vertexCount: Int, valid: [Bool]) -> [[Int32]] {
@@ -865,7 +866,7 @@ enum MeshPhotoTexturer {
             depth: depth,
             depthWidth: depth == nil ? 0 : frame.depthWidth,
             depthHeight: depth == nil ? 0 : frame.depthHeight,
-            blurPenalty: blurPenalty(frame.blurPx),
+            blurPenalty: blurPenalty(LidarHighResPlan.referenceBlurPx(frame.blurPx, imageWidth: Float(frame.imageWidth))),
             confidence: depth == nil ? nil : loadConfidence(frame)
         )
     }

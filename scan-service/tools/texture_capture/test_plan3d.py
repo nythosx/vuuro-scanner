@@ -272,6 +272,17 @@ class MeshFeatureTests(unittest.TestCase):
         self.assertGreater(float(np.linalg.norm(b - a)), 1.5)
         self.assertAlmostEqual(float((a[0] + b[0]) / 2), 3.0, delta=0.1)
 
+    def test_an_upright_part_of_a_sloped_roof_that_does_not_reach_the_floor_is_no_partition(self):
+        vertices, faces = [], []
+        for z in np.arange(1.5, 3.5, 0.04):
+            for y in np.arange(1.1, 2.3, 0.05):
+                base = len(vertices)
+                vertices.extend([[3.0, y, z], [3.01, y, z], [3.0, y, z + 0.01]])
+                faces.append([base, base + 1, base + 2])
+        mesh = plan3d_mesh.MeshData(np.array(vertices), np.array(faces), np.full(len(faces), plan3d_mesh.WALL_CLASS))
+        outline = np.array([[0, 0], [6, 0], [6, 6], [0, 6]], dtype=float)
+        self.assertEqual(plan3d_mesh.find_partitions(mesh, outline, 0.0, 2.6, []), [])
+
     def test_the_walk_path_is_read_from_the_frame_files(self):
         root = tempfile.mkdtemp(prefix="vuuro-plan3d-path-")
         try:
