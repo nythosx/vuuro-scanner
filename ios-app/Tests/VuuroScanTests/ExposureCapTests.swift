@@ -25,4 +25,13 @@ final class ExposureCapTests: XCTestCase {
         ExposureCapSettings.isEnabled = true
         XCTAssertTrue(ExposureCapSettings.isEnabled)
     }
+
+    func testTwelveMegapixelPhotosAreOffUntilTheUserTurnsThemOn() throws {
+        let name = "ExposureCapTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertFalse(HighResPhotoSettings.isEnabled(defaults))
+        defaults.set(true, forKey: HighResPhotoSettings.key)
+        XCTAssertTrue(HighResPhotoSettings.isEnabled(defaults))
+    }
 }

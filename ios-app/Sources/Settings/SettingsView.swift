@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage(ModelQualitySettings.key) private var modelQualityRaw: String = ModelQualitySettings.defaultMode.rawValue
     @State private var roomTypeGuess = RoomTypeGuessSettings.isEnabled
     @State private var shortExposure = ExposureCapSettings.isEnabled
+    @AppStorage(HighResPhotoSettings.key) private var highResPhotos: Bool = HighResPhotoSettings.defaultValue
     @AppStorage(TesterToolsSettings.key) private var testerTools: Bool = TesterToolsSettings.defaultValue
     @AppStorage(PhotoHoleFixSettings.key) private var holeFixRaw: String = PhotoHoleFixSettings.defaultMode.rawValue
     @State private var holeFixNote: PhotoHoleFix?
@@ -77,6 +78,16 @@ struct SettingsView: View {
                                 .onChange(of: shortExposure) { _, newValue in
                                     ExposureCapSettings.isEnabled = newValue
                                 }
+                        }
+                        VuuroInputRow(
+                            leadingIcon: "photo",
+                            label: vuuroLocalized("12 MP photos when the phone is steady"),
+                            showsDivider: true
+                        ) {
+                            Toggle("", isOn: $highResPhotos)
+                                .accessibilityIdentifier("settings.highResPhotos")
+                                .labelsHidden()
+                                .tint(VuuroColor.lime)
                         }
                         VuuroInputRow(
                             leadingIcon: "flag",

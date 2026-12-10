@@ -22,6 +22,15 @@ final class LidarCaptureUploadTests: XCTestCase {
         }
     }
 
+    func testACaptureOverTheServerLimitIsNotSent() {
+        XCTAssertEqual(WebTourAutoPublisher.maxCaptureZipBytes, 600 * 1024 * 1024)
+        XCTAssertNil(WebTourAutoPublisher.captureTooLargeText(bytes: WebTourAutoPublisher.maxCaptureZipBytes))
+        let text = WebTourAutoPublisher.captureTooLargeText(bytes: WebTourAutoPublisher.maxCaptureZipBytes + 1)
+        XCTAssertNotNil(text)
+        XCTAssertTrue(text?.contains("Export capture files") == true)
+        XCTAssertFalse(text?.contains("\u{2014}") == true)
+    }
+
     func testTheSentNoteGivesTheSizeAndThePhotos() {
         let note = WebTourAutoPublisher.captureSentNote(bytes: 88_000_000, frames: 174)
         XCTAssertTrue(note.hasPrefix("The capture is on the server for the 3D build"))

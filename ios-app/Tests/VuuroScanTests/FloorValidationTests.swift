@@ -29,4 +29,10 @@ final class FloorValidationTests: XCTestCase {
         XCTAssertEqual(FloorValidation.sanitized(String(repeating: "b", count: 80)).count, 60)
         XCTAssertTrue(FloorValidation.isValid(FloorValidation.sanitized("  1st floor  ")))
     }
+
+    func testTheFallbackFloorIsTheFirstUsableOne() {
+        XCTAssertEqual(FloorValidation.fallback([nil, "  ", " Attic "]), "Attic")
+        XCTAssertEqual(FloorValidation.fallback(["Ground", "Attic"]), "Ground")
+        XCTAssertEqual(FloorValidation.fallback([nil, nil]), "")
+    }
 }

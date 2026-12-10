@@ -201,4 +201,16 @@ final class MeshHoleFillTests: XCTestCase {
         XCTAssertEqual(MeshViewer.holeFillText(faces: 0, error: nil, looseFaces: 1_500, loosePieces: 3), "1,500 triangles in 3 loose pieces away from the room left out.")
         XCTAssertEqual(MeshViewer.holeFillText(faces: 10, error: nil, looseFaces: 18, loosePieces: 1), "10 triangles filled in from the LiDAR depth where the mesh had holes. 18 triangles in 1 loose piece away from the room left out.")
     }
+
+    func testTheSkippedFillTrianglesAreCountedByReason() {
+        let vertices: [SIMD3<Float>] = [SIMD3(0, 0, 0), SIMD3(0.1, 0, 0), SIMD3(0, 0.1, 0), SIMD3(5, 0, 0), SIMD3(5.1, 0, 0), SIMD3(5, 0.1, 0)]
+        let faces: [UInt32] = [0, 1, 2, 3, 4, 5]
+        let size: Float = 0.03
+        let near: Set<SIMD3<Int32>> = [MeshHoleFill.cell(SIMD3<Float>(0.033, 0.033, 0), size: size)]
+        let result = MeshHoleFill.keptFacesCounting(vertices: vertices, faces: faces, classes: nil, near: near, size: size, minPiece: 2)
+        XCTAssertTrue(result.kept.isEmpty)
+        XCTAssertEqual(result.skips.nearMesh, 1)
+        XCTAssertEqual(result.skips.smallPiece, 1)
+        XCTAssertEqual(result.kept, MeshHoleFill.keptFaces(vertices: vertices, faces: faces, classes: nil, near: near, size: size, minPiece: 2))
+    }
 }

@@ -909,7 +909,7 @@ extension ScanCoverageMeshCopy {
 
 @MainActor
 final class ScanCoverageTracker: ObservableObject {
-    static let updateIntervalS: TimeInterval = 0.5
+    static let updateIntervalS: TimeInterval = LidarHeatPlan.normalCoverageIntervalS
     static let maxFacesPerBatch = 150_000
     static let pathSpacingM: Float = 0.25
     static let maxPathPoints = 2000
@@ -1034,7 +1034,7 @@ final class ScanCoverageTracker: ObservableObject {
         return summary
     }
 
-    func ingest(frame: ARFrame, meshAnchors: [ARMeshAnchor]) {
+    func ingest(frame: ARFrame, meshAnchors: [ARMeshAnchor], intervalS: TimeInterval = ScanCoverageTracker.updateIntervalS) {
         recordPath(frame)
         if let intensity = frame.lightEstimate?.ambientIntensity {
             if ambient.count < Self.maxAmbientSamples { ambient.append(Float(intensity)) }
@@ -1042,7 +1042,7 @@ final class ScanCoverageTracker: ObservableObject {
             if dark != roomIsDark { roomIsDark = dark }
         }
         latestCamera = frame.camera.transform
-        guard !isWorking, frame.timestamp - lastUpdateAt >= Self.updateIntervalS else { return }
+        guard !isWorking, frame.timestamp - lastUpdateAt >= intervalS else { return }
         lastUpdateAt = frame.timestamp
         var current: [(anchor: ARMeshAnchor, key: AnchorKey)] = []
         for anchor in meshAnchors {

@@ -167,6 +167,7 @@ struct ScanFlowView: View {
                         }
                     },
                     onResumeWalkthrough: { state in
+                        guard !LidarHeatPlan.refusesNewScan() else { return }
                         stage = .multiRoomCapturing(identity: state.identity, session: state.session, attempt: UUID())
                     }
                 )
@@ -191,7 +192,7 @@ struct ScanFlowView: View {
                     identity: identity,
                     existingSession: session
                 ) { session, floorPlan, addAnotherRoom in
-                    if addAnotherRoom {
+                    if addAnotherRoom, !LidarHeatPlan.refusesNewScan() {
                         stage = .capturing(identity: identity, session: session, attempt: UUID())
                     } else {
                         stage = .attachments(session: session, floorPlan: floorPlan, identity: identity)
@@ -246,6 +247,7 @@ struct ScanFlowView: View {
                 ) { updated in
                     stage = .summary(session: session, floorPlan: updated)
                 } onAddRoom: {
+                    guard !LidarHeatPlan.refusesNewScan() else { return }
                     if ContinueRoute.addsAsUnit(rooms: floorPlan.rooms, floor: session.defaultFloor) {
                         stage = .multiRoomCapturing(identity: identity, session: session, attempt: UUID())
                     } else {
@@ -348,6 +350,7 @@ struct ScanFlowView: View {
         .navigationDestination(isPresented: $showHistory) {
             ScanHistoryView(
                 onResumeToAddRoom: { entry, continueAsUnit in
+                    guard !LidarHeatPlan.refusesNewScan() else { return }
                     showHistory = false
                     if continueAsUnit {
                         stage = .multiRoomCapturing(
@@ -409,6 +412,7 @@ private struct RoomCaptureFlowStep: View {
     @State private var earlyRoomTask: Task<Void, Never>?
     @State private var earlySession: ScanSessionResponse?
     @State private var earlyRoom: EarlyRoomUpload?
+    @State private var earlyRoomRequest: EarlyRoomRequest?
     @State private var didRequestStop = false
     @State private var showMissingOpeningsPrompt = false
     @State private var showGapPrompt = false
@@ -611,6 +615,12 @@ private struct RoomCaptureFlowStep: View {
                     }
                 }
                 .captureInterruptionWarnings(isScanning: coordinator.state == .scanning)
+                .onReceive(coordinator.lidarRecorder.status.$tooHot) { tooHot in
+                    guard tooHot, showsSingleCaptureChrome else { return }
+                    DiagnosticsLog.shared.record("Room finished on its own: the phone is critically hot", category: .state)
+                    VuuroToast.shared.show(vuuroLocalized("The phone is too hot, so this room is finished now. Let it cool down before the next scan."), duration: 6)
+                    finishSingleRoomForHeat()
+                }
             }
         }
     }
@@ -631,6 +641,15 @@ private struct RoomCaptureFlowStep: View {
             captureFloorBeforePrompt = captureFloor
             showFloorPrompt = true
             return
+        }
+        didRequestStop = true
+        coordinator.stop()
+    }
+
+    private func finishSingleRoomForHeat() {
+        if !FloorValidation.isValid(captureFloor) {
+            captureFloor = FloorValidation.fallback([existingSession?.defaultFloor, identity.floor])
+            DiagnosticsLog.shared.record("Room finished for heat without asking the floor, floor \(captureFloor.isEmpty ? "left empty" : "taken from the scan setup")", category: .state)
         }
         didRequestStop = true
         coordinator.stop()
@@ -915,6 +934,12 @@ private struct RoomCaptureFlowStep: View {
             await finishPhotoStepOrSubmit()
             return
         }
+        guard !LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState) else {
+            DiagnosticsLog.shared.record("Photos for the tour skipped after the room: the phone is \(LidarHeatPlan.name(ProcessInfo.processInfo.thermalState.rawValue))", category: .state)
+            VuuroToast.shared.show(vuuroLocalized("The phone is hot, so the photos for the tour are skipped for this room."))
+            await finishPhotoStepOrSubmit()
+            return
+        }
         guard let floor = room.floors.first else {
             await finishPhotoStepOrSubmit()
             return
@@ -1037,11 +1062,18 @@ private struct RoomCaptureFlowStep: View {
             ))
         }
         coordinator.lidarRecorder.link(sessionId: session.id)
+        let request = EarlyRoomRequest(
+            key: UUID().uuidString,
+            bodyJSON: bodyJSON,
+            fingerprint: EarlyPlanUpload.fingerprint(export, location: capturedLocation),
+            floor: floor
+        )
+        earlyRoomRequest = request
         do {
             let result = try await client.uploadCaptureKeepingRoom(
                 sessionId: session.id,
                 accessToken: session.accessToken,
-                idempotencyKey: UUID().uuidString,
+                idempotencyKey: request.key,
                 bodyJSON: bodyJSON
             )
             earlyRoom = EarlyRoomUpload(session: session, floorPlan: result.floorPlan)
@@ -1129,15 +1161,27 @@ private struct RoomCaptureFlowStep: View {
         isUploading = true
         defer { isUploading = false }
 
-        let idempotencyKey = UUID().uuidString
         let trimmedFloor = captureFloor.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let bodyJSON = try? client.encodeCaptureBody(
-            capture: export,
-            location: capturedLocation,
-            floor: trimmedFloor.isEmpty ? nil : trimmedFloor
-        ) else {
-            onError(AppError(site: .captureFailed, underlying: PlainError(message: "Could not prepare this capture for upload.")), existingSession)
-            return
+        let idempotencyKey: String
+        let bodyJSON: Data
+        if existingSession == nil, earlySession != nil, let early = earlyRoomRequest {
+            idempotencyKey = early.key
+            bodyJSON = early.bodyJSON
+            let same = early.matches(export, location: capturedLocation, floor: trimmedFloor.isEmpty ? nil : trimmedFloor)
+            DiagnosticsLog.shared.record("Finish sends the room with the same key and body as the upload after the room, so the server adds it only once\(same ? "" : "; the room changed a little since, the first version is sent")", category: .info)
+        } else {
+            idempotencyKey = UUID().uuidString
+            do {
+                bodyJSON = try client.encodeCaptureBody(
+                    capture: export,
+                    location: capturedLocation,
+                    floor: trimmedFloor.isEmpty ? nil : trimmedFloor
+                )
+            } catch {
+                DiagnosticsLog.shared.record("Capture could not be prepared for upload: \(error.localizedDescription)", category: .error)
+                onError(AppError(site: .captureFailed, underlying: PlainError(message: "Could not prepare this capture for upload.")), existingSession)
+                return
+            }
         }
 
         let session: ScanSessionResponse
@@ -1338,4 +1382,16 @@ private struct NoteOnlyFlowStep: View {
 private struct EarlyRoomUpload {
     let session: ScanSessionResponse
     let floorPlan: FloorPlan
+}
+
+struct EarlyRoomRequest: Equatable {
+    let key: String
+    let bodyJSON: Data
+    let fingerprint: String?
+    let floor: String?
+
+    func matches(_ export: RoomPlanCaptureExport, location: CaptureLocation?, floor: String?) -> Bool {
+        guard let fingerprint, floor == self.floor else { return false }
+        return EarlyPlanUpload.fingerprint(export, location: location) == fingerprint
+    }
 }

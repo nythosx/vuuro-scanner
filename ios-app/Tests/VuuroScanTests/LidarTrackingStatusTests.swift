@@ -352,6 +352,14 @@ final class LidarHighResPlanTests: XCTestCase {
 }
 
 final class LidarHeatPlanTests: XCTestCase {
+    @MainActor
+    func testANewScanIsRefusedOnlyWhenThePhoneIsCritical() {
+        XCTAssertFalse(LidarHeatPlan.refusesNewScan(.nominal))
+        XCTAssertFalse(LidarHeatPlan.refusesNewScan(.fair))
+        XCTAssertFalse(LidarHeatPlan.refusesNewScan(.serious))
+        XCTAssertTrue(LidarHeatPlan.refusesNewScan(.critical))
+    }
+
     func testOnlySeriousOrCriticalHeatEasesTheWork() {
         XCTAssertFalse(LidarHeatPlan.isHot(.nominal))
         XCTAssertFalse(LidarHeatPlan.isHot(.fair))
@@ -362,6 +370,11 @@ final class LidarHeatPlanTests: XCTestCase {
         XCTAssertEqual(LidarHeatPlan.depthOnlyIntervalS(eased: false), LidarHeatPlan.normalDepthOnlyIntervalS)
         XCTAssertEqual(LidarHeatPlan.depthOnlyIntervalS(eased: true), LidarHeatPlan.hotDepthOnlyIntervalS)
         XCTAssertGreaterThan(LidarHeatPlan.meshIntervalS(eased: true), LidarHeatPlan.meshIntervalS(eased: false))
+        XCTAssertGreaterThan(LidarHeatPlan.keyframeIntervalS(warm: true), LidarHeatPlan.keyframeIntervalS(warm: false))
+        XCTAssertGreaterThan(LidarHeatPlan.coverageIntervalS(warm: true), LidarHeatPlan.coverageIntervalS(warm: false))
+        XCTAssertEqual(LidarHeatPlan.keyframeIntervalS(warm: false), 0.25)
+        XCTAssertFalse(LidarHeatPlan.endsRoom(.serious))
+        XCTAssertTrue(LidarHeatPlan.endsRoom(.critical))
     }
 
     func testCpuPercentIsCpuTimeOverWallTime() {

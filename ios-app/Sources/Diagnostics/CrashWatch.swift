@@ -443,7 +443,7 @@ final class CrashWatch {
     }
 
     nonisolated static func settingsText(_ defaults: UserDefaults = .standard) -> String {
-        "3D model \(ModelQualitySettings.mode(defaults.string(forKey: ModelQualitySettings.key)).rawValue), tour photos \(PhotoTourSettings.afterRoom(defaults) ? "on" : "off"), Dutch \(AppLanguageSettings.dutchEnabled ? "on" : "off")"
+        "3D model \(ModelQualitySettings.mode(defaults.string(forKey: ModelQualitySettings.key)).rawValue), tour photos \(PhotoTourSettings.afterRoom(defaults) ? "on" : "off"), 12 MP photos \(HighResPhotoSettings.isEnabled(defaults) ? "on" : "off"), Dutch \(AppLanguageSettings.dutchEnabled ? "on" : "off")"
     }
 
     private func setBackground(_ value: Bool) {

@@ -3,6 +3,10 @@ import Foundation
 enum FloorValidation {
     static let maxLength = 60
 
+    static func fallback(_ candidates: [String?]) -> String {
+        candidates.compactMap { $0 }.map(sanitized).first { !$0.isEmpty } ?? ""
+    }
+
     static func trimmed(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
     }

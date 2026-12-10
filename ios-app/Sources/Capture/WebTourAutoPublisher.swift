@@ -184,6 +184,15 @@ final class WebTourAutoPublisher: ObservableObject {
         return (sessionId, token)
     }
 
+    static let maxCaptureZipBytes: Int64 = 600 * 1024 * 1024
+
+    static func captureTooLargeText(bytes: Int64) -> String? {
+        guard bytes > maxCaptureZipBytes else { return nil }
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        let limit = ByteCountFormatter.string(fromByteCount: maxCaptureZipBytes, countStyle: .file)
+        return "the capture is \(size), more than the \(limit) the server takes. It stays on this phone, and Export capture files in the LiDAR view can share it."
+    }
+
     static func captureSentNote(bytes: Int, frames: Int) -> String {
         let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
         return "The capture is on the server for the 3D build (\(size), \(frames) photos)."
@@ -214,6 +223,11 @@ final class WebTourAutoPublisher: ObservableObject {
             }.value
             let zip = try packed.get()
             zipURL = zip
+            let zipBytes = Int64((try zip.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            if let tooLarge = Self.captureTooLargeText(bytes: zipBytes) {
+                DiagnosticsLog.shared.record("Capture not sent: the zip is \(zipBytes) bytes, over the \(Self.maxCaptureZipBytes) byte server limit", category: .error)
+                throw PlainError(message: tooLarge)
+            }
             CrashWatch.shared.replaceSteps(prefix: Self.stepPrefix, with: "\(Self.stepPrefix), sending the capture")
             show("Sending the capture for the 3D build", capture: capture)
             let info = try await ScanServiceClient().uploadLidarCapture(

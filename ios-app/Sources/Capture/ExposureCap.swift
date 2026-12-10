@@ -11,6 +11,19 @@ enum ExposureCapSettings {
     }
 }
 
+enum HighResPhotoSettings {
+    static let key = "highResPhotosEnabled"
+    static let defaultValue = false
+
+    static func isEnabled(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: key) == nil ? defaultValue : defaults.bool(forKey: key)
+    }
+
+    static var isEnabled: Bool {
+        isEnabled(.standard)
+    }
+}
+
 enum ExposureCap {
     static let targetSeconds = 1.0 / 120.0
     private static var applied = false

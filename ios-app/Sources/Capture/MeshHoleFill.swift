@@ -142,23 +142,50 @@ enum MeshHoleFill {
         return cells
     }
 
+    struct Skips: Equatable {
+        var filledFloor = 0
+        var unusable = 0
+        var nearMesh = 0
+        var doubles = 0
+        var smallPiece = 0
+    }
+
     static func keptFaces(vertices: [SIMD3<Float>], faces: [UInt32], classes: [UInt8]?, near: Set<SIMD3<Int32>>, size: Float, reach: Int32 = 2, minPiece: Int = minPieceFaces, parallel: [SIMD3<Int32>: [Sample]]? = nil) -> [Int] {
+        keptFacesCounting(vertices: vertices, faces: faces, classes: classes, near: near, size: size, reach: reach, minPiece: minPiece, parallel: parallel).kept
+    }
+
+    static func keptFacesCounting(vertices: [SIMD3<Float>], faces: [UInt32], classes: [UInt8]?, near: Set<SIMD3<Int32>>, size: Float, reach: Int32 = 2, minPiece: Int = minPieceFaces, parallel: [SIMD3<Int32>: [Sample]]? = nil) -> (kept: [Int], skips: Skips) {
         let faceCount = faces.count / 3
+        var skips = Skips()
         var candidates: [Int] = []
         for face in 0..<faceCount {
-            if let classes, face < classes.count, classes[face] == filledFloorClass { continue }
+            if let classes, face < classes.count, classes[face] == filledFloorClass {
+                skips.filledFloor += 1
+                continue
+            }
             let ia = Int(faces[face * 3]), ib = Int(faces[face * 3 + 1]), ic = Int(faces[face * 3 + 2])
-            guard ia < vertices.count, ib < vertices.count, ic < vertices.count else { continue }
-            guard usable(vertices[ia]), usable(vertices[ib]), usable(vertices[ic]) else { continue }
+            guard ia < vertices.count, ib < vertices.count, ic < vertices.count, usable(vertices[ia]), usable(vertices[ib]), usable(vertices[ic]) else {
+                skips.unusable += 1
+                continue
+            }
             let center = (vertices[ia] + vertices[ib] + vertices[ic]) / 3
-            if hasNeighbour(cell(center, size: size), in: near, reach: reach) { continue }
+            if hasNeighbour(cell(center, size: size), in: near, reach: reach) {
+                skips.nearMesh += 1
+                continue
+            }
             if let parallel {
-                guard let normal = faceNormal(vertices[ia], vertices[ib], vertices[ic]) else { continue }
-                if doublesASurface(center, normal: normal, samples: parallel) { continue }
+                guard let normal = faceNormal(vertices[ia], vertices[ib], vertices[ic]) else {
+                    skips.unusable += 1
+                    continue
+                }
+                if doublesASurface(center, normal: normal, samples: parallel) {
+                    skips.doubles += 1
+                    continue
+                }
             }
             candidates.append(face)
         }
-        guard !candidates.isEmpty else { return [] }
+        guard !candidates.isEmpty else { return ([], skips) }
         var parent = Array(0..<vertices.count)
         func root(_ v: Int) -> Int {
             var x = v
@@ -180,7 +207,9 @@ enum MeshHoleFill {
         for face in candidates {
             sizes[root(Int(faces[face * 3])), default: 0] += 1
         }
-        return candidates.filter { sizes[root(Int(faces[$0 * 3])), default: 0] >= minPiece }
+        let kept = candidates.filter { sizes[root(Int(faces[$0 * 3])), default: 0] >= minPiece }
+        skips.smallPiece = candidates.count - kept.count
+        return (kept, skips)
     }
 
     static func hasNeighbour(_ home: SIMD3<Int32>, in cells: Set<SIMD3<Int32>>, reach: Int32) -> Bool {
@@ -266,7 +295,8 @@ enum MeshHoleFill {
             fillPoints.append(SIMD3<Float>(fillFloats[v * 3], fillFloats[v * 3 + 1], fillFloats[v * 3 + 2]))
         }
         let fillFaces = uint32s(faceData)
-        let kept = keptFaces(vertices: fillPoints, faces: fillFaces, classes: classes, near: near, size: size, parallel: parallel)
+        let (kept, skips) = keptFacesCounting(vertices: fillPoints, faces: fillFaces, classes: classes, near: near, size: size, parallel: parallel)
+        DiagnosticsLog.shared.record("Mesh holes: of \(entry.faceCount) depth triangles \(kept.count) fill a hole; left out \(skips.nearMesh) next to the scanned mesh, \(skips.doubles) doubling a surface, \(skips.smallPiece) in pieces under \(minPieceFaces) triangles, \(skips.filledFloor) filled floor, \(skips.unusable) unusable", category: .state)
         guard !kept.isEmpty else { return nil }
         return piece(vertices: fillFloats, normals: normals, faces: fillFaces, classes: classes, kept: kept)
     }

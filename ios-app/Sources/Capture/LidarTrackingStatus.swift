@@ -169,6 +169,10 @@ enum LidarHeatPlan {
     static let hotDepthOnlyIntervalS: TimeInterval = 0.5
     static let normalMeshIntervalS: TimeInterval = 10
     static let hotMeshIntervalS: TimeInterval = 20
+    static let normalKeyframeIntervalS: TimeInterval = 0.25
+    static let warmKeyframeIntervalS: TimeInterval = 0.5
+    static let normalCoverageIntervalS: TimeInterval = 0.5
+    static let warmCoverageIntervalS: TimeInterval = 1.5
 
     static func isHot(_ state: ProcessInfo.ThermalState) -> Bool {
         state == .serious || state == .critical
@@ -176,6 +180,26 @@ enum LidarHeatPlan {
 
     static func isWarm(_ state: ProcessInfo.ThermalState) -> Bool {
         state != .nominal
+    }
+
+    static func endsRoom(_ state: ProcessInfo.ThermalState) -> Bool {
+        state == .critical
+    }
+
+    @MainActor
+    static func refusesNewScan(_ state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) -> Bool {
+        guard endsRoom(state) else { return false }
+        DiagnosticsLog.shared.record("Scan not started: the phone is critically hot", category: .state)
+        VuuroToast.shared.show(vuuroLocalized("The phone is too hot to scan. Let it cool down for a few minutes, then try again."), duration: 6)
+        return true
+    }
+
+    static func keyframeIntervalS(warm: Bool) -> TimeInterval {
+        warm ? warmKeyframeIntervalS : normalKeyframeIntervalS
+    }
+
+    static func coverageIntervalS(warm: Bool) -> TimeInterval {
+        warm ? warmCoverageIntervalS : normalCoverageIntervalS
     }
 
     static func depthOnlyIntervalS(eased: Bool) -> TimeInterval {
@@ -236,6 +260,8 @@ enum LidarHighResPlan {
     static let failuresToStop = 3
     static let maxBytesPerCapture: Int64 = 150 * 1024 * 1024
     static let referenceWidth: Float = 1920
+    static let maxPoseDriftM: Float = 0.15
+    static let maxPoseTurnDeg: Float = 10
 
     static func skipReason(taken: Int, failures: Int, inFlight: Bool, hot: Bool, lowStorage: Bool, sharp: Bool, secondsSinceLast: TimeInterval, movedEnough: Bool, captureBytes: Int64 = 0) -> String? {
         if failures >= failuresToStop { return "stopped_after_failures" }
@@ -373,6 +399,7 @@ final class LidarRecordingStatus: ObservableObject {
     @Published private(set) var pausedReason: LidarSkipReason?
     @Published private(set) var storageNote: String?
     @Published private(set) var heatNote: String?
+    @Published private(set) var tooHot = false
     @Published private(set) var blurNote: String?
     @Published private(set) var stairsNote: String?
     @Published private(set) var holdNote: String?
@@ -398,6 +425,7 @@ final class LidarRecordingStatus: ObservableObject {
         watch.reset()
         if pausedReason != nil { pausedReason = nil }
         if heatNote != nil { heatNote = nil }
+        if tooHot { tooHot = false }
         if blurNote != nil { blurNote = nil }
         if stairsNote != nil { stairsNote = nil }
         if holdNote != nil { holdNote = nil }
@@ -433,12 +461,16 @@ final class LidarRecordingStatus: ObservableObject {
         if note != heatNote { heatNote = note }
     }
 
+    func setTooHot(_ value: Bool) {
+        if value != tooHot { tooHot = value }
+    }
+
     nonisolated static func heatNote(_ state: ProcessInfo.ThermalState) -> String? {
         switch state {
         case .serious:
             return vuuroLocalized("The phone is getting hot. Finish this room, then let it cool down.")
         case .critical:
-            return vuuroLocalized("The phone is too hot. Finish this room now and let it cool down.")
+            return vuuroLocalized("The phone is too hot. This room is finished now, let the phone cool down.")
         case .nominal, .fair:
             return nil
         @unknown default:

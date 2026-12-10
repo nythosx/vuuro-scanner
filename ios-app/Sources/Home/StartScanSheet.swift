@@ -19,6 +19,7 @@ struct StartScanSheet: View {
     @State private var isCheckingHealth = false
     @State private var healthCheckError: AppError?
     @State private var showReagreeSheet = false
+    @State private var tooHotToStart = false
     @State private var pendingNoteOnlyIdentity: ScanIdentity? = nil
     @State private var previouslyUsedPropertyIds: [String] = []
     @State private var previouslyUsedUnitIds: [String] = []
@@ -52,6 +53,16 @@ struct StartScanSheet: View {
             consentObtained: occupied ? consentObtained : false,
             floor: trimmedFloor.isEmpty ? nil : trimmedFloor
         )
+    }
+
+    private func fieldHint(_ text: String) -> some View {
+        Text(vuuroLocalized(text))
+            .font(.system(size: 12))
+            .foregroundStyle(VuuroColor.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.top, 6)
     }
 
     var body: some View {
@@ -90,8 +101,8 @@ struct StartScanSheet: View {
                     VuuroSectionLabel(text: "Property details")
 
                     VuuroInputGroup {
-                        VuuroInputRow(leadingIcon: "house", showsDivider: false) {
-                            TextField("Property ID", text: $propertyId)
+                        VuuroInputRow(leadingIcon: "house", label: vuuroLocalized("Property"), showsDivider: false) {
+                            TextField("e.g. Keizersgracht 12", text: $propertyId)
                                 .accessibilityIdentifier("startScan.propertyId")
                                 .font(.system(size: 15))
                                 .tracking(-0.2)
@@ -101,14 +112,15 @@ struct StartScanSheet: View {
                         }
                     }
                     .padding(.horizontal, 20)
+                    fieldHint("The building or its address. It is the name of the scan on Home and in History, and it is on the floor plan image and the PDF.")
 
                     if !previouslyUsedPropertyIds.isEmpty {
                         VuuroChipRow(items: previouslyUsedPropertyIds) { propertyId = $0 }
                     }
 
                     VuuroInputGroup {
-                        VuuroInputRow(leadingIcon: "building.2", showsDivider: false) {
-                            TextField("Unit ID", text: $unitId)
+                        VuuroInputRow(leadingIcon: "building.2", label: vuuroLocalized("Unit"), showsDivider: false) {
+                            TextField("e.g. 3B or Ground floor flat", text: $unitId)
                                 .accessibilityIdentifier("startScan.unitId")
                                 .font(.system(size: 15))
                                 .tracking(-0.2)
@@ -119,14 +131,15 @@ struct StartScanSheet: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
+                    fieldHint("The flat or unit in the property. It shows after the property in the same places, like Keizersgracht 12 · 3B.")
 
                     if !previouslyUsedUnitIds.isEmpty {
                         VuuroChipRow(items: previouslyUsedUnitIds) { unitId = $0 }
                     }
 
                     VuuroInputGroup {
-                        VuuroInputRow(leadingIcon: "briefcase", showsDivider: false) {
-                            TextField("Organisation ID", text: $organisationId)
+                        VuuroInputRow(leadingIcon: "briefcase", label: vuuroLocalized("Organisation"), showsDivider: false) {
+                            TextField("e.g. Vuuro Rentals", text: $organisationId)
                                 .accessibilityIdentifier("startScan.organisationId")
                                 .font(.system(size: 15))
                                 .tracking(-0.2)
@@ -137,6 +150,7 @@ struct StartScanSheet: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
+                    fieldHint("Your company or team. It is in the PDF and the admin, and History search finds it.")
 
                     if !previouslyUsedOrganisationIds.isEmpty {
                         VuuroChipRow(items: previouslyUsedOrganisationIds) { organisationId = $0 }
@@ -312,6 +326,12 @@ struct StartScanSheet: View {
             .presentationDragIndicator(.hidden)
             .presentationCornerRadius(VuuroMetrics.sheetRadius)
         }
+        .alert("The phone is too hot to scan", isPresented: $tooHotToStart) {
+            Button("OK", role: .cancel) {}
+                .accessibilityIdentifier("startScan.tooHotOk")
+        } message: {
+            Text("Let it cool down for a few minutes out of the sun and off the charger, then start the scan.")
+        }
         .sheet(isPresented: $showReagreeSheet) {
             NavigationStack {
                 ReagreeTermsView(
@@ -371,6 +391,11 @@ struct StartScanSheet: View {
     private func startIfHealthy() async {
         guard LegalAgreementStore.agreedVersion == LegalDocument.currentVersion else {
             showReagreeSheet = true
+            return
+        }
+        guard !LidarHeatPlan.endsRoom(ProcessInfo.processInfo.thermalState) else {
+            DiagnosticsLog.shared.record("Scan not started: the phone is critically hot", category: .state)
+            tooHotToStart = true
             return
         }
         #if DEBUG

@@ -296,7 +296,6 @@ struct LidarMeshAnchorCopy {
 final class LidarCaptureRecorder {
     static let keyframeMinDistanceM: Float = 0.3
     static let keyframeMinTurnDeg: Float = 15
-    static let keyframeMinIntervalS: TimeInterval = 0.25
     static let keyframeHoldMaxDistanceM: Float = 0.6
     static let keyframeHoldMaxTurnDeg: Float = 30
     static let paceHapticMinIntervalS: TimeInterval = 2
@@ -369,10 +368,11 @@ final class LidarCaptureRecorder {
     private var roomHighResTaken = 0
     private var roomHighResFailures = 0
     private var roomHighResSkips: [String: Int] = [:]
-    private var highResWarmedUp = false
     private var videoFxPerWidth: (fx: Float, width: Float)?
     private var holdNoteHiddenAt: TimeInterval = -.infinity
     private var heatEased = false
+    private var heatWarm = false
+    private var highResOn = false
     private var lastThermalState: Int?
     private var lastCpuClock: clock_t?
     private var lastCpuAt: Date?
@@ -469,7 +469,7 @@ final class LidarCaptureRecorder {
         roomHighResTaken = 0
         roomHighResFailures = 0
         roomHighResSkips = [:]
-        highResWarmedUp = false
+        highResOn = HighResPhotoSettings.isEnabled
         videoFxPerWidth = nil
         holdNoteHiddenAt = -.infinity
         lastThermalState = nil
@@ -681,7 +681,7 @@ final class LidarCaptureRecorder {
             prepareSession(session)
         }
         let meshAnchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
-        coverage.ingest(frame: frame, meshAnchors: meshAnchors)
+        coverage.ingest(frame: frame, meshAnchors: meshAnchors, intervalS: LidarHeatPlan.coverageIntervalS(warm: heatWarm))
         updateRoomReport(meshAnchors: meshAnchors, depthSeen: frame.sceneDepth != nil || frame.smoothedSceneDepth != nil)
         if !meshAnchors.isEmpty {
             latestMeshAnchors = meshAnchors
@@ -954,7 +954,7 @@ final class LidarCaptureRecorder {
             status.setBlurNote(nil)
             DiagnosticsLog.shared.record("Turn slower cue hidden: the phone has been steady for \(Int(LidarMotionSpeed.slowDownClearAfterS)) s", category: .state)
         }
-        guard now - lastKeyframeAt >= Self.keyframeMinIntervalS else { return .waiting }
+        guard now - lastKeyframeAt >= LidarHeatPlan.keyframeIntervalS(warm: heatWarm) else { return .waiting }
         let pose = frame.camera.transform
         if let lastPose, !Self.movedEnough(from: lastPose, to: pose, distance: Self.keyframeMinDistanceM, turnDeg: Self.keyframeMinTurnDeg) { return .notMoved }
         let depthData = Self.usableDepth(frame)
@@ -1062,7 +1062,7 @@ final class LidarCaptureRecorder {
     }
 
     private func considerHighRes(sharp: Bool, pose: simd_float4x4, at now: TimeInterval, directory: URL) {
-        guard let session else { return }
+        guard highResOn, let session else { return }
         let moved = lastHighResPose.map { Self.movedEnough(from: $0, to: pose, distance: LidarHighResPlan.minDistanceM, turnDeg: LidarHighResPlan.minTurnDeg) } ?? true
         let hot = LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState)
         let lowStorage = storageLevel != .ok
@@ -1076,12 +1076,12 @@ final class LidarCaptureRecorder {
         let room = manifest?.roomRuns ?? 0
         session.captureHighResolutionFrame { [weak self] frame, error in
             Task { @MainActor in
-                self?.highResCaptured(frame, error: error, resets: resets, room: room, directory: directory)
+                self?.highResCaptured(frame, error: error, requested: pose, resets: resets, room: room, directory: directory)
             }
         }
     }
 
-    private func highResCaptured(_ frame: ARFrame?, error: Error?, resets: Int, room: Int, directory: URL) {
+    private func highResCaptured(_ frame: ARFrame?, error: Error?, requested: simd_float4x4, resets: Int, room: Int, directory: URL) {
         guard let frame else {
             highResInFlight = false
             roomHighResFailures += 1
@@ -1099,10 +1099,10 @@ final class LidarCaptureRecorder {
         let pose = frame.camera.transform
         let intrinsics = frame.camera.intrinsics
         let resolution = frame.camera.imageResolution
-        guard highResWarmedUp else {
-            highResWarmedUp = true
+        if Self.movedEnough(from: requested, to: pose, distance: LidarHighResPlan.maxPoseDriftM, turnDeg: LidarHighResPlan.maxPoseTurnDeg) {
             highResInFlight = false
-            roomHighResSkips["first_photo_warm_up", default: 0] += 1
+            roomHighResSkips["pose_differs", default: 0] += 1
+            DiagnosticsLog.shared.record("High resolution photo left out (pose_differs): its position is more than \(LidarHighResPlan.maxPoseDriftM) m or \(Int(LidarHighResPlan.maxPoseTurnDeg)) degrees from the video frame it was asked for", category: .state)
             return
         }
         if let video = videoFxPerWidth, let problem = LidarHighResPlan.mismatch(highResFx: intrinsics[0][0], highResCx: intrinsics[2][0], highResCy: intrinsics[2][1], highResWidth: Float(resolution.width), highResHeight: Float(resolution.height), videoFx: video.fx, videoWidth: video.width) {
@@ -1302,6 +1302,8 @@ final class LidarCaptureRecorder {
         let eased = LidarHeatPlan.isHot(state)
         let easedChanged = eased != heatEased
         heatEased = eased
+        heatWarm = LidarHeatPlan.isWarm(state)
+        status.setTooHot(LidarHeatPlan.endsRoom(state))
         guard thermal != lastThermalState || easedChanged else { return }
         let first = lastThermalState == nil
         lastThermalState = thermal
@@ -1324,7 +1326,7 @@ final class LidarCaptureRecorder {
         var events = manifest?.stats.thermalEvents ?? []
         events.append(event)
         manifest?.stats.thermalEvents = events
-        DiagnosticsLog.shared.record("LiDAR heat \(LidarHeatPlan.name(thermal)) at \(Int(event.atS)) s: CPU \(cpu.map { "\(Int($0))%" } ?? "not known"), battery \(battery.map { "\($0)%" } ?? "not known"), charging \(charging.map { $0 ? "yes" : "no" } ?? "not known"), Low Power Mode \(event.lowPowerMode ? "on" : "off"), \(frameIndex) photos, \(depthIndex) depth frames, \(event.highResFrames) high resolution\(easedChanged ? (eased ? ", less work for heat on: depth every \(LidarHeatPlan.hotDepthOnlyIntervalS) s, mesh every \(Int(LidarHeatPlan.hotMeshIntervalS)) s, no high resolution photos" : ", less work for heat off") : "")", category: .state)
+        DiagnosticsLog.shared.record("LiDAR heat \(LidarHeatPlan.name(thermal)) at \(Int(event.atS)) s: CPU \(cpu.map { "\(Int($0))%" } ?? "not known"), battery \(battery.map { "\($0)%" } ?? "not known"), charging \(charging.map { $0 ? "yes" : "no" } ?? "not known"), Low Power Mode \(event.lowPowerMode ? "on" : "off"), \(frameIndex) photos, \(depthIndex) depth frames, \(event.highResFrames) high resolution\(heatWarm ? ", photos every \(LidarHeatPlan.warmKeyframeIntervalS) s, coverage map every \(LidarHeatPlan.warmCoverageIntervalS) s" : "")\(easedChanged ? (eased ? ", less work for heat on: depth every \(LidarHeatPlan.hotDepthOnlyIntervalS) s, mesh every \(Int(LidarHeatPlan.hotMeshIntervalS)) s, no high resolution photos" : ", less work for heat off") : "")\(LidarHeatPlan.endsRoom(state) ? ", the room is finished for heat" : "")", category: .state)
     }
 
     private func sampleStorage(_ now: Date) {

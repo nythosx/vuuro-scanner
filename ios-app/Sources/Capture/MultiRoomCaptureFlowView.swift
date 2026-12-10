@@ -1,5 +1,6 @@
 import ARKit
 import CryptoKit
+import Combine
 import RoomPlan
 import SwiftUI
 
@@ -15,6 +16,8 @@ struct MultiRoomCaptureFlowView: View {
     @State private var isUploading = false
     @State private var uploadTask: Task<Void, Never>?
     @State private var didRequestStopRoom = false
+    @State private var waitingToCool = false
+    @State private var phoneHot = false
     @State private var isFinishingUnit = false
     @State private var isDegenerateCapture = false
     @State private var showFinishConfirmation = false
@@ -299,6 +302,22 @@ struct MultiRoomCaptureFlowView: View {
                                 onDiscardAndFinish: discardAndFinishAction
                             )
                         }
+                    } else if waitingToCool {
+                        resolutionOverlay {
+                            CoolDownStepView(
+                                hot: phoneHot,
+                                onNextRoom: {
+                                    waitingToCool = false
+                                    DiagnosticsLog.shared.record("Next room started after the phone cooled down", category: .state)
+                                    startNextRoom()
+                                },
+                                onFinishUnit: {
+                                    waitingToCool = false
+                                    pendingFinishUnit = true
+                                    continueAfterRoomResolved()
+                                }
+                            )
+                        }
                     } else if showDoorwayStep {
                         resolutionOverlay {
                             DoorwayStepView(
@@ -353,6 +372,15 @@ struct MultiRoomCaptureFlowView: View {
         .onChange(of: coordinator.cameraFeedMissing) { _, missing in
             guard missing else { return }
             onError(AppError(site: .captureFailed, underlying: PlainError(message: vuuroLocalized("The camera didn't start. Close any other app using the camera, then tap Try again. Rooms you already finished are kept."))), existingSession)
+        }
+        .onReceive(coordinator.lidarRecorder.status.$tooHot) { tooHot in
+            guard tooHot, showsMultiCaptureChrome else { return }
+            DiagnosticsLog.shared.record("Room finished on its own: the phone is critically hot", category: .state)
+            VuuroToast.shared.show(vuuroLocalized("The phone is too hot, so this room is finished now. Let it cool down before the next room."), duration: 6)
+            saveCurrentRoomForHeat()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification).receive(on: RunLoop.main)) { _ in
+            phoneHot = LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState)
         }
         .task(id: didRequestStopRoom) {
             guard didRequestStopRoom else { return }
@@ -703,6 +731,16 @@ struct MultiRoomCaptureFlowView: View {
         coordinator.stopCurrentRoom()
     }
 
+    private func saveCurrentRoomForHeat() {
+        if !FloorValidation.isValid(capturedFloor) {
+            capturedFloor = FloorValidation.fallback([existingSession?.defaultFloor, identity.floor])
+            DiagnosticsLog.shared.record("Room finished for heat without asking the floor, floor \(capturedFloor.isEmpty ? "left empty" : "taken from the scan setup")", category: .state)
+        }
+        didRequestStopRoom = true
+        gapPromptShown = false
+        coordinator.stopCurrentRoom()
+    }
+
     private var finishUnitMessage: String {
         var base = vuuroLocalized("The room you are scanning now is included. Then all rooms are merged into one plan and uploaded.")
         if let missing = coordinator.liveStats.missingOpenings {
@@ -1006,6 +1044,12 @@ struct MultiRoomCaptureFlowView: View {
             await checkRescanThenContinue()
             return
         }
+        guard fromMenu || !LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState) else {
+            DiagnosticsLog.shared.record("Photos for the tour skipped after the room: the phone is \(LidarHeatPlan.name(ProcessInfo.processInfo.thermalState.rawValue))", category: .state)
+            VuuroToast.shared.show(vuuroLocalized("The phone is hot, so the photos for the tour are skipped for this room."))
+            await checkRescanThenContinue()
+            return
+        }
         guard let room = coordinator.capturedRooms.last, let floor = room.floors.first else {
             if fromMenu {
                 VuuroToast.shared.show(vuuroLocalized("Photos for the tour need a room with a floor outline, so the unit was finished without them."))
@@ -1120,7 +1164,17 @@ struct MultiRoomCaptureFlowView: View {
             } else {
                 uploadTask = Task { await beginFinishUnit() }
             }
-        } else if walkthroughCaptureEnabled && !coordinator.capturedRooms.isEmpty {
+        } else if LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState) {
+            DiagnosticsLog.shared.record("Next room held: the phone is \(LidarHeatPlan.name(ProcessInfo.processInfo.thermalState.rawValue))", category: .state)
+            phoneHot = true
+            waitingToCool = true
+        } else {
+            startNextRoom()
+        }
+    }
+
+    private func startNextRoom() {
+        if walkthroughCaptureEnabled && !coordinator.capturedRooms.isEmpty {
             showDoorwayStep = true
         } else {
             coordinator.start()
@@ -1378,8 +1432,8 @@ struct MultiRoomCaptureFlowView: View {
             onError(AppError(site: .uploadCancelled, underlying: nil), early.session)
             return nil
         } catch {
-            if EarlyPlanUpload.isNoFloorPlanYet(error) {
-                DiagnosticsLog.shared.record("No room reached the server early, Finish sends the rooms the normal way", category: .info)
+            if EarlyPlanUpload.sendsTheNormalWay(after: error, uploadedRooms: early.uploadedRooms) {
+                DiagnosticsLog.shared.record("No room reached the server early (\(error.localizedDescription)), Finish saves the rooms for a later upload and sends them the normal way", category: .info)
                 return await submitExportsSilent(exports, floors: floors, reuse: early.session, roomKeys: early.roomKeys)
             }
             DiagnosticsLog.shared.record("Finish could not replace the rooms sent early: \(error.localizedDescription)", category: .error)
@@ -1751,6 +1805,32 @@ struct PartialRoomChoiceView: View {
     }
 }
 
+struct CoolDownStepView: View {
+    let hot: Bool
+    let onNextRoom: () -> Void
+    let onFinishUnit: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "thermometer.high")
+                .font(.largeTitle)
+            Text("Let the phone cool down")
+                .font(.headline)
+            Text(hot ? "The phone is hot. The next room can start once it has cooled down. Your rooms so far are kept." : "The phone has cooled down. You can scan the next room.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Scan next room", action: onNextRoom)
+                .accessibilityIdentifier("coolDown.nextRoom")
+                .buttonStyle(.borderedProminent)
+                .disabled(hot)
+            Button("Finish the unit now", action: onFinishUnit)
+                .accessibilityIdentifier("coolDown.finishUnit")
+        }
+        .padding()
+    }
+}
+
 struct DoorwayStepView: View {
     let onStart: () -> Void
     let onSkip: () -> Void
@@ -1810,6 +1890,10 @@ struct EarlyPlanUpload {
         } catch {
             return nil
         }
+    }
+
+    static func sendsTheNormalWay(after error: Error, uploadedRooms: Int) -> Bool {
+        isNoFloorPlanYet(error) || uploadedRooms == 0
     }
 
     static func reusedKey(_ keys: [Int: EarlyRoomKey], index: Int, fingerprint: String?) -> String? {

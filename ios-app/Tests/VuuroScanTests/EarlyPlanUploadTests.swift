@@ -52,4 +52,19 @@ final class EarlyPlanUploadTests: XCTestCase {
         let data = try JSONEncoder().encode(keys)
         XCTAssertEqual(try JSONDecoder().decode([Int: EarlyRoomKey].self, from: data), keys)
     }
+
+    func testOneRoomScanKnowsWhenFinishSendsTheSameRoomAsTheEarlyUpload() {
+        let request = EarlyRoomRequest(key: "key-one-room", bodyJSON: Data(), fingerprint: EarlyPlanUpload.fingerprint(room(), location: nil), floor: "Ground")
+        XCTAssertTrue(request.matches(room(), location: nil, floor: "Ground"))
+        XCTAssertFalse(request.matches(room(grid: 0), location: nil, floor: "Ground"))
+        XCTAssertFalse(request.matches(room(), location: nil, floor: "Attic"))
+        XCTAssertFalse(EarlyRoomRequest(key: "k", bodyJSON: Data(), fingerprint: nil, floor: nil).matches(room(), location: nil, floor: nil))
+    }
+
+    func testAFailedFinishSavesTheRoomsWhenNoRoomReachedTheServer() {
+        let offline = ScanServiceError.transport(URLError(.notConnectedToInternet))
+        XCTAssertTrue(EarlyPlanUpload.sendsTheNormalWay(after: offline, uploadedRooms: 0))
+        XCTAssertFalse(EarlyPlanUpload.sendsTheNormalWay(after: offline, uploadedRooms: 2))
+        XCTAssertTrue(EarlyPlanUpload.sendsTheNormalWay(after: ScanServiceError.noFloorPlanYet, uploadedRooms: 2))
+    }
 }

@@ -26,7 +26,7 @@ enum LegalDocument {
         ),
         LegalSection(
             heading: "4. Your account for this scan",
-            body: "Each scan session is tied to a property ID, unit ID, and organisation ID you enter, and to an access token generated for that session. You're responsible for keeping that token, and any share code you generate for it, only with people you intend to give full access (view, export, and delete) to that scan."
+            body: "Each scan session is tied to the property, unit, and organisation you enter, and to an access token generated for that session. You're responsible for keeping that token, and any share code you generate for it, only with people you intend to give full access (view, export, and delete) to that scan."
         ),
         LegalSection(
             heading: "5. Acceptable use",
@@ -53,7 +53,7 @@ enum LegalDocument {
     static let privacyPolicy: [LegalSection] = [
         LegalSection(
             heading: "1. What we collect",
-            body: "When you use Vuuro Scan, the app collects: the property, unit, and organisation identifiers you enter; room geometry captured by RoomPlan (walls, floors, openings, and object positions); any photos and notes you attach; the device location (latitude, longitude and accuracy as reported by the phone) at the time of a scan, if you allow it (this is optional: declining it only skips the location, the scan still works); and technical data needed to operate the session, such as your access token and diagnostic logs stored on your own device."
+            body: "When you use Vuuro Scan, the app collects: the property, unit, and organisation you enter; room geometry captured by RoomPlan (walls, floors, openings, and object positions); any photos and notes you attach; the device location (latitude, longitude and accuracy as reported by the phone) at the time of a scan, if you allow it (this is optional: declining it only skips the location, the scan still works); and technical data needed to operate the session, such as your access token and diagnostic logs stored on your own device."
         ),
         LegalSection(
             heading: "2. How it's used",
