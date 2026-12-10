@@ -307,7 +307,12 @@ def main(argv=None):
     if args.watch < 0 or (args.watch and args.session):
         parser.error("--watch must be positive and cannot be combined with --session")
     while True:
-        run_remote(server, os.path.abspath(args.work), args.session)
+        try:
+            run_remote(server, os.path.abspath(args.work), args.session)
+        except Exception as failure:
+            if not args.watch:
+                raise
+            print(f"the build worker hit an error and checks the queue again in {args.watch} s: {type(failure).__name__}: {failure}", flush=True)
         if not args.watch:
             return 0
         time.sleep(args.watch)

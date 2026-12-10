@@ -16,4 +16,24 @@ function fanAngle(column, columns, wide) {
   return Math.atan(wide * ndc);
 }
 
-export { walkFreeDistance, fanAngle };
+function nearestRow(a, b) {
+  return a.map(function (value, i) {
+    var other = b[i];
+    if (value === null || value === undefined) {
+      return other === null || other === undefined ? null : other;
+    }
+    return other === null || other === undefined ? value : Math.min(value, other);
+  });
+}
+
+function walkFloorY(photoY, planY, standY, step) {
+  if (photoY !== null && photoY !== undefined) {
+    return Math.abs(photoY - standY) <= step ? photoY : null;
+  }
+  if (planY !== null && planY !== undefined && Math.abs(planY - standY) <= step) {
+    return planY;
+  }
+  return null;
+}
+
+export { walkFreeDistance, fanAngle, nearestRow, walkFloorY };

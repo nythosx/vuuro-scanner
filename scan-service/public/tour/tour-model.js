@@ -3,7 +3,7 @@ import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { KTX2Loader } from './vendor/three/KTX2Loader.js';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import * as LiveRoute from './tour-live-route.js';
-import { walkFreeDistance } from './tour-walk-fan.js';
+import { walkFreeDistance, nearestRow, walkFloorY } from './tour-walk-fan.js';
 
 var CEILING_CLASS = 3;
 var CEILING_TINT = 0xa8a59f;
@@ -35,9 +35,14 @@ var PLAN_HEMI = 3.0;
 var PLAN_SUN = 1.4;
 var PLAN_BACKGROUND = 0xf4f2ee;
 var HIDE_SLOTS = 32;
-var HIDE_OUTSIDE_M = 0.5;
-var HIDE_DEPTH_M = 0.2;
-var HIDE_HEIGHT_M = 0.3;
+var HIDE_OUTSIDE_M = 1.0;
+var HIDE_DEPTH_M = 0.5;
+var HIDE_HEIGHT_M = 0.6;
+var HIDE_NEAR_M = 0.15;
+var HIDE_UPRIGHT_Y = 0.3;
+var HIDE_PARALLEL = 0.9;
+var WINDOW_CLASS = 6;
+var DOOR_CLASS = 7;
 var ZOOM_SPEED = 1.0;
 var WALK_EYE_M = 1.5;
 var WALK_FOV_MIN = 22;
@@ -62,6 +67,7 @@ var WALK_LOOKAHEAD_M = 0.5;
 var WALK_FAN_RAYS = 3;
 var WALK_FAN_EDGE = 1.5;
 var WALK_HINT_MS = 6000;
+var WALK_KNEE_M = 0.5;
 var FLIGHT_BASE_MS = 1500;
 var FLIGHT_MS_PER_M = 220;
 var FLIGHT_MAX_MS = 3600;
@@ -197,23 +203,35 @@ var CEIL_TEST = [
   '  }',
   '}'
 ].join('\n');
-var HIDE_DECLARE = ['uniform vec4 uHideA[' + HIDE_SLOTS + '];', 'uniform vec4 uHideB[' + HIDE_SLOTS + '];', 'uniform vec3 uHideC[' + HIDE_SLOTS + '];', 'varying vec3 vHideWorld;'].join('\n');
+var HIDE_DECLARE = ['uniform vec4 uHideA[' + HIDE_SLOTS + '];', 'uniform vec4 uHideB[' + HIDE_SLOTS + '];', 'uniform vec3 uHideC[' + HIDE_SLOTS + '];', 'uniform float uHideWall;', 'varying vec3 vHideWorld;'].join('\n');
 var HIDE_TEST = [
+  'vec3 hideNormal = normalize(cross(dFdx(vHideWorld), dFdy(vHideWorld)));',
   'for (int i = 0; i < ' + HIDE_SLOTS + '; i++) {',
   '  if (uHideC[i].x > 0.5) {',
   '    float u = dot(vHideWorld.xz, uHideA[i].xy);',
   '    float n = dot(vHideWorld.xz, uHideB[i].xy);',
-  '    if (u > uHideA[i].z && u < uHideA[i].w && n > uHideB[i].z && n < uHideB[i].w && vHideWorld.y > uHideC[i].y && vHideWorld.y < uHideC[i].z) { discard; }',
+  '    if (u > uHideA[i].z && u < uHideA[i].w && n > uHideB[i].z && n < uHideB[i].w && vHideWorld.y > uHideC[i].y && vHideWorld.y < uHideC[i].z) {',
+  '      if (uHideWall > 0.5) { discard; }',
+  '      float wallLow = uHideB[i].z + ' + (HIDE_OUTSIDE_M - HIDE_NEAR_M).toFixed(3) + ';',
+  '      float wallHigh = uHideB[i].w - ' + (HIDE_DEPTH_M - HIDE_NEAR_M).toFixed(3) + ';',
+  '      if (n > wallLow && n < wallHigh && abs(hideNormal.y) < ' + HIDE_UPRIGHT_Y.toFixed(3) + ' && abs(dot(hideNormal.xz, uHideB[i].xy)) >= ' + HIDE_PARALLEL.toFixed(3) + ') { discard; }',
+  '    }',
   '  }',
   '}'
 ].join('\n');
+
+function isWallPart(classId) {
+  return classId === WALL_CLASS || classId === WINDOW_CLASS || classId === DOOR_CLASS;
+}
 
 function patchHide(material, uniforms) {
   if (!material || !material.userData || material.userData.hidePatched) {
     return;
   }
   material.userData.hidePatched = true;
+  var wallPart = { value: isWallPart(classOf(material)) ? 1 : 0 };
   material.onBeforeCompile = function (shader) {
+    shader.uniforms.uHideWall = wallPart;
     shader.uniforms.uHideA = uniforms.uHideA;
     shader.uniforms.uHideB = uniforms.uHideB;
     shader.uniforms.uHideC = uniforms.uHideC;
@@ -1566,6 +1584,10 @@ Viewer.prototype.clearance = function (floorPoint) {
       var angle = i * Math.PI / 4;
       dir.set(Math.cos(angle), 0, Math.sin(angle));
       var hit = this.gpuRay(pos, dir, WALK_GAP_M, false);
+      var wall = this.planRay(pos, dir, WALK_GAP_M, false);
+      if (wall && (!hit || wall.distance < hit.distance)) {
+        hit = wall;
+      }
       if (hit && hit.distance < WALK_GAP_M) {
         pos.addScaledVector(dir, -(WALK_GAP_M - hit.distance));
         moved = true;
@@ -1864,16 +1886,66 @@ Viewer.prototype.hideWalkHint = function () {
 
 Viewer.prototype.freeDistance = function (dir, eye) {
   var far = WALK_GAP_M + WALK_LOOKAHEAD_M;
-  return walkFreeDistance(this.gpuFan(eye, dir, WALK_SIDE_ANGLE, far), WALK_SIDE_ANGLE, far, WALK_GAP_M);
+  var row = this.gpuFan(eye, dir, WALK_SIDE_ANGLE, far);
+  var plan = this.planFan(eye, dir, far);
+  return walkFreeDistance(plan ? nearestRow(row, plan) : row, WALK_SIDE_ANGLE, far, WALK_GAP_M);
+};
+
+Viewer.prototype.planRay = function (origin, direction, far, wantFloor) {
+  if (!this.planScene || this.layer !== 'scan') {
+    return null;
+  }
+  if (!this.planWalkRay) {
+    this.planWalkRay = new THREE.Raycaster();
+  }
+  var ray = this.planWalkRay;
+  ray.set(origin, direction);
+  ray.near = 0;
+  ray.far = far;
+  var hits = ray.intersectObject(this.planScene, true);
+  for (var i = 0; i < hits.length; i++) {
+    var hit = hits[i];
+    if (!hit.face || hitboxIsFurniture(hit.object)) {
+      continue;
+    }
+    var normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    var floor = Math.abs(normal.y) >= FLOOR_NORMAL_Y;
+    if (floor === !!wantFloor) {
+      return hit;
+    }
+  }
+  return null;
+};
+
+Viewer.prototype.planFan = function (eye, dir, far) {
+  if (!this.planScene || this.layer !== 'scan') {
+    return null;
+  }
+  var self = this;
+  var knee = eye.clone();
+  knee.y = eye.y - WALK_EYE_M + WALK_KNEE_M;
+  return [-WALK_SIDE_ANGLE, 0, WALK_SIDE_ANGLE].map(function (angle) {
+    var c = Math.cos(angle);
+    var s = Math.sin(angle);
+    var side = new THREE.Vector3(dir.x * c - dir.z * s, 0, dir.x * s + dir.z * c);
+    var best = null;
+    [eye, knee].forEach(function (origin) {
+      var hit = self.planRay(origin, side, far, false);
+      if (hit && (best === null || hit.distance < best)) {
+        best = hit.distance;
+      }
+    });
+    return best;
+  });
 };
 
 Viewer.prototype.floorAhead = function (dir, ahead) {
   var spot = new THREE.Vector3(this.stand.x + dir.x * ahead, this.stand.y + WALK_EYE_M, this.stand.z + dir.z * ahead);
-  var hit = this.gpuRay(spot, new THREE.Vector3(0, -1, 0), WALK_EYE_M + STAND_STEP_M, false);
-  if (!hit || Math.abs(hit.point.y - this.stand.y) > STAND_STEP_M) {
-    return null;
-  }
-  return hit.point.y;
+  var down = new THREE.Vector3(0, -1, 0);
+  var far = WALK_EYE_M + STAND_STEP_M;
+  var hit = this.gpuRay(spot, down, far, false);
+  var plan = hit ? null : this.planRay(spot, down, far, true);
+  return walkFloorY(hit ? hit.point.y : null, plan ? plan.point.y : null, this.stand.y, STAND_STEP_M);
 };
 
 Viewer.prototype.probeWalk = function (dir) {

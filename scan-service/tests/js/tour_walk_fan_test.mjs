@@ -1,4 +1,4 @@
-import { walkFreeDistance, fanAngle } from '../../public/tour/tour-walk-fan.js';
+import { walkFreeDistance, fanAngle, nearestRow, walkFloorY } from '../../public/tour/tour-walk-fan.js';
 
 var failures = [];
 function check(label, pass, detail) {
@@ -22,6 +22,14 @@ var sideFree = 1.2 * Math.cos(side) - gap;
 check('a side hit counts only its forward part', Math.abs(walkFreeDistance([1.2, null, null], side, far, gap) - sideFree) < 1e-9, String(walkFreeDistance([1.2, null, null], side, far, gap)));
 check('the closest of the three wins', Math.abs(walkFreeDistance([1.2, 1.25, 1.1], side, far, gap) - (1.1 * Math.cos(side) - gap)) < 1e-9);
 check('free space never goes below zero', walkFreeDistance([0.3, 0.2, 0.3], side, far, gap) === 0);
+
+check('the plan wall counts where the photo model has a hole', JSON.stringify(nearestRow([null, 1.1, null], [0.9, null, null])) === JSON.stringify([0.9, 1.1, null]));
+check('the nearer of the photo model and the plan wins', JSON.stringify(nearestRow([0.7, 1.2, null], [0.9, 1.0, null])) === JSON.stringify([0.7, 1.0, null]));
+check('a floor of the photo model within a step is used', walkFloorY(0.1, 0, 0, 0.35) === 0.1);
+check('a photo model surface out of step stops the walk, even with a plan floor', walkFloorY(0.75, 0, 0, 0.35) === null);
+check('a hole in the photo floor walks on the plan floor', walkFloorY(null, 0.02, 0, 0.35) === 0.02);
+check('no floor at all stops the walk', walkFloorY(null, null, 0, 0.35) === null);
+check('a plan floor out of step stops the walk', walkFloorY(null, -1.2, 0, 0.35) === null);
 
 var old = function (hits) {
   var free = far;

@@ -307,6 +307,36 @@ class MainTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True), self.assertRaises(SystemExit):
             build_worker.main(["--remote", "--server", "https://scan.example.com"])
 
+    def test_watch_mode_keeps_running_after_an_error(self):
+        class Stop(Exception):
+            pass
+
+        runs = []
+
+        def flaky(*args):
+            runs.append(args)
+            if len(runs) == 1:
+                raise ConnectionResetError("the connection was reset")
+            return 0
+
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 2:
+                raise Stop()
+
+        with mock.patch.dict(os.environ, {"SCAN_SERVICE_ADMIN_API_KEY": "test-key"}), mock.patch.object(build_worker, "run_remote", side_effect=flaky), mock.patch.object(build_worker.time, "sleep", side_effect=sleep), mock.patch("builtins.print"):
+            with self.assertRaises(Stop):
+                build_worker.main(["--remote", "--server", "https://scan.example.com", "--watch", "30"])
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(sleeps, [30, 30])
+
+    def test_without_watch_an_error_is_not_hidden(self):
+        with mock.patch.dict(os.environ, {"SCAN_SERVICE_ADMIN_API_KEY": "test-key"}), mock.patch.object(build_worker, "run_remote", side_effect=ConnectionResetError("reset")):
+            with self.assertRaises(ConnectionResetError):
+                build_worker.main(["--remote", "--server", "https://scan.example.com"])
+
     def test_local_mode_needs_the_data_folder(self):
         with self.assertRaises(SystemExit):
             build_worker.main([])
