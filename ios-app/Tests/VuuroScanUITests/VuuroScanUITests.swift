@@ -170,7 +170,9 @@ final class VuuroScanUITests: XCTestCase {
         app.launch()
         tap(app, "home.settings")
         tap(app, "settings.diagnostics")
-        tap(app, "diagnostics.done")
+        let logBar = app.navigationBars["Activity log"]
+        XCTAssertTrue(logBar.waitForExistence(timeout: timeout), "the Activity log never opened")
+        logBar.buttons["Done"].tap()
         XCTAssertTrue(element(app, "settings.darkMode").waitForExistence(timeout: timeout))
         XCTAssertFalse(element(app, "home.scanSingleRoom").exists)
     }
