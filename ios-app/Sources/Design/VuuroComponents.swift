@@ -60,6 +60,7 @@ struct VuuroInputRow<Trailing: View>: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .frame(minHeight: 52)
+        .contentShape(Rectangle())
         .overlay(alignment: .bottom) {
             if showsDivider {
                 Rectangle().fill(VuuroColor.borderSoft).frame(height: 1)
