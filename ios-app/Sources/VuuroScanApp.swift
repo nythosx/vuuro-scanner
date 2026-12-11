@@ -138,7 +138,6 @@ struct ScanFlowView: View {
     @State private var showHistory = false
     @State private var showTerms = false
     @State private var showDiagnostics = false
-    @State private var showSettingsTerms = false
     @AppStorage(AppLanguageSettings.storageKey) private var appLanguageRaw: String = AppLanguage.system.rawValue
 
     private var crashWatchScreen: (name: String, sessionId: String?) {
@@ -361,17 +360,14 @@ struct ScanFlowView: View {
         .navigationDestination(isPresented: $showSettings) {
             SettingsView(
                 onBack: { showSettings = false },
-                onOpenTerms: { showSettingsTerms = true },
+                onOpenTerms: { showTerms = true },
                 onOpenDiagnostics: { showDiagnostics = true }
             )
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(isPresented: $showSettingsTerms) {
-                TermsAndPrivacyView()
-                    .toolbar(.visible, for: .navigationBar)
-            }
-            .navigationDestination(isPresented: $showDiagnostics) {
-                DiagnosticsLogView()
-                    .toolbar(.visible, for: .navigationBar)
+            .sheet(isPresented: $showDiagnostics) {
+                NavigationStack {
+                    DiagnosticsLogView()
+                }
             }
         }
         .navigationDestination(isPresented: $showHistory) {
