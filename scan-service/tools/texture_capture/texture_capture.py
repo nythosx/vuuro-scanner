@@ -793,7 +793,7 @@ def build_atlas(labels, uvs, chart_of, frames, gains, face_offsets, log):
     return pages, new_uvs, face_page, scale, len(rects), applied[inverse]
 
 
-def write_glb(path, vertices, faces, groups, pages, quality=90):
+def write_glb(path, vertices, faces, groups, pages, quality=90, extras=None):
     import io
     bin_data = bytearray()
     buffer_views, accessors, meshes_primitives, materials, images, textures = [], [], [], [], [], []
@@ -857,7 +857,7 @@ def write_glb(path, vertices, faces, groups, pages, quality=90):
         "asset": {"version": "2.0", "generator": "vuuro texture_capture"},
         "extensionsUsed": ["KHR_materials_unlit"],
         "scene": 0,
-        "scenes": [{"nodes": [0]}],
+        "scenes": [{"nodes": [0], "extras": extras} if extras else {"nodes": [0]}],
         "nodes": [{"mesh": 0}],
         "meshes": [{"primitives": meshes_primitives}],
         "materials": materials,
@@ -1109,7 +1109,8 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
             groups.append({"page": -1, "faces": np.arange(start, len(faces)), "uvs": None, "colours": np.full((len(ceiling_faces), 3, 3), CEILING_SHADE ** 2.2), "class": mesh_cleanup.CEILING_CLASS})
         report["ceiling_faces_kept_for_toggle"] = int(len(ceiling_faces))
         report["cut_faces_kept_for_toggle"] = int(len(wall_side))
-    write_glb(out_path, vertices, faces, groups, pages)
+    marks = plane_fill.room_marks(boxes if boxes else plane_fill.load_boxes(capture_path))
+    write_glb(out_path, vertices, faces, groups, pages, extras={"rooms": marks} if marks else None)
     report.update({
         "triangles": photo_triangles,
         "photos_checked": len(frames),

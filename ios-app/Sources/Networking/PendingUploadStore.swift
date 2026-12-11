@@ -7,6 +7,7 @@ struct PendingUploadState: Codable {
     var skippedAt: Date? = nil
     var pendingRescan: StoredRescanChoice? = nil
     var captureGroupId: String? = nil
+    var replacesAllRooms: Bool? = nil
 
     struct PendingCapture: Codable {
         let idempotencyKey: String

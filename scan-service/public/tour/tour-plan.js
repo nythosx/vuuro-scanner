@@ -364,18 +364,30 @@
       var factor = Math.max(0.7, Math.min(1.2, scale / 50));
       var nameSize = (area > 0 && area < 4 ? 11 : 16) * factor;
       var areaSize = (area > 0 && area < 4 ? 10 : 12) * factor;
-      var name = svgNode('text', { x: at[0].toFixed(1), y: (at[1] + nameSize * 0.35 - (area > 0 ? areaSize / 2 : 0)).toFixed(1), 'text-anchor': 'middle', 'font-size': nameSize.toFixed(1) });
-      name.classList.add('tour-plan-label');
-      name.textContent = item.room.label || '';
-      labels.appendChild(name);
+      var roomXs = item.points.map(function (p) { return toPx(p)[0]; });
+      var roomYs = item.points.map(function (p) { return toPx(p)[1]; });
+      var roomHeight = (Math.max.apply(null, roomYs) - Math.min.apply(null, roomYs)) * 0.85;
+      var maxLines = roomHeight >= 2 * nameSize * 1.15 + (area > 0 ? areaSize + 3 : 0) ? 2 : 1;
+      var fit = fitRoomLabel(item.room.label || '', (Math.max.apply(null, roomXs) - Math.min.apply(null, roomXs)) * 0.85, nameSize, maxLines);
+      nameSize = fit.size;
+      var lineHeight = nameSize * 1.15;
+      var extraLines = fit.lines.length - 1;
+      var firstY = at[1] + nameSize * 0.35 - (area > 0 ? areaSize / 2 : 0) - extraLines * lineHeight / 2;
+      fit.lines.forEach(function (line, lineIndex) {
+        var name = svgNode('text', { x: at[0].toFixed(1), y: (firstY + lineIndex * lineHeight).toFixed(1), 'text-anchor': 'middle', 'font-size': nameSize.toFixed(1) });
+        name.classList.add('tour-plan-label');
+        name.textContent = line;
+        labels.appendChild(name);
+      });
+      var shift = extraLines * lineHeight / 2;
       if (area > 0) {
-        var areaText = svgNode('text', { x: at[0].toFixed(1), y: (at[1] + nameSize * 0.35 + areaSize / 2 + 3).toFixed(1), 'text-anchor': 'middle', 'font-size': areaSize.toFixed(1) });
+        var areaText = svgNode('text', { x: at[0].toFixed(1), y: (at[1] + shift + nameSize * 0.35 + areaSize / 2 + 3).toFixed(1), 'text-anchor': 'middle', 'font-size': areaSize.toFixed(1) });
         areaText.classList.add('tour-plan-area');
         areaText.textContent = formatArea(area);
         labels.appendChild(areaText);
         var headroom = Number(item.room.headroom_area_m2);
         if (item.room.headroom_area_m2 !== null && item.room.headroom_area_m2 !== undefined && isFinite(headroom) && headroom >= 0) {
-          var headroomText = svgNode('text', { x: at[0].toFixed(1), y: (at[1] + nameSize * 0.35 + areaSize * 1.5 + 6).toFixed(1), 'text-anchor': 'middle', 'font-size': (areaSize * 0.85).toFixed(1) });
+          var headroomText = svgNode('text', { x: at[0].toFixed(1), y: (at[1] + shift + nameSize * 0.35 + areaSize * 1.5 + 6).toFixed(1), 'text-anchor': 'middle', 'font-size': (areaSize * 0.85).toFixed(1) });
           headroomText.classList.add('tour-plan-area');
           headroomText.textContent = window.TourStrings.t('plan_headroom').replace('{area}', formatArea(headroom));
           labels.appendChild(headroomText);
@@ -433,6 +445,50 @@
     }
 
     return true;
+  }
+
+  function fitRoomLabel(text, maxWidth, size, maxLines) {
+    var words = String(text).trim().split(/\s+/).filter(Boolean);
+    var width = Math.max(60, isFinite(maxWidth) ? maxWidth : 60);
+    var minSize = size * 0.6;
+    function wrap(fontSize) {
+      var perLine = Math.max(1, Math.floor(width / (fontSize * 0.6)));
+      var lines = [];
+      var current = '';
+      words.forEach(function (word) {
+        while (word.length > perLine) {
+          if (current) { lines.push(current); current = ''; }
+          lines.push(word.slice(0, perLine));
+          word = word.slice(perLine);
+        }
+        if (!current) {
+          current = word;
+        } else if (current.length + 1 + word.length <= perLine) {
+          current += ' ' + word;
+        } else {
+          lines.push(current);
+          current = word;
+        }
+      });
+      if (current) { lines.push(current); }
+      for (var i = 0; i < lines.length - 1; i++) {
+        if (lines[i] !== '+' && / \+$/.test(lines[i])) {
+          lines[i] = lines[i].slice(0, -2).replace(/\s+$/, '');
+          lines[i + 1] = '+ ' + lines[i + 1];
+        }
+      }
+      return { lines: lines.length ? lines : [''], perLine: perLine };
+    }
+    for (var fontSize = size; fontSize >= minSize; fontSize -= size * 0.1) {
+      var tried = wrap(fontSize);
+      if (tried.lines.length <= maxLines) {
+        return { size: fontSize, lines: tried.lines };
+      }
+    }
+    var last = wrap(minSize);
+    var kept = last.lines.slice(0, maxLines);
+    kept[maxLines - 1] = kept[maxLines - 1].slice(0, Math.max(1, last.perLine - 1)).replace(/\s+$/, '') + '…';
+    return { size: minSize, lines: kept };
   }
 
   function fittedFont(size, width, characters, glyphRatio) {

@@ -213,14 +213,35 @@ final class FloorPlanSvgRenderer
         return [$cx / (3 * $twiceArea), $cz / (3 * $twiceArea)];
     }
 
-    private function fundaRoomLabelSvg(array $room, float $x, float $y, string $unit): string
+    private function fundaRoomLabelSvg(array $room, float $x, float $y, string $unit, float $maxWidthPx, float $maxHeightPx = INF): string
     {
-        $name = RoomType::planName($room);
-        $size = ((float) ($room['floor_area_m2'] ?? 0)) < 4.0 ? 11 : 16;
-        $areaSize = $size === 11 ? 10 : 12;
+        $small = ((float) ($room['floor_area_m2'] ?? 0)) < 4.0;
+        $areaSize = $small ? 10 : 12;
+        $sizes = $small ? [11, 10, 9] : [16, 14, 12, 11, 10];
+        $maxLines = RoomLabelFit::linesThatFit($maxHeightPx, $sizes[0] * 1.15, $areaSize + 3);
+        $fit = RoomLabelFit::fit(RoomType::planName($room), $maxWidthPx, $sizes, RoomLabelFit::estimatedWidth(...), "\u{2026}", $maxLines);
+        $size = $fit['size'];
         $areaText = self::fundaArea((float) ($room['floor_area_m2'] ?? 0), $unit);
-        return '<text x="' . $this->num($x) . '" y="' . $this->num($y + $size * 0.35) . '" font-size="' . $size . '" font-weight="700" fill="' . self::FUNDA_INK . '" text-anchor="middle">' . $this->esc($name) . '</text>'
-            . '<text x="' . $this->num($x) . '" y="' . $this->num($y + $size * 0.35 + $areaSize + 3) . '" font-size="' . $areaSize . '" fill="' . self::FUNDA_INK . '" text-anchor="middle">' . $this->esc($areaText) . '</text>';
+        $lineHeight = $size * 1.15;
+        $firstY = $y + $size * 0.35 - (count($fit['lines']) - 1) * $lineHeight / 2;
+        $out = '';
+        foreach ($fit['lines'] as $i => $line) {
+            $out .= '<text x="' . $this->num($x) . '" y="' . $this->num($firstY + $i * $lineHeight) . '" font-size="' . $size . '" font-weight="700" fill="' . self::FUNDA_INK . '" text-anchor="middle">' . $this->esc($line) . '</text>';
+        }
+        $lastY = $firstY + (count($fit['lines']) - 1) * $lineHeight;
+        return $out . '<text x="' . $this->num($x) . '" y="' . $this->num($lastY + $areaSize + 3) . '" font-size="' . $areaSize . '" fill="' . self::FUNDA_INK . '" text-anchor="middle">' . $this->esc($areaText) . '</text>';
+    }
+
+    private function roomLabelSvg(string $name, float $x, float $y, float $maxWidthPx, float $maxHeightPx = INF): string
+    {
+        $fit = RoomLabelFit::fit($name, $maxWidthPx, [12, 11, 10, 9], RoomLabelFit::estimatedWidth(...), "\u{2026}", RoomLabelFit::linesThatFit($maxHeightPx, 12 * 1.15, 0));
+        $lineHeight = $fit['size'] * 1.15;
+        $firstY = $y - (count($fit['lines']) - 1) * $lineHeight / 2;
+        $out = '';
+        foreach ($fit['lines'] as $i => $line) {
+            $out .= '<text x="' . $this->num($x) . '" y="' . $this->num($firstY + $i * $lineHeight) . '" font-size="' . $fit['size'] . '" font-weight="600" fill="' . self::TEXT . '" text-anchor="middle">' . $this->esc($line) . '</text>';
+        }
+        return $out;
     }
 
     private function defs(): string
@@ -1137,7 +1158,7 @@ SVG;
         if ($this->planStyle->isFunda) {
             [$cx, $cz] = $this->areaCentroidM($room['outline_m']);
             [$labelPx, $labelPy] = $toPx($cx, $cz);
-            return $out . $this->fundaRoomLabelSvg($room, $labelPx, $labelPy, $unit);
+            return $out . $this->fundaRoomLabelSvg($room, $labelPx, $labelPy, $unit, RoomLabelFit::roomWidthPx($room['outline_m'], $identityPose, $toPx), RoomLabelFit::roomHeightPx($room['outline_m'], $identityPose, $toPx));
         }
 
         $labelY = $tile['height'] - self::LABEL_HEIGHT + 20;
@@ -1299,13 +1320,13 @@ SVG;
                 [$cx, $cz] = $this->areaCentroidM($room['outline_m']);
                 [$wx, $wz] = RoomFusionSolver::transformPoint($pose, $cx, $cz);
                 [$labelX, $labelY] = $toPx($wx, $wz);
-                $labels .= $this->fundaRoomLabelSvg($room, $labelX, $labelY, $unit);
+                $labels .= $this->fundaRoomLabelSvg($room, $labelX, $labelY, $unit, RoomLabelFit::roomWidthPx($room['outline_m'], $pose, $toPx), RoomLabelFit::roomHeightPx($room['outline_m'], $pose, $toPx));
                 continue;
             }
             [$cx, $cz] = $this->centroidM($room['outline_m']);
             [$wx, $wz] = RoomFusionSolver::transformPoint($pose, $cx, $cz);
             [$labelX, $labelY] = $toPx($wx, $wz);
-            $labels .= '<text x="' . $this->num($labelX) . '" y="' . $this->num($labelY) . '" font-size="12" font-weight="600" fill="' . self::TEXT . '" text-anchor="middle">' . $this->esc($this->displayLabel($room)) . '</text>';
+            $labels .= $this->roomLabelSvg($this->displayLabel($room), $labelX, $labelY, RoomLabelFit::roomWidthPx($room['outline_m'], $pose, $toPx), RoomLabelFit::roomHeightPx($room['outline_m'], $pose, $toPx));
         }
         $body .= $labels;
 

@@ -292,6 +292,93 @@ struct LidarMeshAnchorCopy {
     let classification: Data?
 }
 
+struct LidarMeshBox: Equatable {
+    var low: SIMD3<Float>
+    var high: SIMD3<Float>
+
+    static let padM: Float = 0.05
+
+    var volume: Float {
+        let size = simd_max(high - low, SIMD3<Float>(repeating: 0))
+        return size.x * size.y * size.z
+    }
+
+    func overlap(_ other: LidarMeshBox) -> Float {
+        LidarMeshBox(low: simd_max(low, other.low), high: simd_min(high, other.high)).volume
+    }
+
+    static func of(_ copy: LidarMeshAnchorCopy) -> LidarMeshBox? {
+        guard copy.transform.count == 16, copy.vertexCount > 0, copy.vertices.count >= copy.vertexCount * 12 else { return nil }
+        let t = copy.transform
+        let matrix = simd_float4x4(
+            SIMD4<Float>(t[0], t[1], t[2], t[3]),
+            SIMD4<Float>(t[4], t[5], t[6], t[7]),
+            SIMD4<Float>(t[8], t[9], t[10], t[11]),
+            SIMD4<Float>(t[12], t[13], t[14], t[15])
+        )
+        var low = SIMD3<Float>(repeating: .infinity)
+        var high = SIMD3<Float>(repeating: -.infinity)
+        copy.vertices.withUnsafeBytes { raw in
+            for i in 0..<copy.vertexCount {
+                let x = raw.loadUnaligned(fromByteOffset: i * 12, as: Float.self)
+                let y = raw.loadUnaligned(fromByteOffset: i * 12 + 4, as: Float.self)
+                let z = raw.loadUnaligned(fromByteOffset: i * 12 + 8, as: Float.self)
+                let world = matrix * SIMD4<Float>(x, y, z, 1)
+                let point = SIMD3<Float>(world.x, world.y, world.z)
+                low = simd_min(low, point)
+                high = simd_max(high, point)
+            }
+        }
+        guard low.x.isFinite, high.x.isFinite else { return nil }
+        let pad = SIMD3<Float>(repeating: padM)
+        return LidarMeshBox(low: low - pad, high: high + pad)
+    }
+}
+
+struct LidarMeshKeep {
+    static let shrinkShare = 0.5
+    static let coveredShare: Float = 0.5
+
+    private(set) var pieces: [String: LidarMeshAnchorCopy] = [:]
+    private(set) var order: [String] = []
+    private var boxes: [String: LidarMeshBox] = [:]
+    private var currentIds: Set<String> = []
+
+    var all: [LidarMeshAnchorCopy] {
+        let currentBoxes = currentIds.compactMap { boxes[$0] }
+        return order.compactMap { id -> LidarMeshAnchorCopy? in
+            guard let copy = pieces[id] else { return nil }
+            if currentIds.contains(id) { return copy }
+            guard let box = boxes[id], box.volume > 0 else { return copy }
+            let covered = currentBoxes.reduce(Float(0)) { $0 + box.overlap($1) }
+            return covered >= box.volume * Self.coveredShare ? nil : copy
+        }
+    }
+
+    var faceCount: Int { all.reduce(0) { $0 + $1.faceCount } }
+
+    mutating func update(_ current: [LidarMeshAnchorCopy]) -> (kept: Int, current: Int) {
+        currentIds = Set(current.map(\.identifier))
+        for copy in current {
+            if pieces[copy.identifier] == nil { order.append(copy.identifier) }
+            pieces[copy.identifier] = copy
+            boxes[copy.identifier] = LidarMeshBox.of(copy)
+        }
+        return (faceCount, current.reduce(0) { $0 + $1.faceCount })
+    }
+
+    static func shrank(kept: Int, current: Int) -> Bool {
+        kept > 0 && Double(current) < Double(kept) * shrinkShare
+    }
+
+    mutating func clear() {
+        pieces = [:]
+        order = []
+        boxes = [:]
+        currentIds = []
+    }
+}
+
 @MainActor
 final class LidarCaptureRecorder {
     static let keyframeMinDistanceM: Float = 0.3
@@ -324,6 +411,8 @@ final class LidarCaptureRecorder {
     private var frameIndex = 0
     private var latestMeshAnchors: [ARMeshAnchor] = []
     private var finalMeshPending: [ARMeshAnchor]?
+    private var meshKeep = LidarMeshKeep()
+    private var meshShrinkLogged = false
     private let appObservers = LidarAppObservers()
     static let maxAppEvents = 100
     private var lateConfigChecked = false
@@ -348,6 +437,10 @@ final class LidarCaptureRecorder {
     private var earlierMeshAnchorIds: Set<UUID> = []
     private var roomMeshAnchorIds: Set<UUID> = []
     private var roomStartedAt: Date?
+
+    var roomSeconds: Double? {
+        roomStartedAt.map { Date().timeIntervalSince($0) }
+    }
     private var roomStartFrames = 0
     private var roomBlurs: [Float] = []
     private var slowDownShown = 0
@@ -467,6 +560,7 @@ final class LidarCaptureRecorder {
         lastHighResPose = nil
         lastHighResAt = -.infinity
         roomHighResTaken = 0
+        meshShrinkLogged = false
         roomHighResFailures = 0
         roomHighResSkips = [:]
         highResOn = HighResPhotoSettings.isEnabled
@@ -714,6 +808,7 @@ final class LidarCaptureRecorder {
             events.append(LidarPoseReset(room: manifest?.roomRuns ?? 0, atS: elapsed, roomFirstKeyframe: roomFirstKeyframe, firstKeyframeAfter: frameIndex + 1, roomFirstDepthFrame: roomFirstDepthFrame, firstDepthFrameAfter: depthIndex + 1))
             manifest?.stats.poseResetEvents = events
             bestHeld = nil
+            meshKeep.clear()
             DiagnosticsLog.shared.record(String(format: "LiDAR position reset accepted at %.1f s after %ld jumped frames", elapsed, jumpsBefore), category: .state)
         }
         if let reason = LidarSkipReason.tracking(frame.camera.trackingState) {
@@ -1229,8 +1324,14 @@ final class LidarCaptureRecorder {
 
     private func snapshotMesh(_ anchors: [ARMeshAnchor], at timestamp: TimeInterval) {
         guard let directory, !meshWriteInFlight else { return }
-        let copies = anchors.compactMap(Self.copyMesh)
-        guard !copies.isEmpty else { return }
+        let current = anchors.compactMap(Self.copyMesh)
+        guard !current.isEmpty else { return }
+        let faces = meshKeep.update(current)
+        if !meshShrinkLogged, LidarMeshKeep.shrank(kept: faces.kept, current: faces.current) {
+            meshShrinkLogged = true
+            DiagnosticsLog.shared.record("LiDAR mesh: RoomPlan now holds \(faces.current) of the \(faces.kept) triangles seen in this capture, the earlier pieces stay in the capture", category: .state)
+        }
+        let copies = meshKeep.all
         meshWriteInFlight = true
         let writer = self.writer
         Task { [weak self] in

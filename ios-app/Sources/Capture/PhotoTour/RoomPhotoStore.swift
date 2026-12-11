@@ -142,6 +142,21 @@ final class RoomPhotoStore {
         try writeManifest(manifest, captureGroupId: captureGroupId, roomKey: roomKey)
     }
 
+    func updateOrigin(_ origin: [Double], captureGroupId: String, roomKey: String) throws -> [Double]? {
+        guard fileManager.fileExists(atPath: manifestURL(captureGroupId: captureGroupId, roomKey: roomKey).path) else { return nil }
+        let manifest = try loadManifest(captureGroupId: captureGroupId, roomKey: roomKey)
+        let updated = RoomPhotoManifest(
+            captureGroupId: manifest.captureGroupId,
+            roomKey: manifest.roomKey,
+            structureOriginM: origin,
+            capturedAt: manifest.capturedAt,
+            photos: manifest.photos,
+            finishCoverage: manifest.finishCoverage
+        )
+        try writeManifest(updated, captureGroupId: captureGroupId, roomKey: roomKey)
+        return manifest.structureOriginM
+    }
+
     func loadManifest(captureGroupId: String, roomKey: String) throws -> RoomPhotoManifest {
         let url = manifestURL(captureGroupId: captureGroupId, roomKey: roomKey)
         let data = try Data(contentsOf: url)

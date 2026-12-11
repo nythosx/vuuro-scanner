@@ -46,12 +46,69 @@ def up_quad_mesh(rects, classes=None):
     return plan3d_mesh.MeshData(np.array(vertices, dtype=float), np.array(faces), np.zeros(len(faces), dtype=int) if classes is None else classes)
 
 
+def wall_box(a, b, level=-1.0, height=2.6):
+    a, b = np.array(a, dtype=float), np.array(b, dtype=float)
+    d = b - a
+    centre = (a + b) / 2
+    return {"kind": "wall", "category": "wall", "transform": matrix([centre[0], level + height / 2, centre[1]], float(np.arctan2(-d[1], d[0]))), "dimensions": [float(np.linalg.norm(d)), height, 0]}
+
+
+def thick_wall_boxes(depth=0.3, door=False):
+    boxes = [b for b in room_boxes() if b["category"] not in ("stairs",)]
+    inner = 5.0 - depth
+    boxes += [wall_box([5, 1], [inner, 1]), wall_box([inner, 1], [inner, 3]), wall_box([inner, 3], [5, 3]), wall_box([5, 0], [5, 4])]
+    if door:
+        boxes.append({"kind": "door", "category": "door", "transform": matrix([inner, -1.0 + 1.0, 2.0], np.pi / 2), "dimensions": [0.8, 2.0, 0]})
+    return boxes
+
+
+def floor_outline(boxes):
+    floor = [b for b in boxes if b["kind"] == "floor"][0]
+    return plan3d.clean_outline(np.array(floor["corners"], dtype=float)[:, [0, 2]])
+
+
 class PlanTests(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="vuuro-plan3d-")
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_a_thick_wall_drawn_inside_the_floor_becomes_solid_and_the_floor_follows_its_inner_face(self):
+        boxes = thick_wall_boxes()
+        outline, pockets = plan3d.close_wall_pockets(floor_outline(boxes), boxes)
+        self.assertEqual(len(pockets), 1)
+        self.assertAlmostEqual(abs(plan3d.signed_area(pockets[0])), 0.6, places=2)
+        self.assertTrue(any(np.allclose(p, [4.7, 1.0], atol=1e-6) for p in outline))
+        self.assertTrue(any(np.allclose(p, [4.7, 3.0], atol=1e-6) for p in outline))
+        _, _, report = plan3d.plan_from_boxes(boxes, height=2.6)
+        self.assertEqual(report["thick_wall_pockets"], [0.6])
+
+    def test_a_walled_space_with_a_door_is_kept_as_floor(self):
+        boxes = thick_wall_boxes(door=True)
+        outline, pockets = plan3d.close_wall_pockets(floor_outline(boxes), boxes)
+        self.assertEqual(pockets, [])
+        self.assertEqual(len(outline), 4)
+
+    def test_a_walled_space_deeper_than_a_wall_is_kept_as_floor(self):
+        boxes = thick_wall_boxes(depth=1.0)
+        outline, pockets = plan3d.close_wall_pockets(floor_outline(boxes), boxes)
+        self.assertEqual(pockets, [])
+        self.assertEqual(len(outline), 4)
+
+    def test_walls_on_the_outline_leave_it_unchanged(self):
+        boxes = room_boxes() + [wall_box([0, 0], [5, 0]), wall_box([5, 0], [5, 4])]
+        outline, pockets = plan3d.close_wall_pockets(floor_outline(boxes), boxes)
+        self.assertEqual(pockets, [])
+        self.assertEqual(len(outline), 4)
+
+    def test_the_plan_marks_each_room_like_the_phone_does_so_the_tour_can_name_and_visit_it(self):
+        boxes = room_boxes() + [{"kind": "floor", "corners": [[6, -1, 0], [8, -1, 0], [8, -1, 3], [6, -1, 3]]}, {"kind": "floor", "corners": [[0, -1, 0], [0.3, -1, 0], [0.3, -1, 0.3]]}]
+        geometry, _, _ = plan3d.plan_from_boxes(boxes, height=2.6)
+        marks = geometry.scene_extras["rooms"]
+        self.assertEqual(len(marks), 2)
+        self.assertEqual(marks[0], {"center": [2.5, -1.0, 2.0], "area_m2": 20.0, "width_m": 5.0, "length_m": 4.0})
+        self.assertEqual(marks[1]["area_m2"], 6.0)
 
     def test_a_room_with_a_door_and_a_window_becomes_a_small_valid_glb(self):
         geometry, floor, report = plan3d.plan_from_boxes(room_boxes(), height=2.6)

@@ -25,6 +25,15 @@ struct MultiRoomCaptureFlowView: View {
     @State private var showGapPrompt = false
     @State private var gapMessage = ""
     @State private var gapPromptShown = false
+    @State private var smallRoom: SmallRoomCheck?
+    @State private var showSmallRoomPrompt = false
+    @State private var smallRoomAccepted = false
+    @State private var smallRoomFinishing = false
+    @State private var smallRoomFinishPhotos = false
+    @State private var dropFinishedRoom = false
+    @State private var namingAction: RoomNamingAction?
+    @State private var gapTitle = ""
+    @State private var gapHasHoles = false
     @State private var roomReplacements: [Int: String] = [:]
     @State private var existingRoomsForRescan: [FloorPlan.Room]?
     @State private var pendingRescan: PendingRescanChoice?
@@ -268,7 +277,13 @@ struct MultiRoomCaptureFlowView: View {
                         resolutionOverlay {
                             DegenerateCaptureView {
                                 isDegenerateCapture = false
-                                coordinator.start()
+                                if LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState) {
+                                    DiagnosticsLog.shared.record("Rescan held: the phone is \(LidarHeatPlan.name(ProcessInfo.processInfo.thermalState.rawValue))", category: .state)
+                                    phoneHot = true
+                                    waitingToCool = true
+                                } else {
+                                    coordinator.start()
+                                }
                             }
                         }
                     } else if let partialRoomFailureMessage {
@@ -470,18 +485,12 @@ struct MultiRoomCaptureFlowView: View {
             }
             .alert("Finish this unit?", isPresented: $showFinishConfirmation) {
                 Button("Finish") {
-                    photosForLastRoom = false
-                    pendingFinishUnit = true
-                    didRequestStopRoom = true
-                    coordinator.stopCurrentRoom()
+                    requestFinishUnit(photos: false)
                 }
                 .accessibilityIdentifier("multiCapture.finishConfirm")
                 if !PhotoTourSettings.showsStep(photosAfterRoom: photoTourAfterRoom, walkthrough: walkthroughCaptureEnabled) {
                     Button("Take photos for the tour, then finish") {
-                        photosForLastRoom = true
-                        pendingFinishUnit = true
-                        didRequestStopRoom = true
-                        coordinator.stopCurrentRoom()
+                        requestFinishUnit(photos: true)
                     }
                     .accessibilityIdentifier("multiCapture.finishWithPhotos")
                 }
@@ -494,21 +503,79 @@ struct MultiRoomCaptureFlowView: View {
                 Button("Scan more", role: .cancel) {}
                     .accessibilityIdentifier("multiCapture.missingOpenings.scanMore")
                 Button("Save anyway") {
-                    saveCurrentRoom()
+                    Task { @MainActor in
+                        await GapPromptTiming.waitForAlertToClose()
+                        requestSaveCurrentRoom()
+                    }
                 }
                 .accessibilityIdentifier("multiCapture.missingOpenings.saveAnyway")
             } message: {
                 Text(verbatim: missingOpenings.alertMessage)
             }
-            .alert("Some parts are missing", isPresented: $showGapPrompt) {
-                Button("Scan more", role: .cancel) {}
-                    .accessibilityIdentifier("multiCapture.gaps.scanMore")
+            .alert("Is this a room?", isPresented: $showSmallRoomPrompt) {
+                Button("Keep scanning", role: .cancel) {
+                    DiagnosticsLog.shared.record("Small room prompt: kept scanning", category: .state)
+                }
+                .accessibilityIdentifier("multiCapture.smallRoom.keepScanning")
+                Button("Keep it") {
+                    DiagnosticsLog.shared.record("Small room prompt: room kept", category: .state)
+                    smallRoomAccepted = true
+                    Task { @MainActor in
+                        await GapPromptTiming.waitForAlertToClose()
+                        if smallRoomFinishing {
+                            requestFinishUnit(photos: smallRoomFinishPhotos)
+                        } else {
+                            requestSaveCurrentRoom()
+                        }
+                    }
+                }
+                .accessibilityIdentifier("multiCapture.smallRoom.keep")
+                Button("Leave it out", role: .destructive) {
+                    leaveCurrentRoomOut()
+                }
+                .accessibilityIdentifier("multiCapture.smallRoom.leaveOut")
+            } message: {
+                Text(verbatim: smallRoom?.message(vuuroLocalized) ?? "")
+            }
+            .alert(gapTitle, isPresented: $showGapPrompt) {
+                Button("Keep scanning", role: .cancel) {
+                    gapPromptShown = false
+                    DiagnosticsLog.shared.record("Missing parts prompt: kept scanning", category: .state)
+                }
+                .accessibilityIdentifier("multiCapture.gaps.scanMore")
+                if gapHasHoles, !showsLiveMesh {
+                    Button("Show the holes") {
+                        gapPromptShown = false
+                        showsLiveMesh = true
+                        VuuroToast.shared.show(vuuroLocalized(VuuroLiveMeshPill.toast(isOn: true)))
+                        DiagnosticsLog.shared.record("Missing parts prompt: live mesh turned on to show the holes", category: .state)
+                    }
+                    .accessibilityIdentifier("multiCapture.gaps.showHoles")
+                }
                 Button("Save anyway") {
-                    saveCurrentRoom()
+                    DiagnosticsLog.shared.record("Missing parts prompt: saved anyway", category: .state)
+                    nameThen(.save)
                 }
                 .accessibilityIdentifier("multiCapture.gaps.saveAnyway")
             } message: {
                 Text(verbatim: gapMessage)
+            }
+            .sheet(item: $namingAction) { action in
+                RoomNameSheet(
+                    title: String(format: vuuroLocalized("What is room %lld?"), coordinator.capturedRooms.count + 1),
+                    initial: RoomNameChoice.initialSelection(confirmed: nil, guess: coordinator.liveRoomTypeGuess?.type),
+                    onSave: { choice in
+                        applyRoomName(choice)
+                        namingAction = nil
+                        runAfterNaming(action)
+                    },
+                    onSkip: {
+                        DiagnosticsLog.shared.record("Room name skipped: room \(coordinator.capturedRooms.count + 1)", category: .state)
+                        namingAction = nil
+                        runAfterNaming(action)
+                    }
+                )
+                .presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $showCapturedRoomsList) {
                 CapturedRoomsListView(coordinator: coordinator)
@@ -709,15 +776,101 @@ struct MultiRoomCaptureFlowView: View {
         return String(format: vuuroLocalized("Scanning room %lld"), number)
     }
 
+    private func askIfSmallRoom(finishing: Bool, photos: Bool) -> Bool {
+        guard !smallRoomAccepted,
+              let check = SmallRoomCheck.check(areaM2: coordinator.liveStats.areaM2, seconds: coordinator.lidarRecorder.roomSeconds) else { return false }
+        smallRoom = check
+        smallRoomFinishing = finishing
+        smallRoomFinishPhotos = photos
+        DiagnosticsLog.shared.record("Small room prompt shown: room \(coordinator.capturedRooms.count + 1), \(check.logLine())", category: .state)
+        Task { @MainActor in
+            await GapPromptTiming.waitForAlertToClose()
+            showSmallRoomPrompt = true
+        }
+        return true
+    }
+
+    private func requestFinishUnit(photos: Bool) {
+        if askIfSmallRoom(finishing: true, photos: photos) { return }
+        nameThen(.finish(photos: photos))
+    }
+
+    private func nameThen(_ action: RoomNamingAction) {
+        guard !coordinator.hasAnsweredRoomType else {
+            run(action)
+            return
+        }
+        DiagnosticsLog.shared.record("Room name asked: room \(coordinator.capturedRooms.count + 1), guess \(coordinator.liveRoomTypeGuess?.type ?? "none")", category: .state)
+        Task { @MainActor in
+            await GapPromptTiming.waitForAlertToClose()
+            namingAction = action
+        }
+    }
+
+    private func runAfterNaming(_ action: RoomNamingAction) {
+        Task { @MainActor in
+            await GapPromptTiming.waitForAlertToClose()
+            run(action)
+        }
+    }
+
+    private func run(_ action: RoomNamingAction) {
+        switch action {
+        case .save:
+            saveCurrentRoom()
+        case .finish(let photos):
+            finishUnitNow(photos: photos)
+        }
+    }
+
+    private func applyRoomName(_ choice: RoomNameChoice) {
+        switch choice {
+        case .type(let type):
+            if type == coordinator.liveRoomTypeGuess?.type {
+                coordinator.confirmRoomTypeGuess()
+            } else {
+                coordinator.rejectRoomTypeGuess(correctedTo: type)
+            }
+        case .several, .custom:
+            coordinator.nameRoom(choice.confirmedValue)
+        }
+        DiagnosticsLog.shared.record("Room named after the scan: room \(coordinator.capturedRooms.count + 1), \(choice.logText)", category: .state)
+    }
+
+    private func finishUnitNow(photos: Bool) {
+        smallRoomAccepted = false
+        photosForLastRoom = photos
+        pendingFinishUnit = true
+        didRequestStopRoom = true
+        coordinator.stopCurrentRoom()
+    }
+
+    private func leaveCurrentRoomOut() {
+        DiagnosticsLog.shared.record("Small room prompt: room \(coordinator.capturedRooms.count + 1) left out\(smallRoomFinishing ? ", finishing the unit" : "")", category: .state)
+        dropFinishedRoom = true
+        smallRoomAccepted = false
+        photosForLastRoom = false
+        if smallRoomFinishing {
+            pendingFinishUnit = true
+        }
+        didRequestStopRoom = true
+        gapPromptShown = false
+        coordinator.stopCurrentRoom()
+    }
+
     private func requestSaveCurrentRoom() {
+        if askIfSmallRoom(finishing: false, photos: false) { return }
         let report = coordinator.lidarRecorder.coverage.gapReport()
         if !report.isEmpty, !gapPromptShown {
             gapPromptShown = true
+            gapTitle = report.title(vuuroLocalized)
             gapMessage = report.message(vuuroLocalized)
+            gapHasHoles = report.hasHoles
             showGapPrompt = true
+            DiagnosticsLog.shared.record("Missing parts prompt shown: \(report.logLine())", category: .state)
             return
         }
-        saveCurrentRoom()
+        nameThen(.save)
     }
 
     private func saveCurrentRoom() {
@@ -728,6 +881,7 @@ struct MultiRoomCaptureFlowView: View {
         }
         didRequestStopRoom = true
         gapPromptShown = false
+        smallRoomAccepted = false
         coordinator.stopCurrentRoom()
     }
 
@@ -849,10 +1003,12 @@ struct MultiRoomCaptureFlowView: View {
             .padding(.horizontal, 20)
             .padding(.top, 8)
 
-            Spacer().frame(height: 24)
+            Spacer().frame(height: 12)
 
             HStack(alignment: .top, spacing: 0) {
-                Color.clear.frame(width: ScanCoverageMapView.panelWidth, height: 1)
+                LidarScanSideGauges(status: coordinator.lidarRecorder.status)
+                    .frame(width: ScanCoverageMapView.panelWidth, alignment: .topLeading)
+                    .zIndex(1)
                 Spacer(minLength: 8)
                 VuuroScanRing(walls: coordinator.liveStats.walls)
                 Spacer(minLength: 8)
@@ -974,9 +1130,24 @@ struct MultiRoomCaptureFlowView: View {
     }
 
     private func handle(_ state: MultiRoomCaptureCoordinator.State) {
+        if case .scanning = state {} else { smallRoomAccepted = false }
         switch state {
         case .scanning:
             break
+        case .roomFinished(roomAvailable: true) where dropFinishedRoom:
+            didRequestStopRoom = false
+            dropFinishedRoom = false
+            coordinator.removeCapturedRoom(at: coordinator.capturedRooms.count - 1)
+            continueAfterRoomResolved()
+        case .roomFinished(roomAvailable: false) where dropFinishedRoom:
+            didRequestStopRoom = false
+            dropFinishedRoom = false
+            continueAfterRoomResolved()
+        case .failed(_, _) where dropFinishedRoom:
+            didRequestStopRoom = false
+            dropFinishedRoom = false
+            coordinator.discardPendingPartialRoom()
+            continueAfterRoomResolved()
         case .roomFinished(roomAvailable: true):
             didRequestStopRoom = false
             uploadFinishedRoomEarly()
@@ -1444,12 +1615,33 @@ struct MultiRoomCaptureFlowView: View {
                 WalkthroughStore.clear()
                 return (early.session, floorPlan)
             }
+            saveRoomsForLaterReplace(tagged, floors: floors, floorForAll: floorForAll, session: early.session)
             for index in tagged.indices {
                 uploadProgress.markFailed(index: index)
             }
             onError(AppError(site: .captureUpload, underlying: error), early.session)
             return nil
         }
+    }
+
+    @MainActor
+    private func saveRoomsForLaterReplace(_ exports: [RoomPlanCaptureExport], floors: [String?], floorForAll: String?, session: ScanSessionResponse) {
+        var captures: [PendingUploadState.PendingCapture] = []
+        for (index, export) in exports.enumerated() {
+            let floor = floors.indices.contains(index) ? (floors[index] ?? "") : floorForAll
+            do {
+                let body = try client.encodeCaptureBody(capture: export, location: capturedLocation, floor: floor)
+                captures.append(.init(idempotencyKey: UUID().uuidString, bodyJSON: body))
+            } catch {
+                DiagnosticsLog.shared.record("Finish could not save room \(index + 1) for a later upload: \(error.localizedDescription)", category: .error)
+                return
+            }
+        }
+        var pending = PendingUploadState(session: session, identity: identity, captures: captures, captureGroupId: captureGroupId)
+        pending.replacesAllRooms = true
+        PendingUploadStore.save(pending)
+        WalkthroughStore.clear()
+        DiagnosticsLog.shared.record("Finish saved all \(captures.count) room(s) for a later upload that replaces the rooms sent early to \(session.id)", category: .info)
     }
 
     @MainActor
@@ -1569,6 +1761,7 @@ struct MultiRoomCaptureFlowView: View {
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
             WalkthroughStore.clear()
+            movePhotoOrigins(to: structure, exports: exports)
             let finishedSession = preUploadedSession.session
             self.preUploadedSession = nil
             await uploadTourPhotosThenFinish(session: finishedSession, floorPlan: floorPlan)
@@ -1589,6 +1782,24 @@ struct MultiRoomCaptureFlowView: View {
             }
             self.preUploadedSession = nil
             await uploadTourPhotosThenFinish(session: preUploadedSession.session, floorPlan: preUploadedSession.floorPlan)
+        }
+    }
+
+    @MainActor
+    private func movePhotoOrigins(to structure: CapturedStructure, exports: [RoomPlanCaptureExport]) {
+        let mapping = coordinator.mapMergedRoomsToOriginals(structure)
+        for (index, mergedRoom) in structure.rooms.enumerated() where exports.indices.contains(index) {
+            guard let origin = exports[index].structureOriginM,
+                  let originals = mapping[mergedRoom.identifier], originals.count == 1,
+                  coordinator.capturedRooms.indices.contains(originals[0]) else { continue }
+            let roomKey = coordinator.capturedRooms[originals[0]].identifier.uuidString
+            do {
+                guard let before = try RoomPhotoStore.shared.updateOrigin(origin, captureGroupId: captureGroupId, roomKey: roomKey) else { continue }
+                let shift = before.count == 2 ? String(format: "%.2f m, %.2f m", origin[0] - before[0], origin[1] - before[1]) : "no earlier origin"
+                DiagnosticsLog.shared.record("Photo360: room \(originals[0] + 1) photos follow the merged room, origin moved \(shift)", category: .info)
+            } catch {
+                DiagnosticsLog.shared.record("Photo360: could not move the photo origin of room \(originals[0] + 1) to the merged room: \(error.localizedDescription)", category: .error)
+            }
         }
     }
 

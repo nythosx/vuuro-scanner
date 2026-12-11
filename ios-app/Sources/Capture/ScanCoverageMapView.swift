@@ -106,6 +106,12 @@ struct ScanCoverageMapView: View {
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white)
             }
+            if let tops = Self.wallTopText(snapshot) {
+                Text(tops)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(VuuroColor.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let corners = Self.cornerText(snapshot) {
                 Text(corners)
                     .font(.caption.weight(.semibold).monospacedDigit())
@@ -154,6 +160,12 @@ struct ScanCoverageMapView: View {
     static func wallText(_ snapshot: ScanCoverageSnapshot) -> String? {
         guard let percent = snapshot.wallPercent else { return nil }
         return String(format: vuuroLocalized("Walls %lld%% seen"), Int(percent.rounded()))
+    }
+
+    static func wallTopText(_ snapshot: ScanCoverageSnapshot) -> String? {
+        let missing = snapshot.wallTopMissingM
+        guard missing >= ScanGapReport.wallMinM else { return nil }
+        return String(format: vuuroLocalized("Wall tops %.1f m missing"), missing)
     }
 
     static func cornerText(_ snapshot: ScanCoverageSnapshot) -> String? {
@@ -273,7 +285,7 @@ struct ScanCoverageMapView: View {
         fill(snapshot.oneSided, oneSidedColor.opacity(0.8))
         var seenWalls = Path()
         var missingWalls = Path()
-        for strip in snapshot.wallStrips {
+        for strip in snapshot.fullHeightStrips {
             if strip.seen {
                 seenWalls.move(to: point(strip.start.x, strip.start.y))
                 seenWalls.addLine(to: point(strip.end.x, strip.end.y))

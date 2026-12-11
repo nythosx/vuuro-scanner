@@ -312,11 +312,11 @@ final class FloorPlanPdfRenderer
         }
         $shown = array_slice($rooms, 0, 12);
         foreach ($shown as $room) {
-            $lines[] = [
-                'text' => sprintf('%s  -  %s', RoomType::displayLabelForRoom($room), UnitFormatter::area((float) $room['floor_area_m2'], $unit))
-                    . (($room['headroom_area_m2'] ?? null) !== null ? ExportLanguage::t(' (%s with at least 1.5 m headroom)', UnitFormatter::area((float) $room['headroom_area_m2'], $unit)) : ''),
-                'style' => 'sub',
-            ];
+            $summary = sprintf('%s  -  %s', RoomType::displayLabelForRoom($room), UnitFormatter::area((float) $room['floor_area_m2'], $unit))
+                . (($room['headroom_area_m2'] ?? null) !== null ? ExportLanguage::t(' (%s with at least 1.5 m headroom)', UnitFormatter::area((float) $room['headroom_area_m2'], $unit)) : '');
+            foreach (RoomLabelFit::lines($summary, 95) as $wrapped) {
+                $lines[] = ['text' => $wrapped, 'style' => 'sub'];
+            }
         }
         if (count($rooms) > count($shown)) {
             $lines[] = ['text' => ExportLanguage::t($roomPagesFollow ? '+ %d more room(s), each on its own page' : '+ %d more room(s), listed in the metrics table', count($rooms) - count($shown)), 'style' => 'sub'];
@@ -326,7 +326,7 @@ final class FloorPlanPdfRenderer
 
     private function roomHeaderLines(array $room, bool $showFloor): array
     {
-        $lines = [['text' => RoomType::displayLabelForRoom($room), 'style' => 'title']];
+        $lines = array_map(static fn (string $line): array => ['text' => $line, 'style' => 'title'], RoomLabelFit::lines(RoomType::displayLabelForRoom($room), 45));
         $floor = trim((string) ($room['floor'] ?? ''));
         if ($showFloor && $floor !== '') {
             $lines[] = ['text' => ExportLanguage::t('Floor: %s', $floor), 'style' => 'body'];
@@ -574,16 +574,22 @@ final class FloorPlanPdfRenderer
             $roomTypeValue = $roomType !== null ? ($roomType['confirmed'] ?? $roomType['guess'] ?? null) : null;
             $roomLabel = RoomType::displayLabelForRoom($room);
             $bulletHex = FloorPlanPalette::roomAccentFor($roomTypeValue) ?? '#9a958a';
+            $nameOnOwnRows = mb_strlen($roomLabel, 'UTF-8') > 20;
+            if ($nameOnOwnRows) {
+                foreach (RoomLabelFit::lines($roomLabel, 60) as $nameIndex => $nameLine) {
+                    $add($nameLine, 'room', $nameIndex === 0 ? ['bullet' => FloorPlanPalette::hexToRgb($bulletHex)] : []);
+                }
+            }
             $add(
                 ExportLanguage::t(
                     '%-20s %12s   %14s   scan accuracy: %s',
-                    $roomLabel,
+                    $nameOnOwnRows ? '' : $roomLabel,
                     UnitFormatter::area($room['floor_area_m2'], $unit),
                     ExportLanguage::t('%s perimeter', UnitFormatter::length($room['perimeter_m'], $unit)),
                     ExportLanguage::t((string) $room['confidence'])
                 ),
                 'room',
-                ['bullet' => FloorPlanPalette::hexToRgb($bulletHex)]
+                $nameOnOwnRows ? [] : ['bullet' => FloorPlanPalette::hexToRgb($bulletHex)]
             );
             if ($planStyle->showMetrics) {
             $heightM = $room['height_m'] ?? null;

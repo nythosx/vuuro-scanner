@@ -25,6 +25,20 @@ STEPS = [
 ]
 
 
+def rooms_from_boxes(boxes):
+    rooms = []
+    current = []
+    for box in boxes:
+        starts_room = box.get("kind") in ("wall", "door", "window", "opening")
+        if starts_room and any(item.get("kind") == "floor" for item in current):
+            rooms.append(current)
+            current = []
+        current.append(box)
+    if current:
+        rooms.append(current)
+    return [room for room in rooms if any(item.get("kind") == "floor" for item in room)]
+
+
 def raw_capture_from_boxes(boxes, room_name="attic"):
     def position(box):
         transform = box["transform"]
@@ -216,7 +230,8 @@ def find_or_create(base, options, name, boxes, zip_path=None):
     _, session = call("POST", f"{base}/scan-sessions", body, None, {"X-Scan-App-Key": app_key} if app_key else None)
     session_id, token = str(session["id"]), str(session["access_token"])
     auth = {"X-Scan-Access-Token": token}
-    call("POST", f"{base}/scan-sessions/{session_id}/capture", {"raw_capture": raw_capture_from_boxes(boxes)}, None, auth)
+    for room in rooms_from_boxes(boxes) or [boxes]:
+        call("POST", f"{base}/scan-sessions/{session_id}/capture", {"raw_capture": raw_capture_from_boxes(room)}, None, auth)
     return session_id, auth, True
 
 

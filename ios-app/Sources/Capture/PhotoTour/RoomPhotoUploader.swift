@@ -257,7 +257,23 @@ enum RoomPhotoUploader {
             )
             return (positional, "capture_order")
         }
+        DiagnosticsLog.shared.record(
+            "Photo360: no pairing for \(batches.count) batch(es) and \(serverRooms.count) server room(s), nearest origins \(nearestDistancesText(batches: batches, serverRooms: serverRooms))",
+            category: .info
+        )
         return nil
+    }
+
+    static func nearestDistancesText(batches: [RoomPhotoManifest], serverRooms: [FloorPlan.Room]) -> String {
+        let parts = batches.map { batch -> String in
+            guard let origin = batch.structureOriginM, origin.count == 2 else { return "none" }
+            let nearest = serverRooms
+                .map { originDistanceSquared($0.structureOriginM, origin).squareRoot() }
+                .filter { $0.isFinite }
+                .min()
+            return nearest.map { String(format: "%.2f m", $0) } ?? "none"
+        }
+        return parts.joined(separator: ", ")
     }
 
     static func pendingPhotoCount(floorPlan: FloorPlan, store: RoomPhotoStore) -> [String: Int] {

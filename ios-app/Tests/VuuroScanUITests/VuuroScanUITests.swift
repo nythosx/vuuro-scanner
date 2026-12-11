@@ -165,6 +165,16 @@ final class VuuroScanUITests: XCTestCase {
         XCTAssertTrue(element(app, "home.scanWholeUnit").exists)
     }
 
+    func testActivityLogDoneReturnsToSettings() {
+        let app = makeApp()
+        app.launch()
+        tap(app, "home.settings")
+        tap(app, "settings.diagnostics")
+        tap(app, "diagnostics.done")
+        XCTAssertTrue(element(app, "settings.darkMode").waitForExistence(timeout: timeout))
+        XCTAssertFalse(element(app, "home.scanSingleRoom").exists)
+    }
+
     func testSingleRoomFakeLidarCaptureReachesResult() {
         let app = makeApp()
         app.launch()

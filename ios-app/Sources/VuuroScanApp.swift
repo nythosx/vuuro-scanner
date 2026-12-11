@@ -42,6 +42,23 @@ private enum OnboardingKeys {
     static let currentVersion = 2
 }
 
+@MainActor
+enum AppAppearance {
+    static func style(dark: Bool) -> UIUserInterfaceStyle {
+        dark ? .dark : .light
+    }
+
+    static func apply(dark: Bool) {
+        let style = style(dark: dark)
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows where window.overrideUserInterfaceStyle != style {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+    }
+}
+
 struct VuuroRootView: View {
     @AppStorage(OnboardingKeys.hasCompleted) private var hasCompletedOnboarding = false
     @AppStorage(OnboardingKeys.version) private var onboardingVersion = 0
@@ -121,6 +138,7 @@ struct ScanFlowView: View {
     @State private var showHistory = false
     @State private var showTerms = false
     @State private var showDiagnostics = false
+    @State private var showSettingsTerms = false
     @AppStorage(AppLanguageSettings.storageKey) private var appLanguageRaw: String = AppLanguage.system.rawValue
 
     private var crashWatchScreen: (name: String, sessionId: String?) {
@@ -203,6 +221,7 @@ struct ScanFlowView: View {
                     PendingUploadStore.clear()
                     stage = .home
                 } onDiscardRoom: {
+                    guard !LidarHeatPlan.refusesNewScan() else { return }
                     PendingUploadStore.clear()
                     if let session {
                         stage = .capturing(identity: identity, session: session, attempt: UUID())
@@ -342,10 +361,18 @@ struct ScanFlowView: View {
         .navigationDestination(isPresented: $showSettings) {
             SettingsView(
                 onBack: { showSettings = false },
-                onOpenTerms: { showTerms = true },
+                onOpenTerms: { showSettingsTerms = true },
                 onOpenDiagnostics: { showDiagnostics = true }
             )
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $showSettingsTerms) {
+                TermsAndPrivacyView()
+                    .toolbar(.visible, for: .navigationBar)
+            }
+            .navigationDestination(isPresented: $showDiagnostics) {
+                DiagnosticsLogView()
+                    .toolbar(.visible, for: .navigationBar)
+            }
         }
         .navigationDestination(isPresented: $showHistory) {
             ScanHistoryView(
@@ -375,6 +402,7 @@ struct ScanFlowView: View {
                     )
                 },
                 onAddRoomsToHome: { identity in
+                    guard !LidarHeatPlan.refusesNewScan() else { return }
                     showHistory = false
                     stage = .multiRoomCapturing(identity: identity, session: nil, attempt: UUID())
                 }
@@ -382,9 +410,6 @@ struct ScanFlowView: View {
         }
         .navigationDestination(isPresented: $showTerms) {
             TermsAndPrivacyView()
-        }
-        .navigationDestination(isPresented: $showDiagnostics) {
-            DiagnosticsLogView()
         }
     }
 
@@ -418,6 +443,8 @@ private struct RoomCaptureFlowStep: View {
     @State private var showGapPrompt = false
     @State private var gapMessage = ""
     @State private var gapPromptShown = false
+    @State private var gapTitle = ""
+    @State private var gapHasHoles = false
     @State private var missingOpenings: CaptureLiveStats.MissingOpenings = .doorsAndWindows
     @State private var partialCaptureFailureMessage: String?
     @State private var isUploadingPartialCapture = false
@@ -436,6 +463,7 @@ private struct RoomCaptureFlowStep: View {
     @State private var didStart = false
     @State private var showCorrectionDialog = false
     @State private var showRoomNamePrompt = false
+    @State private var showRoomNameSheet = false
     @State private var customRoomName = ""
     @State private var captureFloor: String = ""
     @State private var captureFloorBeforePrompt: String = ""
@@ -629,11 +657,48 @@ private struct RoomCaptureFlowStep: View {
         let report = coordinator.lidarRecorder.coverage.gapReport()
         if !report.isEmpty, !gapPromptShown {
             gapPromptShown = true
+            gapTitle = report.title(vuuroLocalized)
             gapMessage = report.message(vuuroLocalized)
+            gapHasHoles = report.hasHoles
             showGapPrompt = true
+            DiagnosticsLog.shared.record("Missing parts prompt shown: \(report.logLine())", category: .state)
             return
         }
-        finishSingleRoom()
+        nameThenFinishSingleRoom()
+    }
+
+    private func nameThenFinishSingleRoom() {
+        guard !coordinator.hasAnsweredRoomType else {
+            finishSingleRoom()
+            return
+        }
+        DiagnosticsLog.shared.record("Room name asked: single room, guess \(coordinator.liveRoomTypeGuess?.type ?? "none")", category: .state)
+        Task { @MainActor in
+            await GapPromptTiming.waitForAlertToClose()
+            showRoomNameSheet = true
+        }
+    }
+
+    private func finishSingleRoomAfterNaming() {
+        showRoomNameSheet = false
+        Task { @MainActor in
+            await GapPromptTiming.waitForAlertToClose()
+            finishSingleRoom()
+        }
+    }
+
+    private func applySingleRoomName(_ choice: RoomNameChoice) {
+        switch choice {
+        case .type(let type):
+            if type == coordinator.liveRoomTypeGuess?.type {
+                coordinator.confirmRoomTypeGuess()
+            } else {
+                coordinator.rejectRoomTypeGuess(correctedTo: type)
+            }
+        case .several, .custom:
+            coordinator.nameRoom(choice.confirmedValue)
+        }
+        DiagnosticsLog.shared.record("Room named after the scan: single room, \(choice.logText)", category: .state)
     }
 
     private func finishSingleRoom() {
@@ -737,10 +802,12 @@ private struct RoomCaptureFlowStep: View {
             .padding(.horizontal, 20)
             .padding(.top, 8)
 
-            Spacer().frame(height: 24)
+            Spacer().frame(height: 12)
 
             HStack(alignment: .top, spacing: 0) {
-                Color.clear.frame(width: ScanCoverageMapView.panelWidth, height: 1)
+                LidarScanSideGauges(status: coordinator.lidarRecorder.status)
+                    .frame(width: ScanCoverageMapView.panelWidth, alignment: .topLeading)
+                    .zIndex(1)
                 Spacer(minLength: 8)
                 VuuroScanRing(walls: coordinator.liveStats.walls)
                 Spacer(minLength: 8)
@@ -786,17 +853,33 @@ private struct RoomCaptureFlowStep: View {
             Button("Scan more", role: .cancel) {}
                 .accessibilityIdentifier("capture.missingOpenings.scanMore")
             Button("Finish anyway") {
-                finishSingleRoom()
+                Task { @MainActor in
+                    await GapPromptTiming.waitForAlertToClose()
+                    requestFinishSingleRoom()
+                }
             }
             .accessibilityIdentifier("capture.missingOpenings.finishAnyway")
         } message: {
             Text(verbatim: missingOpenings.alertMessage)
         }
-        .alert("Some parts are missing", isPresented: $showGapPrompt) {
-            Button("Scan more", role: .cancel) {}
-                .accessibilityIdentifier("capture.gaps.scanMore")
+        .alert(gapTitle, isPresented: $showGapPrompt) {
+            Button("Keep scanning", role: .cancel) {
+                gapPromptShown = false
+                DiagnosticsLog.shared.record("Missing parts prompt: kept scanning", category: .state)
+            }
+            .accessibilityIdentifier("capture.gaps.scanMore")
+            if gapHasHoles, !showsLiveMesh {
+                Button("Show the holes") {
+                    gapPromptShown = false
+                    showsLiveMesh = true
+                    VuuroToast.shared.show(vuuroLocalized(VuuroLiveMeshPill.toast(isOn: true)))
+                    DiagnosticsLog.shared.record("Missing parts prompt: live mesh turned on to show the holes", category: .state)
+                }
+                .accessibilityIdentifier("capture.gaps.showHoles")
+            }
             Button("Finish anyway") {
-                finishSingleRoom()
+                DiagnosticsLog.shared.record("Missing parts prompt: finished anyway", category: .state)
+                nameThenFinishSingleRoom()
             }
             .accessibilityIdentifier("capture.gaps.finishAnyway")
         } message: {
@@ -891,6 +974,21 @@ private struct RoomCaptureFlowStep: View {
                 coordinator.rejectRoomTypeGuess(correctedTo: nil)
             }
             .accessibilityIdentifier("capture.roomType.notSure")
+        }
+        .sheet(isPresented: $showRoomNameSheet) {
+            RoomNameSheet(
+                title: vuuroLocalized("What is this room?"),
+                initial: RoomNameChoice.initialSelection(confirmed: nil, guess: coordinator.liveRoomTypeGuess?.type),
+                onSave: { choice in
+                    applySingleRoomName(choice)
+                    finishSingleRoomAfterNaming()
+                },
+                onSkip: {
+                    DiagnosticsLog.shared.record("Room name skipped: single room", category: .state)
+                    finishSingleRoomAfterNaming()
+                }
+            )
+            .presentationDetents([.medium, .large])
         }
         .alert("Name this room", isPresented: $showRoomNamePrompt) {
             TextField("e.g. Study, Utility room", text: $customRoomName)

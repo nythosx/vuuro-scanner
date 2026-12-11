@@ -3897,7 +3897,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/tour\.json$#', $pa
     foreach ($floorPlan['rooms'] as $roomIndex => $room) {
         $rooms[] = [
             'room_id' => (string) $room['room_id'],
-            'label' => (string) $room['label'],
+            'label' => \VuuroScan\RoomType::planName($room),
             'floor' => $room['floor'] ?? null,
             'floor_area_m2' => (float) $room['floor_area_m2'],
             'headroom_area_m2' => isset($room['headroom_area_m2']) && is_numeric($room['headroom_area_m2']) ? (float) $room['headroom_area_m2'] : null,

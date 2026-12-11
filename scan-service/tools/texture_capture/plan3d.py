@@ -17,6 +17,7 @@ from scipy import ndimage
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import photo_model
 import plan3d_mesh
+import plane_fill
 import texture_capture
 
 WALL_THICKNESS = 0.12
@@ -29,6 +30,10 @@ OPENING_MAX_DISTANCE = 0.6
 OPENING_END_SLACK = 0.3
 OPENING_MIN_WIDTH = 0.3
 MITRE_LIMIT = 3.0
+POCKET_MAX_DEPTH = 0.6
+POCKET_JOIN = 0.06
+POCKET_MAX_SHARE = 0.1
+POCKET_MAX_WALLS = 4
 GRADIENT_LOW = 0.84
 WALL_NEAR_FURNITURE = 0.5
 SNAP_TO_FLOOR = 0.15
@@ -254,6 +259,141 @@ def clean_outline(corners):
     return np.array(points)
 
 
+def wall_segments(boxes):
+    segments = []
+    for box in boxes:
+        if box.get("kind") != "wall" or len(box.get("transform", [])) != 16 or len(box.get("dimensions") or []) < 1:
+            continue
+        matrix = np.array(box["transform"], dtype=np.float64).reshape(4, 4).T
+        axis = matrix[[0, 2], 0]
+        norm = float(np.linalg.norm(axis))
+        width = float(box["dimensions"][0])
+        if norm < 1e-6 or width < 0.05:
+            continue
+        half = axis / norm * width / 2
+        centre = matrix[[0, 2], 3]
+        segments.append((centre - half, centre + half))
+    return segments
+
+
+def outline_place(point, outline):
+    best = None
+    count = len(outline)
+    start = 0.0
+    for k in range(count):
+        a, b = outline[k], outline[(k + 1) % count]
+        along = b - a
+        length = float(np.linalg.norm(along))
+        if length > 1e-9:
+            t = clamp(float((point - a) @ along) / length, 0.0, length)
+            distance = float(np.linalg.norm(a + along / length * t - point))
+            if best is None or distance < best[0]:
+                best = (distance, start + t)
+        start += length
+    return best
+
+
+def polyline_distance(point, line):
+    best = float("inf")
+    for a, b in zip(line[:-1], line[1:]):
+        along = b - a
+        length = float(np.linalg.norm(along))
+        t = 0.0 if length < 1e-9 else clamp(float((point - a) @ along) / length, 0.0, length)
+        best = min(best, float(np.linalg.norm(a + (along / length * t if length >= 1e-9 else 0.0) - point)))
+    return best
+
+
+def wall_chains(segments, outline):
+    def touches(point):
+        return outline_place(point, outline)[0] <= POCKET_JOIN
+
+    loose = [(a, b) for a, b in segments if not (touches(a) and touches(b) and touches((a + b) / 2))]
+    chains = []
+
+    def walk(points, used):
+        if len(points) >= 2 and touches(points[-1]):
+            chains.append(points)
+            return
+        if len(used) >= POCKET_MAX_WALLS:
+            return
+        for index, (a, b) in enumerate(loose):
+            if index in used:
+                continue
+            for near, far in ((a, b), (b, a)):
+                if np.linalg.norm(near - points[-1]) <= POCKET_JOIN:
+                    walk(points + [far], used | {index})
+
+    for index, (a, b) in enumerate(loose):
+        for near, far in ((a, b), (b, a)):
+            if touches(near):
+                walk([near, far], {index})
+    return chains
+
+
+def vertices_between(outline, start, end):
+    total = 0.0
+    places = []
+    count = len(outline)
+    for k in range(count):
+        places.append(total)
+        total += float(np.linalg.norm(outline[(k + 1) % count] - outline[k]))
+    span = (end - start) % total
+    picked = [((place - start) % total, k) for k, place in enumerate(places)]
+    return [outline[k] for offset, k in sorted(picked) if 1e-6 < offset < span - 1e-6]
+
+
+def pocket_from_chain(outline, chain, openings):
+    start = outline_place(chain[0], outline)[1]
+    end = outline_place(chain[-1], outline)[1]
+    path = [chain[0]] + vertices_between(outline, start, end) + [chain[-1]]
+    pocket = np.array(path + list(chain[-2:0:-1]))
+    area = abs(signed_area(pocket))
+    if area < 0.01 or area > POCKET_MAX_SHARE * abs(signed_area(outline)):
+        return None
+    if max(polyline_distance(p, chain) for p in path) > POCKET_MAX_DEPTH:
+        return None
+    if max(polyline_distance(p, path) for p in chain) > POCKET_MAX_DEPTH:
+        return None
+    if not all(point_in_polygon((a + b) / 2, outline) for a, b in zip(chain[:-1], chain[1:])):
+        return None
+    for opening in openings:
+        centre = np.array([opening["centre"][0], opening["centre"][2]])
+        if min(polyline_distance(centre, chain), polyline_distance(centre, path)) <= OPENING_MAX_DISTANCE / 2:
+            return None
+    rest = vertices_between(outline, end, start)
+    return np.array(list(chain) + rest), pocket
+
+
+def close_wall_pockets(outline, boxes):
+    segments = wall_segments(boxes)
+    openings = opening_boxes(boxes)
+    fills = []
+    for _ in range(POCKET_MAX_WALLS):
+        best = None
+        for chain in wall_chains(segments, outline):
+            found = pocket_from_chain(outline, chain, openings)
+            if found and (best is None or abs(signed_area(found[1])) < abs(signed_area(best[1]))):
+                best = found
+        if best is None:
+            break
+        closed = clean_outline(best[0])
+        if len(closed) < 3:
+            break
+        outline = closed
+        fills.append(best[1])
+    return outline, fills
+
+
+def fill_pocket(geometry, pocket, level, top, colour):
+    centroid = np.array([float(pocket[:, 0].mean()), level + top / 2, float(pocket[:, 1].mean())])
+    for i in range(len(pocket)):
+        p, q = pocket[i], pocket[(i + 1) % len(pocket)]
+        geometry.face([[p[0], level, p[1]], [q[0], level, q[1]], [q[0], level + top, q[1]], [p[0], level + top, p[1]]], colour, centroid)
+    for a, b, c in triangulate(pocket):
+        corners = [[pocket[i][0], level + top, pocket[i][1]] for i in (a, b, c, c)]
+        geometry.face(corners, colour, centroid)
+
+
 def mitre_points(outline, frames, thickness):
     count = len(outline)
     outer = []
@@ -407,8 +547,13 @@ def wall_profiles(vertices, outline, level):
     return profiles
 
 
-def build_walls(structure, outline, openings, thickness, extra_spans=None, profiles=None):
+def build_walls(structure, outline, openings, thickness, extra_spans=None, profiles=None, fills=()):
     frames = edge_frames(outline)
+    fills_by_edge = {}
+    for pocket in fills:
+        centre = pocket.mean(axis=0)
+        nearest = min((k for k, f in enumerate(frames) if f is not None), key=lambda k: polyline_distance(centre, [frames[k][0], frames[k][1]]))
+        fills_by_edge.setdefault(nearest, []).append(pocket)
     outer = mitre_points(outline, frames, thickness)
     per_edge = assign_openings(frames, openings, structure.level, structure.height)
     for k, spans in (extra_spans or {}).items():
@@ -472,6 +617,8 @@ def build_walls(structure, outline, openings, thickness, extra_spans=None, profi
             front = np.array([outward[0], 0.0, outward[1]])
             geometry.box(origin, right, front, -(s["u1"] - s["u0"]) / 2, (s["u1"] - s["u0"]) / 2, s["bottom"], s["top"], -0.01, 0.01, GLASS)
             glass_count += 1
+        for pocket in fills_by_edge.get(k, []):
+            fill_pocket(geometry, pocket, structure.level, max(h for _, h in profile), top_colour)
         groups.append(geometry)
     return groups, glass_count, outer
 
@@ -1365,6 +1512,7 @@ def plan_from_boxes(boxes, vertices=None, height=None, thickness=WALL_THICKNESS,
     outline = clean_outline(corners[:, [0, 2]])
     if len(outline) < 3:
         raise ValueError("the floor polygon has fewer than three distinct corners")
+    outline, pockets = close_wall_pockets(outline, boxes)
     level = float(np.median(corners[:, 1]))
     if mesh is not None:
         vertices = mesh.vertices
@@ -1379,7 +1527,7 @@ def plan_from_boxes(boxes, vertices=None, height=None, thickness=WALL_THICKNESS,
         known = assign_openings(frames, openings, level, wall_height)
         extra_spans, missed = missed_openings(mesh, outline, level, wall_height, boxes, known)
     profiles = wall_profiles(wall_vertices if wall_vertices is not None else vertices, outline, level)
-    wall_groups, glass, _ = build_walls(geometry, outline, openings, thickness, extra_spans, profiles)
+    wall_groups, glass, _ = build_walls(geometry, outline, openings, thickness, extra_spans, profiles, pockets)
     wall_groups.extend(build_partitions(mesh, outline, level, wall_height, boxes))
     holes, stair_report, handled = build_stairs(geometry, boxes, outline, mesh)
     placed, measured = build_furniture(geometry, boxes, frames, mesh, handled)
@@ -1387,6 +1535,9 @@ def plan_from_boxes(boxes, vertices=None, height=None, thickness=WALL_THICKNESS,
     floor = floor_group(geometry, outline, image, bounds, holes)
     geometry.wall_groups = wall_groups
     geometry.scene_extras = {"plan": True}
+    marks = plane_fill.room_marks(boxes)
+    if marks:
+        geometry.scene_extras["rooms"] = marks
     if path:
         geometry.scene_extras["path"] = path["points"]
         geometry.scene_extras["path_total"] = path["total"]
@@ -1395,6 +1546,7 @@ def plan_from_boxes(boxes, vertices=None, height=None, thickness=WALL_THICKNESS,
         "wall_heights_m": [[round(min(q[1] for q in pr), 2), round(max(q[1] for q in pr), 2)] if pr else None for pr in profiles],
         "wall_thickness_m": thickness,
         "floor_corners": int(len(outline)),
+        "thick_wall_pockets": [round(abs(signed_area(p)), 2) for p in pockets],
         "windows_with_glass": glass,
         "walls": len([g for g in wall_groups if not (g.extras or {}).get("partition")]),
         "partitions": len([g for g in wall_groups if (g.extras or {}).get("partition")]),

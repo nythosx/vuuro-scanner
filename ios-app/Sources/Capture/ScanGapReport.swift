@@ -18,12 +18,23 @@ struct ScanGapReport: Equatable, Sendable {
 
     let gaps: [Gap]
     let tall: Bool
+    let floorPercent: Double?
 
     var isEmpty: Bool { gaps.isEmpty }
 
-    init(gaps: [Gap], tall: Bool = false) {
+    var hasHoles: Bool {
+        gaps.contains { gap in
+            switch gap.kind {
+            case .floor, .wall, .wallTop: return true
+            case .corner, .ceiling, .ceilingEdge, .oneAngle, .dark: return false
+            }
+        }
+    }
+
+    init(gaps: [Gap], tall: Bool = false, floorPercent: Double? = nil) {
         self.gaps = gaps
         self.tall = tall
+        self.floorPercent = floorPercent
     }
 
     init(_ snapshot: ScanCoverageSnapshot, roomIsDark: Bool) {
@@ -57,6 +68,20 @@ struct ScanGapReport: Equatable, Sendable {
         }
         self.gaps = gaps
         tall = snapshot.tallWalls
+        floorPercent = snapshot.floorPercent
+    }
+
+    func title(_ localize: (String) -> String) -> String {
+        if gaps.contains(where: { $0.kind == .floor }), let percent = floorPercent {
+            return String(format: localize("Only %lld%% of the floor is scanned"), Int(percent.rounded(.down)))
+        }
+        return localize("Some parts are missing")
+    }
+
+    func logLine() -> String {
+        let percent = floorPercent.map { String(format: "floor %.0f%%", $0) } ?? "floor not measured"
+        let parts = gaps.map { String(format: "%@ %.1f", $0.kind.rawValue, $0.amount) }
+        return "\(percent), " + parts.joined(separator: ", ")
     }
 
     func lines(_ localize: (String) -> String) -> [String] {
@@ -65,6 +90,9 @@ struct ScanGapReport: Equatable, Sendable {
             case .dark:
                 return localize("The room is dark. Turn on the lights.")
             case .floor:
+                if let percent = floorPercent {
+                    return String(format: localize("Floor: %.1f m² still missing, %lld%% scanned"), gap.amount, Int(percent.rounded(.down)))
+                }
                 return String(format: localize("Floor: %.1f m² still missing"), gap.amount)
             case .wall:
                 return String(format: localize("Walls: %.1f m not seen"), gap.amount)
@@ -84,5 +112,17 @@ struct ScanGapReport: Equatable, Sendable {
 
     func message(_ localize: (String) -> String) -> String {
         ([localize("Going back now is easier than fixing it later:")] + lines(localize).map { "• " + $0 }).joined(separator: "\n")
+    }
+}
+
+enum GapPromptTiming {
+    static let alertCloseNanoseconds: UInt64 = 400_000_000
+
+    static func waitForAlertToClose() async {
+        do {
+            try await Task.sleep(nanoseconds: alertCloseNanoseconds)
+        } catch {
+            return
+        }
     }
 }

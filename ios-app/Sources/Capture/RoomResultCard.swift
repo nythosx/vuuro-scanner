@@ -110,6 +110,7 @@ struct RoomResultCard: View {
     var onAttachmentsChanged: ((FloorPlan) -> Void)? = nil
 
     @State private var showCustomRoomType = false
+    @State private var showSeveralUses = false
     @State private var customRoomTypeDraft: String = ""
     @State private var renameTarget: ObjectChangeKey?
     @State private var renameDraft: String = ""
@@ -222,6 +223,10 @@ struct RoomResultCard: View {
                     showCustomRoomType = true
                 }
                 .accessibilityIdentifier("roomCard.roomTypeCustom")
+                Button("Several uses\u{2026}") {
+                    showSeveralUses = true
+                }
+                .accessibilityIdentifier("roomCard.roomTypeSeveral")
                 if confirmed != nil {
                     Button("Clear room type", role: .destructive) { onChange(nil) }
                 }
@@ -241,6 +246,18 @@ struct RoomResultCard: View {
             }
             .disabled(isUpdatingRoomType)
             .accessibilityIdentifier("roomCard.roomType")
+            .sheet(isPresented: $showSeveralUses) {
+                RoomNameSheet(
+                    title: vuuroLocalized("Name this room"),
+                    initial: RoomNameChoice.initialSelection(confirmed: confirmed, guess: guess),
+                    onSave: { choice in
+                        showSeveralUses = false
+                        onChange(choice.confirmedValue)
+                    },
+                    onSkip: { showSeveralUses = false }
+                )
+                .presentationDetents([.medium, .large])
+            }
             if isUpdatingRoomType {
                 ProgressView()
                     .controlSize(.small)

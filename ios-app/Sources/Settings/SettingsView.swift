@@ -45,6 +45,7 @@ struct SettingsView: View {
                                 .labelsHidden()
                                 .tint(VuuroColor.lime)
                                 .onChange(of: darkModeLocal) { _, newValue in
+                                    AppAppearance.apply(dark: newValue)
                                     darkMode = newValue
                                 }
                         }

@@ -412,6 +412,7 @@ final class LidarRecordingStatus: ObservableObject {
     nonisolated static let stairsText = "Stairs found. Stand at the top and point the phone slowly down the steps and along the railing."
     nonisolated static let paceText = "Slow down"
     nonisolated static let paceOkText = "Pan speed"
+    nonisolated static let heatOkText = "The phone temperature is fine."
 
     @discardableResult
     func update(_ reason: LidarSkipReason?, at time: TimeInterval) -> Bool {
@@ -511,32 +512,148 @@ struct LidarPaceGauge: View {
     let ratio: Float
     let fast: Bool
 
-    private var tint: Color {
-        if fast { return .red }
-        return ratio >= 0.67 ? .orange : .green
+    static let size: CGFloat = 30
+
+    static func tint(ratio: Float, fast: Bool) -> LidarPaceTint {
+        if fast { return .tooFast }
+        return ratio >= 0.67 ? .nearLimit : .good
+    }
+
+    static func fill(_ ratio: Float) -> CGFloat {
+        CGFloat(min(1, max(0.04, ratio)))
+    }
+
+    private var color: Color {
+        switch Self.tint(ratio: ratio, fast: fast) {
+        case .good: return .green
+        case .nearLimit: return .orange
+        case .tooFast: return .red
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(vuuroLocalized(fast ? LidarRecordingStatus.paceText : LidarRecordingStatus.paceOkText))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.25))
-                    Capsule()
-                        .fill(tint)
-                        .frame(width: proxy.size.width * CGFloat(min(1, max(0.04, ratio))))
-                }
+        VStack(spacing: 4) {
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.25), lineWidth: 4)
+                Circle()
+                    .trim(from: 0, to: Self.fill(ratio))
+                    .stroke(color, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.2), value: ratio)
             }
-            .frame(height: 6)
+            .frame(width: Self.size, height: Self.size)
+            Text(vuuroLocalized(LidarRecordingStatus.paceOkText))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(maxWidth: 220, alignment: .leading)
-        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .padding(.top, 8)
-        .accessibilityElement(children: .combine)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(vuuroLocalized(fast ? LidarRecordingStatus.paceText : LidarRecordingStatus.paceOkText))
+    }
+}
+
+enum LidarPaceTint: Equatable {
+    case good
+    case nearLimit
+    case tooFast
+}
+
+struct LidarHeatButton: View {
+    @ObservedObject var status: LidarRecordingStatus
+    @State private var showsText = false
+    @State private var hideTask: Task<Void, Never>?
+
+    static let autoHideNanoseconds: UInt64 = 3_000_000_000
+    static let textWidth: CGFloat = 230
+
+    static func text(_ note: String?) -> String {
+        note ?? vuuroLocalized(LidarRecordingStatus.heatOkText)
+    }
+
+    private var hot: Bool { status.heatNote != nil }
+
+    var body: some View {
+        Button {
+            hideTask?.cancel()
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                showsText.toggle()
+            }
+        } label: {
+            Image(systemName: hot ? "thermometer.high" : "thermometer.medium")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(hot ? Color.red : Color.white)
+                .frame(width: 34, height: 34)
+                .background(Color.black.opacity(0.45), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("capture.heatButton")
+        .accessibilityLabel(Self.text(status.heatNote))
+        .overlay(alignment: .leading) {
+            if showsText {
+                Text(Self.text(status.heatNote))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(width: Self.textWidth, alignment: .leading)
+                    .background(Color.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .offset(x: 42)
+                    .transition(.scale(scale: 0.05, anchor: .leading).combined(with: .opacity))
+                    .onTapGesture {
+                        hideTask?.cancel()
+                        withAnimation(.easeInOut(duration: 0.3)) { showsText = false }
+                    }
+                    .accessibilityIdentifier("capture.lidarHeat")
+            }
+        }
+        .zIndex(1)
+        .onAppear {
+            if hot { reveal() }
+        }
+        .onChange(of: status.heatNote) { old, new in
+            if new != nil, new != old {
+                reveal()
+            } else if new == nil, old != nil {
+                hideTask?.cancel()
+                withAnimation(.easeInOut(duration: 0.3)) { showsText = false }
+            }
+        }
+        .onDisappear { hideTask?.cancel() }
+    }
+
+    private func reveal() {
+        hideTask?.cancel()
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { showsText = true }
+        hideTask = Task { @MainActor in
+            do {
+                try await Task.sleep(nanoseconds: Self.autoHideNanoseconds)
+            } catch {
+                return
+            }
+            withAnimation(.easeInOut(duration: 0.35)) { showsText = false }
+        }
+    }
+}
+
+struct LidarScanSideGauges: View {
+    @ObservedObject var status: LidarRecordingStatus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let ratio = status.paceRatio, status.pausedReason == nil {
+                LidarPaceGauge(ratio: ratio, fast: status.paceFast)
+                    .accessibilityIdentifier("capture.lidarPace")
+            }
+            LidarHeatButton(status: status)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
@@ -553,10 +670,6 @@ struct LidarRecordingPausedBanner: View {
                 line(note, icon: "internaldrive")
                     .accessibilityIdentifier("capture.lidarStorage")
             }
-            if let note = status.heatNote {
-                line(note, icon: "thermometer")
-                    .accessibilityIdentifier("capture.lidarHeat")
-            }
             if let note = status.holdNote, status.pausedReason == nil {
                 line(note, icon: "hand.raised.fill")
                     .accessibilityIdentifier("capture.lidarHoldStill")
@@ -568,10 +681,6 @@ struct LidarRecordingPausedBanner: View {
             if let note = status.stairsNote, status.pausedReason == nil {
                 line(note, icon: "figure.stairs")
                     .accessibilityIdentifier("capture.lidarStairs")
-            }
-            if let ratio = status.paceRatio, status.pausedReason == nil {
-                LidarPaceGauge(ratio: ratio, fast: status.paceFast)
-                    .accessibilityIdentifier("capture.lidarPace")
             }
         }
         .padding(.horizontal, 16)

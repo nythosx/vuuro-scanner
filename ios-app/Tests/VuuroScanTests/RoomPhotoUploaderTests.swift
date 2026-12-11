@@ -139,6 +139,34 @@ final class RoomPhotoUploaderTests: XCTestCase {
         XCTAssertNil(RoomPhotoUploader.pair(batches: batches, serverRooms: rooms))
     }
 
+    func testOneBatchPairsAfterItsOriginIsMovedToTheSentRoom() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = RoomPhotoStore(rootDirectory: dir)
+        try store.savePhoto(
+            Data([0xFF, 0xD8, 0xFF]),
+            metadata: RoomPhotoMetadata(localId: "p1", capturedAt: Date(), positionM: [1, 1], headingDeg: 0, pitchDeg: 0),
+            captureGroupId: "walk-1",
+            roomKey: "room-key",
+            structureOriginM: [0.0, 0.0]
+        )
+        let rooms = [try room("room-1", origin: [2.5, -1.0]), try room("room-2", origin: [6.0, 0.0])]
+        XCTAssertNil(RoomPhotoUploader.pair(batches: try store.allBatches(captureGroupId: "walk-1"), serverRooms: rooms))
+        let before = try store.updateOrigin([2.5, -1.0], captureGroupId: "walk-1", roomKey: "room-key")
+        XCTAssertEqual(before, [0.0, 0.0])
+        let batches = try store.allBatches(captureGroupId: "walk-1")
+        XCTAssertEqual(batches.first?.photos.count, 1)
+        XCTAssertEqual(RoomPhotoUploader.pair(batches: batches, serverRooms: rooms)?.map(\.roomId), ["room-1"])
+    }
+
+    func testMovingTheOriginOfARoomWithoutPhotosChangesNothing() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = RoomPhotoStore(rootDirectory: dir)
+        XCTAssertNil(try store.updateOrigin([1.0, 1.0], captureGroupId: "walk-1", roomKey: "none"))
+        XCTAssertEqual(try store.allBatches(captureGroupId: "walk-1").count, 0)
+    }
+
     func testPendingPhotoCountFindsPhotosLeftOnThePhone() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

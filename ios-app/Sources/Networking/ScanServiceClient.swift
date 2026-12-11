@@ -329,6 +329,25 @@ struct ScanServiceClient {
         }
     }
 
+    static func replaceRoomsBody(_ bodies: [Data]) -> Data {
+        var data = Data("{\"captures\":[".utf8)
+        for (index, body) in bodies.enumerated() {
+            if index > 0 { data.append(Data(",".utf8)) }
+            data.append(body)
+        }
+        data.append(Data("]}".utf8))
+        return data
+    }
+
+    func replaceRooms(sessionId: String, accessToken: String, bodies: [Data]) async throws -> FloorPlan {
+        var request = URLRequest(url: url(for: "/scan-sessions/\(sessionId)/rooms"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(accessToken, forHTTPHeaderField: "X-Scan-Access-Token")
+        request.httpBody = Self.replaceRoomsBody(bodies)
+        return try await send(request, timeoutSeconds: 90)
+    }
+
     struct ReplaceRoomsBody: Encodable {
         let captures: [CaptureBody]
     }

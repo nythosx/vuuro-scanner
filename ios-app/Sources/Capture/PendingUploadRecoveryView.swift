@@ -195,6 +195,25 @@ struct PendingUploadRecoveryView: View {
             return
         }
 
+        if currentState.replacesAllRooms == true {
+            let floorPlan: FloorPlan
+            do {
+                floorPlan = try await client.replaceRooms(sessionId: session.id, accessToken: session.accessToken, bodies: currentState.captures.map(\.bodyJSON))
+            } catch is CancellationError {
+                return
+            } catch {
+                lastError = AppError(site: .captureUpload, underlying: error)
+                return
+            }
+            PendingUploadStore.clear()
+            DiagnosticsLog.shared.record("Pending upload recovered: all \(currentState.captures.count) room(s) replaced the rooms sent early in session \(session.id)", category: .info)
+            if let groupId = currentState.captureGroupId, !groupId.isEmpty {
+                _ = await RoomPhotoUploader.uploadAll(captureGroupId: groupId, session: session, floorPlan: floorPlan, store: .shared)
+            }
+            onFinished(session, floorPlan)
+            return
+        }
+
         while let capture = currentState.captures.first {
             if Task.isCancelled { return }
             let floorPlan: FloorPlan

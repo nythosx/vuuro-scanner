@@ -213,6 +213,20 @@ struct ScanCoverageSnapshot: Equatable, Sendable {
         floor.isEmpty && wall.isEmpty && furniture.isEmpty && missing.isEmpty
     }
 
+    var fullHeightStrips: [ScanCoverageWallStrip] {
+        wallStrips.map { strip in
+            ScanCoverageWallStrip(start: strip.start, end: strip.end, seen: Self.seenFloorToCeiling(strip, wallTops: wallTops, ceilingEdges: ceilingEdges))
+        }
+    }
+
+    static func seenFloorToCeiling(_ strip: ScanCoverageWallStrip, wallTops: [ScanCoverageWallStrip], ceilingEdges: [ScanCoverageWallStrip]) -> Bool {
+        guard strip.seen else { return false }
+        let same: (ScanCoverageWallStrip) -> Bool = { $0.start == strip.start && $0.end == strip.end }
+        if wallTops.first(where: same)?.seen == false { return false }
+        if ceilingEdges.first(where: same)?.seen == false { return false }
+        return true
+    }
+
     var wallPercent: Double? {
         var total: Float = 0
         var seen: Float = 0
@@ -355,10 +369,13 @@ struct ScanCoverageGrid: Sendable {
         return result
     }
 
-    static func nonDecreasing(_ latest: Double?, shown: Double?) -> Double? {
+    static let shownDropTolerance = 5.0
+
+    static func steady(_ latest: Double?, shown: Double?) -> Double? {
         guard let latest else { return shown }
         guard let shown else { return latest }
-        return max(latest, shown)
+        if latest >= shown { return latest }
+        return shown - latest <= shownDropTolerance ? shown : latest
     }
 
     func contextWall(floorY: Float?) -> Set<CoverageCell> {
@@ -1126,9 +1143,9 @@ final class ScanCoverageTracker: ObservableObject {
         if floorWatch.update(current.hint, at: ProcessInfo.processInfo.systemUptime) {
             current.hint = ScanCoverageGrid.bestHint(current, skipFloorNear: floorWatch.skipped)
         }
-        shownFloorPercent = ScanCoverageGrid.nonDecreasing(current.floorPercent, shown: shownFloorPercent)
+        shownFloorPercent = ScanCoverageGrid.steady(current.floorPercent, shown: shownFloorPercent)
         current.floorPercent = shownFloorPercent
-        shownWallPercent = ScanCoverageGrid.nonDecreasing(current.wallPercent, shown: shownWallPercent)
+        shownWallPercent = ScanCoverageGrid.steady(current.wallPercent, shown: shownWallPercent)
         current.wallPercentAtLeast = shownWallPercent
         if let camera = current.camera {
             views.observe(current.wall.union(current.furniture), camera: camera, forward: current.cameraForward)

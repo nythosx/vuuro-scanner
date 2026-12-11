@@ -35,6 +35,7 @@ jobs:
           php tests/roomplan_adapter_test.php
           php tests/repository_test.php
           php tests/export_renderer_test.php
+          php tests/room_label_fit_test.php
           php tests/concurrency_test.php
           php tests/room_split_test.php
           php tests/plan_compass_test.php
@@ -69,3 +70,22 @@ jobs:
       - name: The independent net (every suite, fresh servers and DBs)
         working-directory: scan-service
         run: php net/run_all.php
+
+  build-tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build machine tests
+        working-directory: scan-service/tools/texture_capture
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest discover -p "test_*.py"

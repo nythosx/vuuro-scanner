@@ -466,12 +466,16 @@ final class ScanCoverageTests: XCTestCase {
         XCTAssertNil(ScanCoverageGrid.dominantFloorHeight([]))
     }
 
-    func testShownFloorPercentNeverDrops() {
-        XCTAssertEqual(ScanCoverageGrid.nonDecreasing(40, shown: nil) ?? -1, 40, accuracy: 0.001)
-        XCTAssertEqual(ScanCoverageGrid.nonDecreasing(55, shown: 40) ?? -1, 55, accuracy: 0.001)
-        XCTAssertEqual(ScanCoverageGrid.nonDecreasing(20, shown: 55) ?? -1, 55, accuracy: 0.001)
-        XCTAssertEqual(ScanCoverageGrid.nonDecreasing(nil, shown: 55) ?? -1, 55, accuracy: 0.001)
-        XCTAssertNil(ScanCoverageGrid.nonDecreasing(nil, shown: nil))
+    func testShownFloorPercentIgnoresSmallDropsButFollowsARealOne() {
+        XCTAssertEqual(ScanCoverageGrid.steady(40, shown: nil) ?? -1, 40, accuracy: 0.001)
+        XCTAssertEqual(ScanCoverageGrid.steady(55, shown: 40) ?? -1, 55, accuracy: 0.001)
+        XCTAssertEqual(ScanCoverageGrid.steady(52, shown: 55) ?? -1, 55, accuracy: 0.001)
+        XCTAssertEqual(ScanCoverageGrid.steady(nil, shown: 55) ?? -1, 55, accuracy: 0.001)
+        XCTAssertNil(ScanCoverageGrid.steady(nil, shown: nil))
+    }
+
+    func testAFloorThatLooksFullEarlyDropsWhenTheRoomTurnsOutLarger() {
+        XCTAssertEqual(ScanCoverageGrid.steady(48.6, shown: 100) ?? -1, 48.6, accuracy: 0.001)
     }
 
 

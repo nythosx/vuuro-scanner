@@ -48,6 +48,35 @@ def load_boxes(capture):
     return boxes if isinstance(boxes, list) else []
 
 
+ROOM_MARK_MIN_AREA = 0.25
+
+
+def room_marks(boxes):
+    marks = []
+    for box in boxes:
+        corners = box.get("corners") if isinstance(box, dict) else None
+        if not isinstance(box, dict) or box.get("kind") != "floor" or not isinstance(corners, list) or len(corners) < 3:
+            continue
+        try:
+            points = np.array(corners, dtype=np.float64)
+        except (TypeError, ValueError):
+            continue
+        if points.ndim != 2 or points.shape[1] != 3 or not np.all(np.isfinite(points)):
+            continue
+        x, z = points[:, 0], points[:, 2]
+        area = abs(float(np.sum(x * np.roll(z, -1) - np.roll(x, -1) * z))) / 2
+        if area < ROOM_MARK_MIN_AREA:
+            continue
+        lower, upper = points.min(axis=0), points.max(axis=0)
+        marks.append({
+            "center": [round(float(v), 4) for v in points.mean(axis=0)],
+            "area_m2": round(area, 4),
+            "width_m": round(float(upper[0] - lower[0]), 4),
+            "length_m": round(float(upper[2] - lower[2]), 4),
+        })
+    return marks
+
+
 def inside_polygon(points, polygon):
     x, y = points[:, 0], points[:, 1]
     inside = np.zeros(len(points), dtype=bool)

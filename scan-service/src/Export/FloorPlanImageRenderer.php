@@ -489,13 +489,31 @@ final class FloorPlanImageRenderer
         $this->drawText($image, 2, (int) ((imagesx($image) - $this->textWidth(2, $sub)) / 2), imagesy($image) - 38, $sub, $color);
     }
 
-    private function drawFundaRoomLabel($image, int $x, int $y, array $room, string $unit, int $text, int $subtext): void
+    private function drawFundaRoomLabel($image, int $x, int $y, array $room, string $unit, int $text, int $subtext, float $maxWidthPx, float $maxHeightPx = INF): void
     {
-        $name = $this->printable(RoomType::planName($room));
-        $sizeKey = ((float) ($room['floor_area_m2'] ?? 0)) < 4.0 ? 2 : 4;
-        $this->drawBoldText($image, $sizeKey, $x - (int) ($this->textWidth($sizeKey, $name) / 2), $y - 9, $name, $text);
+        $small = ((float) ($room['floor_area_m2'] ?? 0)) < 4.0;
+        $sizes = $small ? [2, 1] : [4, 3, 2];
+        $maxLines = RoomLabelFit::linesThatFit($maxHeightPx, self::TTF_SIZE[$sizes[0]] + 4, self::TTF_SIZE[2] + 8);
+        $fit = RoomLabelFit::fit($this->printable(RoomType::planName($room)), $maxWidthPx, $sizes, fn (int $key, string $line): int => $this->textWidth($key, $line), '...', $maxLines);
+        $sizeKey = $fit['size'];
+        $lineHeight = (int) round(self::TTF_SIZE[$sizeKey] + 4);
+        $firstY = $y - 9 - (int) round((count($fit['lines']) - 1) * $lineHeight / 2);
+        foreach ($fit['lines'] as $index => $line) {
+            $this->drawBoldText($image, $sizeKey, $x - (int) ($this->textWidth($sizeKey, $line) / 2), $firstY + $index * $lineHeight, $line, $text);
+        }
+        $lastY = $firstY + (count($fit['lines']) - 1) * $lineHeight;
         $area = $this->printable($this->fundaArea((float) ($room['floor_area_m2'] ?? 0), $unit));
-        $this->drawText($image, 2, $x - (int) ($this->textWidth(2, $area) / 2), $y + ($sizeKey === 2 ? 6 : 10), $area, $subtext);
+        $this->drawText($image, 2, $x - (int) ($this->textWidth(2, $area) / 2), $lastY + 9 + ($small ? 6 : 10), $area, $subtext);
+    }
+
+    private function drawRoomLabel($image, int $x, int $y, string $name, int $color, float $maxWidthPx, float $maxHeightPx = INF): void
+    {
+        $fit = RoomLabelFit::fit($name, $maxWidthPx, [3, 2, 1], fn (int $key, string $line): int => $this->textWidth($key, $line), '...', RoomLabelFit::linesThatFit($maxHeightPx, self::TTF_SIZE[3] + 4, 0));
+        $lineHeight = (int) round(self::TTF_SIZE[$fit['size']] + 4);
+        $firstY = $y - 6 - (int) round((count($fit['lines']) - 1) * $lineHeight / 2);
+        foreach ($fit['lines'] as $index => $line) {
+            $this->drawText($image, $fit['size'], $x - (int) ($this->textWidth($fit['size'], $line) / 2), $firstY + $index * $lineHeight, $line, $color);
+        }
     }
 
     private function drawArrowHead($image, float $tipX, float $tipY, float $fromX, float $fromY, int $color): void
@@ -845,12 +863,15 @@ final class FloorPlanImageRenderer
                 [$px, $pz] = $this->areaCentroidM($room['outline_m']);
                 [$wx, $wz] = RoomFusionSolver::transformPoint($pose, $px, $pz);
                 [$labelX, $labelY] = $toPx($wx, $wz);
-                $labelDraws[] = fn () => $this->drawFundaRoomLabel($image, $labelX, $labelY, $room, $unit, $text, $subtext);
+                $labelWidthPx = RoomLabelFit::roomWidthPx($room['outline_m'], $pose, $toPx);
+                $labelHeightPx = RoomLabelFit::roomHeightPx($room['outline_m'], $pose, $toPx);
+                $labelDraws[] = fn () => $this->drawFundaRoomLabel($image, $labelX, $labelY, $room, $unit, $text, $subtext, $labelWidthPx, $labelHeightPx);
                 continue;
             }
             $displayLabel = $this->printable($this->displayLabel($room));
-            $labelWidth = $this->textWidth(3, $displayLabel);
-            $labelDraws[] = fn () => $this->drawText($image, 3, $labelX - (int) ($labelWidth / 2), $labelY - 6, $displayLabel, $text);
+            $labelWidthPx = RoomLabelFit::roomWidthPx($room['outline_m'], $pose, $toPx);
+            $labelHeightPx = RoomLabelFit::roomHeightPx($room['outline_m'], $pose, $toPx);
+            $labelDraws[] = fn () => $this->drawRoomLabel($image, $labelX, $labelY, $displayLabel, $text, $labelWidthPx, $labelHeightPx);
         }
 
         foreach ($labelDraws as $draw) {
@@ -1561,7 +1582,7 @@ final class FloorPlanImageRenderer
         if ($this->planStyle->isFunda) {
             [$cx, $cz] = $this->areaCentroidM($room['outline_m']);
             [$labelX, $labelY] = $tileToPx($cx, $cz);
-            $this->drawFundaRoomLabel($image, $labelX, $labelY, $room, $unit, $text, $subtext);
+            $this->drawFundaRoomLabel($image, $labelX, $labelY, $room, $unit, $text, $subtext, RoomLabelFit::roomWidthPx($room['outline_m'], $identityPose, $tileToPx), RoomLabelFit::roomHeightPx($room['outline_m'], $identityPose, $tileToPx));
             return;
         }
         $drawnHeightM = $zs === [] ? $room['bounding_dimensions_m']['length_m'] : max($zs) - min($zs);

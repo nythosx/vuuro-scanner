@@ -378,5 +378,22 @@ class RateLimitTest(unittest.TestCase):
         self.assertEqual(waits, [])
 
 
+
+class RoomsFromBoxesTests(unittest.TestCase):
+    def test_a_capture_of_two_rooms_is_sent_as_two_rooms(self):
+        boxes = [
+            {"kind": "door"}, {"kind": "wall"}, {"kind": "floor"}, {"kind": "object"},
+            {"kind": "wall"}, {"kind": "floor"}, {"kind": "object"},
+        ]
+        rooms = local_build.rooms_from_boxes(boxes)
+        self.assertEqual([[box["kind"] for box in room] for room in rooms], [["door", "wall", "floor", "object"], ["wall", "floor", "object"]])
+
+    def test_a_single_room_stays_one_room(self):
+        boxes = [{"kind": "wall"}, {"kind": "wall"}, {"kind": "floor"}, {"kind": "object"}]
+        self.assertEqual(len(local_build.rooms_from_boxes(boxes)), 1)
+
+    def test_boxes_without_a_floor_are_not_a_room(self):
+        self.assertEqual(local_build.rooms_from_boxes([{"kind": "wall"}]), [])
+
 if __name__ == "__main__":
     unittest.main()
