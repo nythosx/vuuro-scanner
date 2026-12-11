@@ -87,6 +87,7 @@ $groups = [
         'port' => $standalonePort,
         'env' => [
             'SCAN_SERVICE_RATE_LIMIT_POST_BODY_READ_MAX' => '4000',
+            'SCAN_SERVICE_RATE_LIMIT_POST_BODY_READ_WINDOW_SECONDS' => '3600',
         ],
         'scripts' => [
             ['verify_post_body_read_rate_limit.php'],
