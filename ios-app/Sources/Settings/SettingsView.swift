@@ -3,7 +3,6 @@ import SwiftUI
 struct SettingsView: View {
     let onBack: () -> Void
     let onOpenTerms: () -> Void
-    let onOpenDiagnostics: () -> Void
 
     @AppStorage("darkModeEnabled") private var darkMode: Bool = false
     @AppStorage("scanExportMeasurementUnit") private var exportUnitRaw: String = MeasurementUnit.metric.rawValue
@@ -21,6 +20,7 @@ struct SettingsView: View {
     @State private var diagnosticsURL: URL?
     @State private var diagnosticsFailed = false
     @State private var showCaptureStorage = false
+    @State private var showDiagnostics = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -201,7 +201,9 @@ struct SettingsView: View {
 
                     VuuroSectionLabel(text: "Data")
                     VuuroInputGroup {
-                        Button(action: onOpenDiagnostics) {
+                        Button {
+                            showDiagnostics = true
+                        } label: {
                             VuuroInputRow(
                                 leadingIcon: "list.bullet.rectangle",
                                 label: "Activity log",
@@ -286,6 +288,11 @@ struct SettingsView: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .sheet(isPresented: $showCaptureStorage) {
             CaptureStorageView(onClose: { showCaptureStorage = false })
+        }
+        .sheet(isPresented: $showDiagnostics) {
+            NavigationStack {
+                DiagnosticsLogView()
+            }
         }
     }
 
