@@ -20,6 +20,10 @@ final class DollhouseCamera: NSObject {
     private var pitchVelocity: Float = 0
     private var panVelocity: SIMD3<Float> = .zero
     private var inertiaLink: CADisplayLink?
+    private var returnLink: CADisplayLink?
+    private var returnStartTime: CFTimeInterval = 0
+    private var returnFrom = OrbitPose(yaw: 0, pitch: 0, target: .zero, distance: 1)
+    private var returnShown: OrbitPose?
     private var lastInertiaTimestamp: CFTimeInterval = 0
     private var twoFingerTouches = 0
     private var twoFingerEndedAt: CFTimeInterval = -.infinity
@@ -32,6 +36,14 @@ final class DollhouseCamera: NSObject {
     static let maximumSpinRadiansPerSecond: Float = 2.5
     static let dominantAxisRatio: CGFloat = 2
     static let afterTwoFingerPauseS: CFTimeInterval = 0.35
+    static let returnDurationS: CFTimeInterval = 0.45
+
+    struct OrbitPose: Equatable {
+        var yaw: Float
+        var pitch: Float
+        var target: SIMD3<Float>
+        var distance: Float
+    }
 
     private var hasFramed = false
     private var userAdjusted = false
@@ -43,6 +55,7 @@ final class DollhouseCamera: NSObject {
 
     deinit {
         inertiaLink?.invalidate()
+        returnLink?.invalidate()
     }
 
     static let minimumPitch: Float = 5 * .pi / 180
@@ -173,11 +186,15 @@ final class DollhouseCamera: NSObject {
     }
 
     private func update() {
+        show(currentPose)
+    }
+
+    private func show(_ pose: OrbitPose) {
         guard let cameraNode else { return }
-        let offset = SIMD3<Float>(cos(yaw) * cos(pitch), sin(pitch), sin(yaw) * cos(pitch)) * distance
-        cameraNode.position = SCNVector3(target.x + offset.x, target.y + offset.y, target.z + offset.z)
-        cameraNode.look(at: SCNVector3(target.x, target.y, target.z))
-        onYawChange?(yaw)
+        let offset = SIMD3<Float>(cos(pose.yaw) * cos(pose.pitch), sin(pose.pitch), sin(pose.yaw) * cos(pose.pitch)) * pose.distance
+        cameraNode.position = SCNVector3(pose.target.x + offset.x, pose.target.y + offset.y, pose.target.z + offset.z)
+        cameraNode.look(at: SCNVector3(pose.target.x, pose.target.y, pose.target.z))
+        onYawChange?(pose.yaw)
     }
 
     private func followNodePose() {
@@ -199,6 +216,10 @@ final class DollhouseCamera: NSObject {
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard let view else { return }
+        if gesture.state == .cancelled {
+            ignoringPan = false
+            return
+        }
         if gesture.state == .began {
             ignoringPan = Self.blocksOneFingerTurn(twoFingerTouches: 0, secondsSinceTwoFingers: CACurrentMediaTime() - twoFingerEndedAt)
             twoFingerTouches = 0
@@ -275,6 +296,7 @@ final class DollhouseCamera: NSObject {
     @objc private func handleTwoFingerPan(_ gesture: UIPanGestureRecognizer) {
         guard let view else { return }
         trackTwoFingers(gesture.state)
+        guard gesture.state != .cancelled else { return }
         if gesture.state == .began {
             stopInertia()
             userAdjusted = true
@@ -366,6 +388,7 @@ final class DollhouseCamera: NSObject {
     }
 
     private func stopInertia() {
+        stopReturn(keepShownPose: true)
         inertiaLink?.invalidate()
         inertiaLink = nil
         yawVelocity = 0
@@ -397,6 +420,7 @@ final class DollhouseCamera: NSObject {
 
     @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
         trackTwoFingers(gesture.state)
+        guard gesture.state != .cancelled else { return }
         if gesture.state == .began {
             stopInertia()
             followNodePose()
@@ -411,13 +435,93 @@ final class DollhouseCamera: NSObject {
     }
 
     func fitAll() {
+        returnHome()
+    }
+
+    var homePose: OrbitPose {
+        OrbitPose(yaw: defaultYaw, pitch: .pi / 4, target: defaultTarget, distance: defaultDistance)
+    }
+
+    var currentPose: OrbitPose {
+        OrbitPose(yaw: yaw, pitch: pitch, target: target, distance: distance)
+    }
+
+    private func returnHome() {
         stopInertia()
+        cancelActiveGestures()
         userAdjusted = false
-        yaw = defaultYaw
-        pitch = .pi / 4
-        target = defaultTarget
-        distance = defaultDistance
-        animateUpdate()
+        let home = homePose
+        var from = currentPose
+        from.yaw = home.yaw + Self.wrappedAngle(from.yaw - home.yaw)
+        yaw = home.yaw
+        pitch = home.pitch
+        target = home.target
+        distance = home.distance
+        guard view?.window != nil, from != home else {
+            update()
+            return
+        }
+        returnFrom = from
+        returnShown = from
+        returnStartTime = CACurrentMediaTime()
+        let link = CADisplayLink(target: DollhouseReturnTarget(owner: self), selector: #selector(DollhouseReturnTarget.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        returnLink = link
+    }
+
+    fileprivate func stepReturn(_ link: CADisplayLink) {
+        guard cameraNode != nil else {
+            stopReturn(keepShownPose: false)
+            return
+        }
+        let progress = Float(min(1, max(0, (link.timestamp - returnStartTime) / Self.returnDurationS)))
+        let pose = Self.orbitPose(from: returnFrom, to: currentPose, progress: progress)
+        returnShown = pose
+        show(pose)
+        if progress >= 1 {
+            stopReturn(keepShownPose: false)
+            update()
+        }
+    }
+
+    private func stopReturn(keepShownPose: Bool) {
+        guard let link = returnLink else { return }
+        link.invalidate()
+        returnLink = nil
+        if keepShownPose, let shown = returnShown {
+            yaw = shown.yaw
+            pitch = shown.pitch
+            target = shown.target
+            distance = shown.distance
+        }
+        returnShown = nil
+    }
+
+    static func wrappedAngle(_ angle: Float) -> Float {
+        angle.remainder(dividingBy: 2 * .pi)
+    }
+
+    static func orbitPose(from: OrbitPose, to: OrbitPose, progress: Float) -> OrbitPose {
+        let t = max(0, min(1, progress))
+        let eased = t * t * (3 - 2 * t)
+        let turn = wrappedAngle(to.yaw - from.yaw)
+        return OrbitPose(
+            yaw: from.yaw + turn * eased,
+            pitch: from.pitch + (to.pitch - from.pitch) * eased,
+            target: from.target + (to.target - from.target) * eased,
+            distance: from.distance * pow(to.distance / max(from.distance, 0.001), eased)
+        )
+    }
+
+    private func cancelActiveGestures() {
+        guard let view else { return }
+        for recognizer in view.gestureRecognizers ?? [] where recognizer.name == "dollhouseCamera" {
+            guard recognizer.state == .began || recognizer.state == .changed else { continue }
+            recognizer.isEnabled = false
+            recognizer.isEnabled = true
+        }
+        twoFingerTouches = 0
+        ignoringPan = false
     }
 
     func zoom(by factor: Float) {
@@ -455,12 +559,7 @@ final class DollhouseCamera: NSObject {
             animateUpdate()
             return
         }
-        userAdjusted = false
-        yaw = defaultYaw
-        pitch = .pi / 4
-        target = defaultTarget
-        distance = defaultDistance
-        animateUpdate()
+        returnHome()
     }
 }
 
@@ -470,6 +569,23 @@ extension DollhouseCamera: UIGestureRecognizerDelegate {
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         gestureRecognizer.name == "dollhouseCamera" && otherGestureRecognizer.name == "dollhouseCamera"
+    }
+}
+
+private final class DollhouseReturnTarget: NSObject {
+    weak var owner: DollhouseCamera?
+
+    init(owner: DollhouseCamera) {
+        self.owner = owner
+        super.init()
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let owner else {
+            link.invalidate()
+            return
+        }
+        owner.stepReturn(link)
     }
 }
 

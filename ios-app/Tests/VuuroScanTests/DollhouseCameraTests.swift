@@ -373,4 +373,47 @@ final class DollhouseCameraTests: XCTestCase {
         let screenRight = SIMD2<Float>(sin(yaw), -cos(yaw))
         XCTAssertLessThan(simd_dot(after - before, screenRight), 0)
     }
+
+    func testResetViewReturnsToTheExactOpeningView() {
+        let scene = makeScene(boundsMin: SIMD3(0, 0, 0), boundsMax: SIMD3(9, 2.9, 2))
+        let camera = DollhouseCamera()
+        let view = SCNView()
+        let node = SCNNode()
+        node.camera = SCNCamera()
+        camera.attach(to: view, cameraNode: node, framing: scene)
+        let opening = node.position
+        let openingPose = camera.currentPose
+
+        let pinch = UIPinchGestureRecognizer()
+        pinch.scale = 2.5
+        camera.handlePinch(pinch)
+        camera.focus(on: DollhouseRoomLabel(id: "r", text: "Room 1", floorCenter: SIMD3(7, 0, 1), labelHeightM: 1, areaM2: 4))
+        XCTAssertGreaterThan(abs(node.position.x - opening.x) + abs(node.position.z - opening.z), 0.1)
+
+        camera.fitAll()
+        XCTAssertEqual(camera.currentPose, openingPose)
+        XCTAssertEqual(node.position.x, opening.x, accuracy: 0.001)
+        XCTAssertEqual(node.position.y, opening.y, accuracy: 0.001)
+        XCTAssertEqual(node.position.z, opening.z, accuracy: 0.001)
+
+        camera.fitAll()
+        XCTAssertEqual(camera.currentPose, openingPose, "a second Reset must land on the same view")
+    }
+
+    func testResetOrbitsBackTheShortWayAndKeepsTheModelInFrontOfTheCamera() {
+        let from = DollhouseCamera.OrbitPose(yaw: 0.2 + 6 * .pi, pitch: 0.2, target: SIMD3(1, 1, 1), distance: 2)
+        let to = DollhouseCamera.OrbitPose(yaw: 0.5, pitch: .pi / 4, target: SIMD3(0, 1, 0), distance: 8)
+        for step in 0...20 {
+            let pose = DollhouseCamera.orbitPose(from: from, to: to, progress: Float(step) / 20)
+            XCTAssertGreaterThanOrEqual(pose.distance, 2 - 0.001)
+            XCTAssertLessThanOrEqual(pose.distance, 8 + 0.001)
+            XCTAssertGreaterThanOrEqual(pose.pitch, 0.2 - 0.001)
+            XCTAssertLessThanOrEqual(pose.pitch, .pi / 4 + 0.001)
+            XCTAssertLessThanOrEqual(abs(DollhouseCamera.wrappedAngle(pose.yaw - from.yaw)), 0.3 + 0.001)
+        }
+        let end = DollhouseCamera.orbitPose(from: from, to: to, progress: 1)
+        XCTAssertEqual(DollhouseCamera.wrappedAngle(end.yaw - to.yaw), 0, accuracy: 0.0001)
+        XCTAssertEqual(end.distance, 8, accuracy: 0.0001)
+        XCTAssertEqual(end.target, to.target)
+    }
 }

@@ -74,7 +74,7 @@ class PlanTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def test_a_thick_wall_drawn_inside_the_floor_becomes_solid_and_the_floor_follows_its_inner_face(self):
+    def test_a_thick_wall_drawn_inside_the_floor_is_left_out_of_the_floor_which_follows_its_inner_face(self):
         boxes = thick_wall_boxes()
         outline, pockets = plan3d.close_wall_pockets(floor_outline(boxes), boxes)
         self.assertEqual(len(pockets), 1)
@@ -83,6 +83,15 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(any(np.allclose(p, [4.7, 3.0], atol=1e-6) for p in outline))
         _, _, report = plan3d.plan_from_boxes(boxes, height=2.6)
         self.assertEqual(report["thick_wall_pockets"], [0.6])
+
+    def test_a_step_behind_a_straight_wall_becomes_one_straight_wall(self):
+        outline = np.array([[0.0, 0.0], [4.0, 0.0], [4.0, 1.0], [4.4, 1.0], [4.4, 3.0], [0.0, 3.0]])
+        boxes = [wall_box([4.0, 1.0], [4.0, 3.0])]
+        closed, pockets = plan3d.close_wall_pockets(outline, boxes)
+        self.assertEqual(len(pockets), 1)
+        self.assertEqual(len(closed), 4)
+        self.assertFalse(any(np.allclose(p, [4.0, 1.0], atol=1e-6) for p in closed))
+        self.assertAlmostEqual(abs(plan3d.signed_area(closed)), 12.0, places=6)
 
     def test_a_walled_space_with_a_door_is_kept_as_floor(self):
         boxes = thick_wall_boxes(door=True)

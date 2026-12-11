@@ -36,6 +36,7 @@ jobs:
           php tests/repository_test.php
           php tests/export_renderer_test.php
           php tests/room_label_fit_test.php
+          php tests/wall_pockets_test.php
           php tests/concurrency_test.php
           php tests/room_split_test.php
           php tests/plan_compass_test.php

@@ -34,6 +34,7 @@ POCKET_MAX_DEPTH = 0.6
 POCKET_JOIN = 0.06
 POCKET_MAX_SHARE = 0.1
 POCKET_MAX_WALLS = 4
+POCKET_STRAIGHT = 0.03
 GRADIENT_LOW = 0.84
 WALL_NEAR_FURNITURE = 0.5
 SNAP_TO_FLOOR = 0.15
@@ -381,17 +382,20 @@ def close_wall_pockets(outline, boxes):
             break
         outline = closed
         fills.append(best[1])
-    return outline, fills
+    return (drop_straight_corners(outline) if fills else outline), fills
 
 
-def fill_pocket(geometry, pocket, level, top, colour):
-    centroid = np.array([float(pocket[:, 0].mean()), level + top / 2, float(pocket[:, 1].mean())])
-    for i in range(len(pocket)):
-        p, q = pocket[i], pocket[(i + 1) % len(pocket)]
-        geometry.face([[p[0], level, p[1]], [q[0], level, q[1]], [q[0], level + top, q[1]], [p[0], level + top, p[1]]], colour, centroid)
-    for a, b, c in triangulate(pocket):
-        corners = [[pocket[i][0], level + top, pocket[i][1]] for i in (a, b, c, c)]
-        geometry.face(corners, colour, centroid)
+def drop_straight_corners(outline):
+    points = [np.asarray(p, dtype=np.float64) for p in outline]
+    removed = True
+    while removed and len(points) > 3:
+        removed = False
+        for k in range(len(points)):
+            if polyline_distance(points[k], [points[k - 1], points[(k + 1) % len(points)]]) <= POCKET_STRAIGHT:
+                del points[k]
+                removed = True
+                break
+    return np.array(points)
 
 
 def mitre_points(outline, frames, thickness):
@@ -547,13 +551,8 @@ def wall_profiles(vertices, outline, level):
     return profiles
 
 
-def build_walls(structure, outline, openings, thickness, extra_spans=None, profiles=None, fills=()):
+def build_walls(structure, outline, openings, thickness, extra_spans=None, profiles=None):
     frames = edge_frames(outline)
-    fills_by_edge = {}
-    for pocket in fills:
-        centre = pocket.mean(axis=0)
-        nearest = min((k for k, f in enumerate(frames) if f is not None), key=lambda k: polyline_distance(centre, [frames[k][0], frames[k][1]]))
-        fills_by_edge.setdefault(nearest, []).append(pocket)
     outer = mitre_points(outline, frames, thickness)
     per_edge = assign_openings(frames, openings, structure.level, structure.height)
     for k, spans in (extra_spans or {}).items():
@@ -617,8 +616,6 @@ def build_walls(structure, outline, openings, thickness, extra_spans=None, profi
             front = np.array([outward[0], 0.0, outward[1]])
             geometry.box(origin, right, front, -(s["u1"] - s["u0"]) / 2, (s["u1"] - s["u0"]) / 2, s["bottom"], s["top"], -0.01, 0.01, GLASS)
             glass_count += 1
-        for pocket in fills_by_edge.get(k, []):
-            fill_pocket(geometry, pocket, structure.level, max(h for _, h in profile), top_colour)
         groups.append(geometry)
     return groups, glass_count, outer
 
@@ -1527,7 +1524,7 @@ def plan_from_boxes(boxes, vertices=None, height=None, thickness=WALL_THICKNESS,
         known = assign_openings(frames, openings, level, wall_height)
         extra_spans, missed = missed_openings(mesh, outline, level, wall_height, boxes, known)
     profiles = wall_profiles(wall_vertices if wall_vertices is not None else vertices, outline, level)
-    wall_groups, glass, _ = build_walls(geometry, outline, openings, thickness, extra_spans, profiles, pockets)
+    wall_groups, glass, _ = build_walls(geometry, outline, openings, thickness, extra_spans, profiles)
     wall_groups.extend(build_partitions(mesh, outline, level, wall_height, boxes))
     holes, stair_report, handled = build_stairs(geometry, boxes, outline, mesh)
     placed, measured = build_furniture(geometry, boxes, frames, mesh, handled)

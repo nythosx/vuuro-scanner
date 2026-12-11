@@ -42,7 +42,10 @@ final class RoomPlanSimulatorAdapter
                 }
             }
 
-            $points2d = array_map(static fn (array $p) => [(float) ($p[0] ?? 0), (float) ($p[2] ?? 0)], $corners);
+            $points2d = WallPockets::close(
+                array_map(static fn (array $p) => [(float) ($p[0] ?? 0), (float) ($p[2] ?? 0)], $corners),
+                $rawCapture
+            );
 
             if (self::polygonSelfIntersects($points2d)) {
                 error_log(sprintf(
