@@ -855,6 +855,21 @@ private struct RoomCaptureFlowStep: View {
         } message: {
             Text(verbatim: missingOpenings.alertMessage)
         }
+        .sheet(isPresented: $showRoomNameSheet) {
+            RoomNameSheet(
+                title: vuuroLocalized("What is this room?"),
+                initial: RoomNameChoice.initialSelection(confirmed: nil, guess: coordinator.liveRoomTypeGuess?.type),
+                onSave: { choice in
+                    applySingleRoomName(choice)
+                    finishSingleRoomAfterNaming()
+                },
+                onSkip: {
+                    DiagnosticsLog.shared.record("Room name skipped: single room", category: .state)
+                    finishSingleRoomAfterNaming()
+                }
+            )
+            .presentationDetents([.medium, .large])
+        }
         .alert(gapTitle, isPresented: $showGapPrompt) {
             Button("Keep scanning", role: .cancel) {
                 gapPromptShown = false
@@ -967,21 +982,6 @@ private struct RoomCaptureFlowStep: View {
                 coordinator.rejectRoomTypeGuess(correctedTo: nil)
             }
             .accessibilityIdentifier("capture.roomType.notSure")
-        }
-        .sheet(isPresented: $showRoomNameSheet) {
-            RoomNameSheet(
-                title: vuuroLocalized("What is this room?"),
-                initial: RoomNameChoice.initialSelection(confirmed: nil, guess: coordinator.liveRoomTypeGuess?.type),
-                onSave: { choice in
-                    applySingleRoomName(choice)
-                    finishSingleRoomAfterNaming()
-                },
-                onSkip: {
-                    DiagnosticsLog.shared.record("Room name skipped: single room", category: .state)
-                    finishSingleRoomAfterNaming()
-                }
-            )
-            .presentationDetents([.medium, .large])
         }
         .alert("Name this room", isPresented: $showRoomNamePrompt) {
             TextField("e.g. Study, Utility room", text: $customRoomName)
