@@ -395,5 +395,17 @@ class RoomsFromBoxesTests(unittest.TestCase):
     def test_boxes_without_a_floor_are_not_a_room(self):
         self.assertEqual(local_build.rooms_from_boxes([{"kind": "wall"}]), [])
 
+    def test_a_room_without_a_floor_does_not_join_the_next_room(self):
+        boxes = [
+            {"kind": "wall", "room": 0}, {"kind": "door", "room": 0},
+            {"kind": "wall", "room": 1}, {"kind": "floor", "room": 1},
+        ]
+        rooms = local_build.rooms_from_boxes(boxes)
+        self.assertEqual([[(box["kind"], box["room"]) for box in room] for room in rooms], [[("wall", 1), ("floor", 1)]])
+
+    def test_numbered_rooms_stay_apart_even_when_a_floor_comes_first(self):
+        boxes = [{"kind": "floor", "room": 0}, {"kind": "wall", "room": 0}, {"kind": "floor", "room": 1}, {"kind": "object", "room": 1}]
+        self.assertEqual([len(room) for room in local_build.rooms_from_boxes(boxes)], [2, 2])
+
 if __name__ == "__main__":
     unittest.main()

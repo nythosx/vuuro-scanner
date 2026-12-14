@@ -154,25 +154,37 @@ struct DollhouseContainerView: View {
                 let missing = photos360Snapshot.filter { photoBytesByURL[$0.url] == nil }
                 if !missing.isEmpty {
                     PerfTrace.begin(.dollhouseTexturePrefetch)
-                    let fetched = await withTaskGroup(of: (String, Data)?.self) { group in
+                    let outcomes = await withTaskGroup(of: (String, Data?, String?).self) { group in
                         for photo in missing {
                             group.addTask {
-                                guard let data = try? await client.fetchPhotoData(url: photo.url, accessToken: session.accessToken) else {
-                                    return nil
+                                do {
+                                    return (photo.url, try await client.fetchPhotoData(url: photo.url, accessToken: session.accessToken), nil)
+                                } catch {
+                                    return (photo.url, nil, error.localizedDescription)
                                 }
-                                return (photo.url, data)
                             }
                         }
-                        var results: [(String, Data)] = []
+                        var results: [(String, Data?, String?)] = []
                         for await result in group {
-                            if let result { results.append(result) }
+                            results.append(result)
                         }
                         return results
                     }
-                    for (url, data) in fetched {
-                        photoBytesByURL[url] = data
+                    var loaded = 0
+                    var firstFailure: String?
+                    for (url, data, failure) in outcomes {
+                        if let data {
+                            photoBytesByURL[url] = data
+                            loaded += 1
+                        } else if firstFailure == nil {
+                            firstFailure = failure
+                        }
                     }
-                    PerfTrace.end(.dollhouseTexturePrefetch, detail: "\(fetched.count) of \(missing.count) photos")
+                    PerfTrace.end(.dollhouseTexturePrefetch, detail: "\(loaded) of \(missing.count) photos")
+                    if !Task.isCancelled, let notice = Self.wallPhotoNotice(loaded: loaded, asked: missing.count) {
+                        DiagnosticsLog.shared.record("3D view: \(missing.count - loaded) of \(missing.count) wall photos could not be loaded: \(firstFailure ?? "unknown error")", category: .error)
+                        VuuroToast.shared.show(notice)
+                    }
                 }
             }
             let bytesSnapshot = photoBytesByURL
@@ -193,6 +205,15 @@ struct DollhouseContainerView: View {
             }
             isLoading = false
         }
+    }
+}
+
+extension DollhouseContainerView {
+    nonisolated static func wallPhotoNotice(loaded: Int, asked: Int) -> String? {
+        guard asked > 0, loaded < asked else { return nil }
+        return loaded == 0
+            ? vuuroLocalized("Wall photos could not be loaded. The 3D view shows plain walls.")
+            : vuuroLocalized("Some wall photos could not be loaded. Those walls are plain.")
     }
 }
 

@@ -26,6 +26,11 @@ STEPS = [
 
 
 def rooms_from_boxes(boxes):
+    if any("room" in box for box in boxes):
+        groups = {}
+        for box in boxes:
+            groups.setdefault(box.get("room"), []).append(box)
+        return [room for room in groups.values() if any(item.get("kind") == "floor" for item in room)]
     rooms = []
     current = []
     for box in boxes:

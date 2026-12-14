@@ -17,6 +17,10 @@ final class LidarScanSideGaugesTests: XCTestCase {
     func testTheHeatButtonSaysTheNoteOrThatTheTemperatureIsFine() {
         XCTAssertEqual(LidarHeatButton.text("Hot"), "Hot")
         XCTAssertEqual(LidarHeatButton.text(nil), LidarRecordingStatus.heatOkText)
-        XCTAssertEqual(LidarHeatButton.autoHideNanoseconds, 3_000_000_000)
+    }
+
+    func testThePanRingSaysSlowDownWhenTooFast() {
+        XCTAssertEqual(LidarPaceGauge.caption(fast: true), "Slow down")
+        XCTAssertEqual(LidarPaceGauge.caption(fast: false), "Pan speed")
     }
 }

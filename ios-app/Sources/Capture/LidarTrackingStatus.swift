@@ -523,6 +523,10 @@ struct LidarPaceGauge: View {
         CGFloat(min(1, max(0.04, ratio)))
     }
 
+    static func caption(fast: Bool) -> String {
+        fast ? LidarRecordingStatus.paceText : LidarRecordingStatus.paceOkText
+    }
+
     private var color: Color {
         switch Self.tint(ratio: ratio, fast: fast) {
         case .good: return .green
@@ -543,7 +547,7 @@ struct LidarPaceGauge: View {
                     .animation(.easeOut(duration: 0.2), value: ratio)
             }
             .frame(width: Self.size, height: Self.size)
-            Text(vuuroLocalized(LidarRecordingStatus.paceOkText))
+            Text(vuuroLocalized(Self.caption(fast: fast)))
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -553,7 +557,7 @@ struct LidarPaceGauge: View {
         .padding(.vertical, 6)
         .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(vuuroLocalized(fast ? LidarRecordingStatus.paceText : LidarRecordingStatus.paceOkText))
+        .accessibilityLabel(vuuroLocalized(Self.caption(fast: fast)))
     }
 }
 
@@ -566,9 +570,7 @@ enum LidarPaceTint: Equatable {
 struct LidarHeatButton: View {
     @ObservedObject var status: LidarRecordingStatus
     @State private var showsText = false
-    @State private var hideTask: Task<Void, Never>?
 
-    static let autoHideNanoseconds: UInt64 = 3_000_000_000
     static let textWidth: CGFloat = 230
 
     static func text(_ note: String?) -> String {
@@ -579,7 +581,6 @@ struct LidarHeatButton: View {
 
     var body: some View {
         Button {
-            hideTask?.cancel()
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                 showsText.toggle()
             }
@@ -607,7 +608,6 @@ struct LidarHeatButton: View {
                     .offset(x: 42)
                     .transition(.scale(scale: 0.05, anchor: .leading).combined(with: .opacity))
                     .onTapGesture {
-                        hideTask?.cancel()
                         withAnimation(.easeInOut(duration: 0.3)) { showsText = false }
                     }
                     .accessibilityIdentifier("capture.lidarHeat")
@@ -621,24 +621,13 @@ struct LidarHeatButton: View {
             if new != nil, new != old {
                 reveal()
             } else if new == nil, old != nil {
-                hideTask?.cancel()
                 withAnimation(.easeInOut(duration: 0.3)) { showsText = false }
             }
         }
-        .onDisappear { hideTask?.cancel() }
     }
 
     private func reveal() {
-        hideTask?.cancel()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { showsText = true }
-        hideTask = Task { @MainActor in
-            do {
-                try await Task.sleep(nanoseconds: Self.autoHideNanoseconds)
-            } catch {
-                return
-            }
-            withAnimation(.easeInOut(duration: 0.35)) { showsText = false }
-        }
     }
 }
 

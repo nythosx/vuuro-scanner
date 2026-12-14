@@ -451,6 +451,51 @@ final class DollhouseMeshBuilderTests: XCTestCase {
         XCTAssertGreaterThan(label.labelHeightM, 2.6)
     }
 
+    private func filledArea(_ polygon: [SIMD2<Float>]) -> Float {
+        DollhouseMeshBuilder.triangulate(polygon).reduce(Float(0)) { sum, triangle in
+            let a = polygon[triangle.0], b = polygon[triangle.1], c = polygon[triangle.2]
+            return sum + abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2
+        }
+    }
+
+    func testAFloorWithARepeatedCornerIsFilledCompletely() {
+        let rectangle: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(4, 0), SIMD2(4, 3), SIMD2(0, 3)]
+        XCTAssertEqual(filledArea(rectangle), 12, accuracy: 0.001)
+        XCTAssertEqual(filledArea([SIMD2(0, 0), SIMD2(4, 0), SIMD2(4, 0), SIMD2(4, 3), SIMD2(0, 3)]), 12, accuracy: 0.001)
+        XCTAssertEqual(filledArea(rectangle + [SIMD2(0, 0)]), 12, accuracy: 0.001)
+        let lShape: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(4, 0), SIMD2(4, 1), SIMD2(1, 1), SIMD2(1, 1), SIMD2(1, 4), SIMD2(0, 4)]
+        XCTAssertEqual(filledArea(lShape), 7, accuracy: 0.001)
+    }
+
+    func testADoorNearACornerBelongsToOneWallOnly() {
+        let outline: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(4, 0), SIMD2(4, 3), SIMD2(0, 3)]
+        XCTAssertEqual(DollhouseMeshBuilder.openingEdge(SIMD2(3.7, -0.04), outline: outline), 0)
+        XCTAssertEqual(DollhouseMeshBuilder.openingEdge(SIMD2(4.04, 0.3), outline: outline), 1)
+        XCTAssertEqual(DollhouseMeshBuilder.openingEdge(SIMD2(2, 3.1), outline: outline), 2)
+    }
+
+    func testADoorNearACornerCutsOneHole() throws {
+        let door = #"[{"opening_id": "d1", "category": "door", "position_m": [3.7, -0.04], "confidence": "high", "width_m": 0.9}]"#
+        let scene = try DollhouseMeshBuilder.build(rooms: try makeRooms("[\(roomJSON(openings: door))]"), configuration: DollhouseBuildConfiguration(mode: .dollhouse))
+        XCTAssertEqual(scene.meshes.filter { $0.layer == .doors }.count, 1)
+    }
+
+    func testWallPhotosThatFailToLoadAreToldToTheUser() {
+        XCTAssertNil(DollhouseContainerView.wallPhotoNotice(loaded: 3, asked: 3))
+        XCTAssertNil(DollhouseContainerView.wallPhotoNotice(loaded: 0, asked: 0))
+        XCTAssertEqual(DollhouseContainerView.wallPhotoNotice(loaded: 0, asked: 3), "Wall photos could not be loaded. The 3D view shows plain walls.")
+        XCTAssertEqual(DollhouseContainerView.wallPhotoNotice(loaded: 2, asked: 3), "Some wall photos could not be loaded. Those walls are plain.")
+    }
+
+    func testTheRoomLabelFollowsTheTypeTheUserPicked() throws {
+        let picked = roomJSON(id: "Room 3").replacingOccurrences(of: "\"room_type\": null", with: "\"room_type\": {\"confirmed\": \"bedroom\"}")
+        let other = roomJSON(id: "Room 4").replacingOccurrences(of: "\"room_type\": null", with: "\"room_type\": {\"confirmed\": \"other\"}")
+        let scene = try DollhouseMeshBuilder.build(rooms: try makeRooms("[\(picked)]"), configuration: DollhouseBuildConfiguration(mode: .dollhouse))
+        XCTAssertEqual(scene.roomLabels.first?.text, "Bedroom")
+        XCTAssertEqual(DollhouseMeshBuilder.labelText(for: try XCTUnwrap(makeRooms("[\(other)]").first)), "Room 4")
+        XCTAssertEqual(DollhouseMeshBuilder.labelText(for: try XCTUnwrap(makeRooms("[\(roomJSON(id: "Room 5"))]").first)), "Room 5")
+    }
+
     func testJoinedScanSharesASectionWithTheScanItContinues() throws {
         let first = roomJSON(id: "room-a", origin: "[0, 0]")
             .replacingOccurrences(of: "\"capture_group_id\": null", with: "\"capture_group_id\": \"g1\"")

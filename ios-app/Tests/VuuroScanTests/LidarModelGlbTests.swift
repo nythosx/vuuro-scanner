@@ -328,4 +328,13 @@ final class LidarModelGlbTests: XCTestCase {
     func testSentNoteIsSingularForOnePhoto() {
         XCTAssertEqual(MeshViewer.sentNote(bytes: 1_048_576 * 3, triangles: 1200, photos: 1), "Sent to the web tour: 3.0 MB, 1,200 triangles, 1 photo. Open the tour link and tap 3D scan.")
     }
+
+    func testEachRoomsBoxesCarryTheirOwnRoomNumber() {
+        let wall = LidarRoomBox(kind: "wall", category: "wall", transform: Array(repeating: 0, count: 16), dimensions: [4, 2.5, 0])
+        let first = LidarCaptureRecorder.numbered([wall, wall], after: [])
+        let second = LidarCaptureRecorder.numbered([wall], after: first)
+        XCTAssertEqual(first.map(\.room), [0, 0])
+        XCTAssertEqual(second.map(\.room), [1])
+        XCTAssertEqual(LidarCaptureRecorder.numbered([wall], after: [wall]).map(\.room), [0])
+    }
 }

@@ -595,7 +595,7 @@ struct DollhouseMeshBuilder {
                 wallPhoto = nil
             }
 
-            let openings = planOpenings(on: room, edgeIndex: index, a: a, b: b, unit: unit, length: length, roomHeight: wallHeight, originXZ: originXZ)
+            let openings = planOpenings(on: room, edgeIndex: index, outline: outline, a: a, b: b, unit: unit, length: length, roomHeight: wallHeight, originXZ: originXZ)
             let segments = subdivideEdge(edgeLength: length, roomHeight: wallHeight, openings: openings)
 
             for (segmentIndex, segment) in segments.enumerated() {
@@ -656,7 +656,7 @@ struct DollhouseMeshBuilder {
         let centroid = outlineCentroid(outline)
         let label = DollhouseRoomLabel(
             id: roomKey,
-            text: room.label,
+            text: labelText(for: room),
             floorCenter: SIMD3<Float>(centroid.x + base.x, base.y, centroid.y + base.z),
             labelHeightM: wallHeight + 0.35,
             areaM2: area
@@ -665,11 +665,39 @@ struct DollhouseMeshBuilder {
         return RoomBuildResult(meshes: meshes, estimatedHeight: estimated, hotspots: hotspots, label: label)
     }
 
+    static func labelText(for room: FloorPlan.Room) -> String {
+        if let confirmed = room.roomType?.confirmed, !confirmed.isEmpty, confirmed != "other" {
+            return RoomTypeClassifier.displayName(for: confirmed)
+        }
+        return room.label
+    }
+
     // MARK: - Openings & subdivision
+
+    static let openingEdgeSlackM: Float = 0.05
+
+    static func openingEdge(_ point: SIMD2<Float>, outline: [SIMD2<Float>]) -> Int? {
+        var best: (index: Int, distance: Float)?
+        for index in outline.indices {
+            let a = outline[index]
+            let b = outline[(index + 1) % outline.count]
+            let length = simd_length(b - a)
+            if length < 1e-4 { continue }
+            let unit = (b - a) / length
+            let t = simd_dot(point - a, unit)
+            guard t >= -openingEdgeSlackM, t <= length + openingEdgeSlackM else { continue }
+            let distance = abs((point.x - a.x) * unit.y - (point.y - a.y) * unit.x)
+            if best == nil || distance < best!.distance {
+                best = (index, distance)
+            }
+        }
+        return best?.index
+    }
 
     private static func planOpenings(
         on room: FloorPlan.Room,
         edgeIndex: Int,
+        outline: [SIMD2<Float>],
         a: SIMD2<Float>,
         b: SIMD2<Float>,
         unit: SIMD2<Float>,
@@ -681,9 +709,8 @@ struct DollhouseMeshBuilder {
         for opening in room.openings {
             guard opening.positionM.count >= 2 else { continue }
             let point = SIMD2<Float>(Float(opening.positionM[0]), Float(opening.positionM[1])) + originXZ
+            guard openingEdge(point, outline: outline) == edgeIndex else { continue }
             let t = simd_dot(point - a, unit)
-            let onEdge = t >= -0.05 && t <= length + 0.05
-            guard onEdge else { continue }
             let perpendicular = abs((point.x - a.x) * unit.y - (point.y - a.y) * unit.x)
             guard perpendicular <= DollhouseConstants.maxOpeningWallDistanceM else { continue }
 
@@ -1130,9 +1157,18 @@ struct DollhouseMeshBuilder {
         return sum / 2
     }
 
-    private static func triangulate(_ polygon: [SIMD2<Float>]) -> [(Int, Int, Int)] {
-        guard polygon.count >= 3 else { return [] }
-        var indices = Array(0..<polygon.count)
+    static let samePointM: Float = 0.0005
+
+    static func triangulate(_ polygon: [SIMD2<Float>]) -> [(Int, Int, Int)] {
+        var indices: [Int] = []
+        for index in polygon.indices {
+            if let last = indices.last, simd_distance(polygon[last], polygon[index]) < samePointM { continue }
+            indices.append(index)
+        }
+        while indices.count > 1, let first = indices.first, let last = indices.last, simd_distance(polygon[first], polygon[last]) < samePointM {
+            indices.removeLast()
+        }
+        guard indices.count >= 3 else { return [] }
         var triangles: [(Int, Int, Int)] = []
         var signedArea: Float = 0
         for index in polygon.indices {
@@ -1166,7 +1202,10 @@ struct DollhouseMeshBuilder {
                     break
                 }
             }
-            if !earFound { break }
+            if !earFound {
+                DiagnosticsLog.shared.record("3D view: a floor or ceiling outline could not be filled completely, \(indices.count) of \(polygon.count) corners left", category: .error)
+                break
+            }
         }
         if indices.count == 3 {
             triangles.append((indices[0], indices[1], indices[2]))

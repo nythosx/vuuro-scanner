@@ -91,6 +91,34 @@ check('attributes that are not a list dropped', array_key_exists('attributes', $
 check('no curve when none was sent', array_key_exists('curve', $room['openings'][0]), false);
 check('no sections gives an empty list', $room['sections'], []);
 
+$picked = $capture;
+$picked['room_type'] = ['confirmed' => 'bedroom'];
+check('a type picked after the scan is kept when the phone had no guess', (new RoomPlanSimulatorAdapter())->adapt($picked, $identity)['rooms'][0]['room_type'], ['confirmed' => 'bedroom']);
+$picked['room_type'] = ['confirmed' => "  
+ "];
+check('an empty pick with no guess gives no room type', (new RoomPlanSimulatorAdapter())->adapt($picked, $identity)['rooms'][0]['room_type'], null);
+$picked['room_type'] = ['guess' => 'kitchen', 'guess_source' => 'object_heuristic', 'confirmed' => 'office'];
+check('a pick that differs from the guess keeps both', (new RoomPlanSimulatorAdapter())->adapt($picked, $identity)['rooms'][0]['room_type'], ['guess' => 'kitchen', 'guess_source' => 'object_heuristic', 'confirmed' => 'office']);
+
+$surface = static fn (array $a, array $b): array => ['polygonCorners' => [[$a[0], 0.0, $a[1]], [$b[0], 0.0, $b[1]], [$b[0], 2.5, $b[1]], [$a[0], 2.5, $a[1]]]];
+$nookCorners = [[0, 0.4], [1.5, 0.4], [1.5, 0], [2.5, 0], [2.5, 0.4], [4, 0.4], [4, 3], [0, 3]];
+$nook = [
+    'floors' => [['identifier' => 'floor-nook', 'polygonCorners' => array_map(static fn (array $p): array => [$p[0], 0, $p[1]], $nookCorners)]],
+    'walls' => [$surface([0, 0.4], [1.5, 0.4]), $surface([1.5, 0.4], [2.5, 0.4]), $surface([2.5, 0.4], [4, 0.4]), $surface([4, 0.4], [4, 3]), $surface([4, 3], [0, 3]), $surface([0, 3], [0, 0.4])],
+    'doors' => [$surface([1, 3], [2, 3])],
+    'windows' => [],
+    'openings' => [],
+    'objects' => [],
+    'structure_origin_m' => [0.0, 0.0],
+];
+$previousLog = ini_set('error_log', (string) tempnam(sys_get_temp_dir(), 'ra'));
+$nookRoom = (new RoomPlanSimulatorAdapter())->adapt($nook, $identity)['rooms'][0];
+ini_set('error_log', $previousLog === false ? '' : $previousLog);
+check('a space closed on the low edge of the room is left out of the floor', count($nookRoom['outline_m']), 4);
+check('the room keeps the origin the phone measured from', $nookRoom['structure_origin_m'], [0.0, 0.0]);
+check('the outline stays where it was in the world after the space is closed', min(array_column($nookRoom['outline_m'], 1)), 0.4);
+check('an opening keeps its world place', $nookRoom['openings'][0]['position_m'], [1.5, 3.0]);
+
 echo "\n";
 echo $failures === 0 ? "TEST VERDICT: GREEN\n" : "$failures failure(s)\nTEST VERDICT: RED\n";
 exit($failures === 0 ? 0 : 1);

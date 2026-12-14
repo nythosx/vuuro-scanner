@@ -70,12 +70,18 @@ $kitchen = [
 ];
 
 echo "== A thin space closed off by RoomPlan's own walls is wall, not floor ==\n";
-$closed = WallPockets::close($kitchenOutline, $kitchen);
+$logFile = tempnam(sys_get_temp_dir(), 'wp');
+$previousLog = ini_set('error_log', $logFile);
+$closed = WallPockets::close($kitchenOutline, $kitchen, 'floors[0]');
+ini_set('error_log', $previousLog === false ? '' : $previousLog);
+$logged = (string) file_get_contents($logFile);
+unlink($logFile);
+wp_check('the server log says how much floor was left out and for which floor', preg_match('/floors\[0\]: (0\.4\d) m2 of thin space/', $logged, $match) === 1, $logged);
 wp_check('the kitchen wall next to the fridge follows the kitchen side of the wall', wp_has($closed, [2.868, 0.613]), json_encode($closed));
 wp_check('the 35 cm step behind the fridge is gone', !wp_has($closed, [2.986, -0.723]), json_encode($closed));
 $removed = wp_area($kitchenOutline) - wp_area($closed);
 wp_check('only the 35 cm by 1.29 m space is taken off the floor', $removed > 0.4 && $removed < 0.5, sprintf('%.3f m2', $removed));
-wp_check('the kitchen wall is one straight wall, without a corner where the step was', !wp_has($closed, [2.64, -0.661]), json_encode($closed));
+wp_check('the logged area is the area taken off the floor', isset($match[1]) && abs((float) $match[1] - $removed) < 0.006, sprintf('%s vs %.3f', $match[1] ?? 'none', $removed));wp_check('the kitchen wall is one straight wall, without a corner where the step was', !wp_has($closed, [2.64, -0.661]), json_encode($closed));
 wp_check('the rest of the room keeps its corners', wp_has($closed, [5.612, 1.493]) && wp_has($closed, [-1.79, -0.245]), json_encode($closed));
 
 echo "\n== Real recesses stay ==\n";

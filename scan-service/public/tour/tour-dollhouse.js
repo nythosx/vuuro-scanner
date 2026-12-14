@@ -852,7 +852,7 @@
         entry.el.style.display = 'none';
         continue;
       }
-      entry.el.style.display = 'block';
+      entry.el.style.display = '';
       entry.el.style.transform = 'translate(' + screen[0].toFixed(1) + 'px,' + screen[1].toFixed(1) + 'px) translate(-50%, -50%)';
     }
   };

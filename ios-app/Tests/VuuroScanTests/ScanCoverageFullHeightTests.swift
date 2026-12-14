@@ -32,4 +32,24 @@ final class ScanCoverageFullHeightTests: XCTestCase {
         snapshot.wallTops = [ScanCoverageWallStrip(start: a, end: b, seen: false)]
         XCTAssertEqual(ScanCoverageMapView.wallTopText(snapshot), "Wall tops 3.0 m missing")
     }
+
+    private func field(_ height: Float) -> [CoverageCell: Float] {
+        var cells: [CoverageCell: Float] = [:]
+        for x: Int32 in -1...9 {
+            for z: Int32 in -1...0 {
+                cells[CoverageCell(x: x, z: z)] = height
+            }
+        }
+        return cells
+    }
+
+    func testAShelfUpToTheCeilingCountsAsTheTopOfTheWallBehindIt() {
+        let wall = ScanCoverageWall(start: SIMD2<Float>(0, 0), end: SIMD2<Float>(2, 0), topY: 2.5)
+        let wallOnly = ScanCoverageGrid.wallTops(for: [wall], wallTop: field(1.8), ceilingLow: [:], floorY: 0)
+        XCTAssertEqual(wallOnly.map(\.seen), [false, false, false, false])
+        let withShelf = ScanCoverageGrid.wallTops(for: [wall], wallTop: field(1.8), otherTop: field(2.45), ceilingLow: [:], floorY: 0)
+        XCTAssertEqual(withShelf.map(\.seen), [true, true, true, true])
+        let withLowClutter = ScanCoverageGrid.wallTops(for: [wall], wallTop: field(1.8), otherTop: field(0.5), ceilingLow: [:], floorY: 0)
+        XCTAssertEqual(withLowClutter.map(\.seen), [false, false, false, false])
+    }
 }

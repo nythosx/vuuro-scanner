@@ -271,13 +271,26 @@ final class DollhouseCamera: NSObject {
         twoFingerTouches > 0 || secondsSinceTwoFingers < afterTwoFingerPauseS
     }
 
+    static func twoFingerEndPausesOneFinger(_ state: UIGestureRecognizer.State) -> Bool {
+        switch state {
+        case .ended, .failed:
+            return true
+        case .possible, .began, .changed, .cancelled:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
     private func trackTwoFingers(_ state: UIGestureRecognizer.State) {
         switch state {
         case .began:
             twoFingerTouches += 1
         case .ended, .cancelled, .failed:
             twoFingerTouches = max(0, twoFingerTouches - 1)
-            twoFingerEndedAt = CACurrentMediaTime()
+            if Self.twoFingerEndPausesOneFinger(state) {
+                twoFingerEndedAt = CACurrentMediaTime()
+            }
         case .possible, .changed:
             break
         @unknown default:

@@ -14,6 +14,7 @@ struct LidarRoomBox: Codable, Equatable {
     var dimensions: [Float]
     var corners: [[Float]]? = nil
     var attributes: [String]? = nil
+    var room: Int? = nil
 }
 
 struct LidarCaptureStats: Codable, Equatable {
@@ -307,6 +308,31 @@ struct LidarMeshBox: Equatable {
         LidarMeshBox(low: simd_max(low, other.low), high: simd_min(high, other.high)).volume
     }
 
+    func contains(_ point: SIMD3<Float>) -> Bool {
+        all(point .>= low) && all(point .<= high)
+    }
+
+    static let coverSamplesPerSide = 6
+
+    func coveredShare(by others: [LidarMeshBox]) -> Float {
+        let touching = others.filter { overlap($0) > 0 }
+        guard !touching.isEmpty else { return 0 }
+        let side = Self.coverSamplesPerSide
+        let step = (high - low) / Float(side)
+        var covered = 0
+        for i in 0..<side {
+            for j in 0..<side {
+                for k in 0..<side {
+                    let point = low + step * SIMD3<Float>(Float(i) + 0.5, Float(j) + 0.5, Float(k) + 0.5)
+                    if touching.contains(where: { $0.contains(point) }) {
+                        covered += 1
+                    }
+                }
+            }
+        }
+        return Float(covered) / Float(side * side * side)
+    }
+
     static func of(_ copy: LidarMeshAnchorCopy) -> LidarMeshBox? {
         guard copy.transform.count == 16, copy.vertexCount > 0, copy.vertices.count >= copy.vertexCount * 12 else { return nil }
         let t = copy.transform
@@ -350,8 +376,7 @@ struct LidarMeshKeep {
             guard let copy = pieces[id] else { return nil }
             if currentIds.contains(id) { return copy }
             guard let box = boxes[id], box.volume > 0 else { return copy }
-            let covered = currentBoxes.reduce(Float(0)) { $0 + box.overlap($1) }
-            return covered >= box.volume * Self.coveredShare ? nil : copy
+            return box.coveredShare(by: currentBoxes) >= Self.coveredShare ? nil : copy
         }
     }
 
@@ -597,7 +622,7 @@ final class LidarCaptureRecorder {
 
     func recordRoom(_ room: CapturedRoom) {
         guard let directory else { return }
-        roomBoxes.append(contentsOf: Self.boxes(from: room))
+        roomBoxes.append(contentsOf: Self.numbered(Self.boxes(from: room), after: roomBoxes))
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -605,6 +630,15 @@ final class LidarCaptureRecorder {
         } catch {
             manifest?.stats.writeFailures += 1
             DiagnosticsLog.shared.record("LiDAR recorder could not save the RoomPlan boxes: \(error.localizedDescription)", category: .error)
+        }
+    }
+
+    nonisolated static func numbered(_ boxes: [LidarRoomBox], after earlier: [LidarRoomBox]) -> [LidarRoomBox] {
+        let index = (earlier.compactMap(\.room).max() ?? -1) + 1
+        return boxes.map { box in
+            var numbered = box
+            numbered.room = index
+            return numbered
         }
     }
 

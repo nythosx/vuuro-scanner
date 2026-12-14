@@ -59,8 +59,8 @@ struct RoomPlanCaptureExport: Codable {
     }
 
     struct RoomTypeExport: Codable {
-        let guess: String
-        let guessSource: String
+        let guess: String?
+        let guessSource: String?
         var confirmed: String? = nil
 
         enum CodingKeys: String, CodingKey {
@@ -97,15 +97,18 @@ enum CapturedRoomExporter {
         export.walkPathM = (walkPath?.isEmpty ?? true) ? nil : walkPath
         export.headingDeg = headingDeg
         export.roomLabel = roomTypeConfirmation?.customName
-        if RoomTypeGuessSettings.isEnabled, let guess = RoomTypeClassifier.guess(for: room) {
-            let confirmedValue = roomTypeConfirmation?.answeredForGuessType == guess.type ? roomTypeConfirmation?.value : nil
-            export.roomType = RoomPlanCaptureExport.RoomTypeExport(
-                guess: guess.type,
-                guessSource: guess.source,
-                confirmed: confirmedValue
-            )
-        }
+        let guess = RoomTypeGuessSettings.isEnabled ? RoomTypeClassifier.guess(for: room) : nil
+        export.roomType = roomType(guess: guess, confirmation: roomTypeConfirmation)
         return export
+    }
+
+    static func roomType(guess: RoomTypeClassifier.Guess?, confirmation: RoomTypeConfirmation?) -> RoomPlanCaptureExport.RoomTypeExport? {
+        guard guess != nil || confirmation != nil else { return nil }
+        return RoomPlanCaptureExport.RoomTypeExport(
+            guess: guess?.type,
+            guessSource: guess?.source,
+            confirmed: confirmation?.value
+        )
     }
 
     static func worldCorners(transform: simd_float4x4, dimensions: simd_float3, polygonCorners: [simd_float3]) -> [[Double]] {

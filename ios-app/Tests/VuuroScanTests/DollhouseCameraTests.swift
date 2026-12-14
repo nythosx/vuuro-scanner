@@ -1,5 +1,6 @@
 import XCTest
 import SceneKit
+import UIKit
 import simd
 @testable import VuuroScan
 
@@ -230,6 +231,13 @@ final class DollhouseCameraTests: XCTestCase {
         XCTAssertTrue(DollhouseCamera.blocksOneFingerTurn(twoFingerTouches: 1, secondsSinceTwoFingers: 10))
         XCTAssertTrue(DollhouseCamera.blocksOneFingerTurn(twoFingerTouches: 0, secondsSinceTwoFingers: 0.1))
         XCTAssertFalse(DollhouseCamera.blocksOneFingerTurn(twoFingerTouches: 0, secondsSinceTwoFingers: 1))
+    }
+
+    func testAPinchCancelledByResetDoesNotHoldBackTheNextDrag() {
+        XCTAssertTrue(DollhouseCamera.twoFingerEndPausesOneFinger(.ended))
+        XCTAssertTrue(DollhouseCamera.twoFingerEndPausesOneFinger(.failed))
+        XCTAssertFalse(DollhouseCamera.twoFingerEndPausesOneFinger(.cancelled))
+        XCTAssertFalse(DollhouseCamera.twoFingerEndPausesOneFinger(.changed))
     }
 
     func testDoubleTapResetsZoomDistance() {

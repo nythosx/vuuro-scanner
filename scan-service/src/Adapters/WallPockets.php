@@ -13,8 +13,9 @@ final class WallPockets
     public const OPENING_CLEARANCE_M = 0.3;
     public const STRAIGHT_TOLERANCE_M = 0.03;
 
-    public static function close(array $outline, array $rawCapture): array
+    public static function close(array $outline, array $rawCapture, string $where = 'floor'): array
     {
+        $scanned = $outline;
         $segments = self::wallSegments($rawCapture['walls'] ?? []);
         if ($segments === [] || count($outline) < 3) {
             return $outline;
@@ -39,7 +40,16 @@ final class WallPockets
             $outline = $closed;
             $changed = true;
         }
-        return $changed ? self::dropStraightCorners($outline) : $outline;
+        if (!$changed) {
+            return $outline;
+        }
+        $outline = self::dropStraightCorners($outline);
+        error_log(sprintf(
+            'VuuroScan INFO: %s: %.2f m2 of thin space closed off by walls was left out of the floor',
+            $where,
+            abs(self::signedArea($scanned)) - abs(self::signedArea($outline))
+        ));
+        return $outline;
     }
 
     private static function dropStraightCorners(array $outline): array

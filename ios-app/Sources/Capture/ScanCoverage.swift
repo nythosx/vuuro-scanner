@@ -201,6 +201,7 @@ struct ScanCoverageSnapshot: Equatable, Sendable {
     var corners: [ScanCoverageCorner] = []
     var ceilingSeen = false
     var floorPercent: Double?
+    var measuredFloorPercent: Double?
     var path: [SIMD2<Float>] = []
     var camera: SIMD2<Float>?
     var cameraForward: SIMD2<Float>?
@@ -312,6 +313,7 @@ struct ScanCoverageGrid: Sendable {
         var furniture: Set<CoverageCell> = []
         var ceiling: Set<CoverageCell> = []
         var wallTop: [CoverageCell: CoverageExtreme] = [:]
+        var otherTop: [CoverageCell: CoverageExtreme] = [:]
         var ceilingLow: [CoverageCell: CoverageExtreme] = [:]
         var flatUnclassified: [CoverageCell: Float] = [:]
         var floorHeightSum: Double = 0
@@ -423,6 +425,11 @@ struct ScanCoverageGrid: Sendable {
                     result.ceilingLow[key] = CoverageExtreme(face.center.y, higher: false)
                 }
             default:
+                if result.otherTop[key] != nil {
+                    result.otherTop[key]?.add(face.center.y)
+                } else {
+                    result.otherTop[key] = CoverageExtreme(face.center.y, higher: true)
+                }
                 if abs(face.normalY) >= upNormalMin {
                     result.flatUnclassified[key] = min(result.flatUnclassified[key] ?? .infinity, face.center.y)
                 }
@@ -448,7 +455,7 @@ struct ScanCoverageGrid: Sendable {
         return pieces(of: walls).map { ScanCoverageWallStrip(start: $0.start, end: $0.end, seen: touches(ceiling, from: $0.start, to: $0.end, radius: ceilingEdgeRadiusCells)) }
     }
 
-    static func wallTops(for walls: [ScanCoverageWall], wallTop: [CoverageCell: Float], ceilingLow: [CoverageCell: Float], floorY: Float? = nil) -> [ScanCoverageWallStrip] {
+    static func wallTops(for walls: [ScanCoverageWall], wallTop: [CoverageCell: Float], otherTop: [CoverageCell: Float] = [:], ceilingLow: [CoverageCell: Float], floorY: Float? = nil) -> [ScanCoverageWallStrip] {
         var result: [ScanCoverageWallStrip] = []
         for piece in pieces(of: walls) {
             let samples = max(2, Int((simd_distance(piece.start, piece.end) / cellM).rounded(.up)) + 1)
@@ -456,10 +463,13 @@ struct ScanCoverageGrid: Sendable {
             var bad = 0
             for index in 0..<samples {
                 let point = piece.start + (piece.end - piece.start) * (Float(index) / Float(samples - 1))
-                guard let top = CoverageExtreme.median(heights(wallTop, around: point, radius: wallTopRadiusCells)) else { continue }
+                let top = CoverageExtreme.median(heights(wallTop, around: point, radius: wallTopRadiusCells))
+                let blockedUpTo = heights(otherTop, around: point, radius: wallTopRadiusCells).max()
+                guard top != nil || blockedUpTo != nil else { continue }
                 guard let expected = CoverageExtreme.median(heights(ceilingLow, around: point, radius: wallTopCeilingRadiusCells)) ?? piece.topY else { continue }
                 let tolerance = floorY.map { max(wallTopToleranceM, (expected - $0) * wallTopToleranceFraction) } ?? wallTopToleranceM
-                if expected - top <= tolerance { good += 1 } else { bad += 1 }
+                let reached = [top, blockedUpTo].compactMap { $0 }.contains { expected - $0 <= tolerance }
+                if reached { good += 1 } else if top != nil { bad += 1 }
             }
             guard good + bad > 0 else { continue }
             result.append(ScanCoverageWallStrip(start: piece.start, end: piece.end, seen: Double(good) >= Double(good + bad) * stripSeenFraction))
@@ -555,10 +565,12 @@ struct ScanCoverageGrid: Sendable {
         var snapshot = ScanCoverageSnapshot()
         var ceiling: Set<CoverageCell> = []
         var wallTop: [CoverageCell: CoverageExtreme] = [:]
+        var otherTop: [CoverageCell: CoverageExtreme] = [:]
         var ceilingLow: [CoverageCell: CoverageExtreme] = [:]
         for cells in anchors.values {
             if !walls.isEmpty {
                 for (cell, extreme) in cells.wallTop { wallTop[cell] = CoverageExtreme.merged(wallTop[cell], extreme) }
+                for (cell, extreme) in cells.otherTop { otherTop[cell] = CoverageExtreme.merged(otherTop[cell], extreme) }
                 for (cell, extreme) in cells.ceilingLow { ceilingLow[cell] = CoverageExtreme.merged(ceilingLow[cell], extreme) }
             }
             snapshot.floor.formUnion(cells.floor)
@@ -612,7 +624,7 @@ struct ScanCoverageGrid: Sendable {
         snapshot.wallStrips = Self.strips(for: walls, meshWall: matchWall)
         snapshot.corners = Self.corners(for: walls, meshWall: matchWall)
         snapshot.ceilingEdges = Self.ceilingEdges(for: walls, ceiling: ceiling)
-        snapshot.wallTops = Self.wallTops(for: walls, wallTop: wallTop.compactMapValues { $0.robust }, ceilingLow: ceilingLow.compactMapValues { $0.robust }, floorY: floorY)
+        snapshot.wallTops = Self.wallTops(for: walls, wallTop: wallTop.compactMapValues { $0.robust }, otherTop: otherTop.compactMapValues { $0.robust }, ceilingLow: ceilingLow.compactMapValues { $0.robust }, floorY: floorY)
         if let floorY {
             snapshot.tallWalls = walls.contains { ($0.topY ?? -.infinity) - floorY > Self.tallRoomM }
         }
@@ -1143,6 +1155,7 @@ final class ScanCoverageTracker: ObservableObject {
         if floorWatch.update(current.hint, at: ProcessInfo.processInfo.systemUptime) {
             current.hint = ScanCoverageGrid.bestHint(current, skipFloorNear: floorWatch.skipped)
         }
+        current.measuredFloorPercent = current.floorPercent
         shownFloorPercent = ScanCoverageGrid.steady(current.floorPercent, shown: shownFloorPercent)
         current.floorPercent = shownFloorPercent
         shownWallPercent = ScanCoverageGrid.steady(current.wallPercent, shown: shownWallPercent)

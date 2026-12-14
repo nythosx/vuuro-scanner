@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 struct ScanGapReport: Equatable, Sendable {
     enum Kind: String, Sendable {
@@ -68,7 +69,7 @@ struct ScanGapReport: Equatable, Sendable {
         }
         self.gaps = gaps
         tall = snapshot.tallWalls
-        floorPercent = snapshot.floorPercent
+        floorPercent = snapshot.measuredFloorPercent ?? snapshot.floorPercent
     }
 
     func title(_ localize: (String) -> String) -> String {
@@ -115,14 +116,48 @@ struct ScanGapReport: Equatable, Sendable {
     }
 }
 
+@MainActor
 enum GapPromptTiming {
     static let alertCloseNanoseconds: UInt64 = 400_000_000
+    static let pollNanoseconds: UInt64 = 50_000_000
+    static let maxWaitNanoseconds: UInt64 = 4_000_000_000
 
     static func waitForAlertToClose() async {
-        do {
-            try await Task.sleep(nanoseconds: alertCloseNanoseconds)
-        } catch {
-            return
+        let started = ProcessInfo.processInfo.systemUptime
+        let free = await waitUntilFree(isBusy: presentationIsBusy)
+        let waitedMs = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        if !free {
+            DiagnosticsLog.shared.record("Next prompt waited \(waitedMs) ms for the previous alert or sheet to close and goes on anyway", category: .error)
+        } else if waitedMs > 1000 {
+            DiagnosticsLog.shared.record("Next prompt waited \(waitedMs) ms for the previous alert or sheet to close", category: .state)
         }
+    }
+
+    static func waitUntilFree(isBusy: () -> Bool, minimum: UInt64 = alertCloseNanoseconds, maximum: UInt64 = maxWaitNanoseconds, poll: UInt64 = pollNanoseconds) async -> Bool {
+        var waited: UInt64 = 0
+        while waited < maximum {
+            do {
+                try await Task.sleep(nanoseconds: poll)
+            } catch {
+                return false
+            }
+            waited += poll
+            if waited >= minimum, !isBusy() { return true }
+        }
+        return false
+    }
+
+    static func presentationIsBusy() -> Bool {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                var controller = window.rootViewController?.presentedViewController
+                while let current = controller {
+                    if current is UIAlertController || current.isBeingPresented || current.isBeingDismissed { return true }
+                    controller = current.presentedViewController
+                }
+            }
+        }
+        return false
     }
 }

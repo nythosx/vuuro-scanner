@@ -42,9 +42,11 @@ final class RoomPlanSimulatorAdapter
                 }
             }
 
+            $scanned2d = array_map(static fn (array $p) => [(float) ($p[0] ?? 0), (float) ($p[2] ?? 0)], $corners);
             $points2d = WallPockets::close(
-                array_map(static fn (array $p) => [(float) ($p[0] ?? 0), (float) ($p[2] ?? 0)], $corners),
-                $rawCapture
+                $scanned2d,
+                $rawCapture,
+                "floors[$index]"
             );
 
             if (self::polygonSelfIntersects($points2d)) {
@@ -66,7 +68,7 @@ final class RoomPlanSimulatorAdapter
                 ));
             }
 
-            [$minX, $minZ] = self::minXZ($points2d);
+            [$minX, $minZ] = self::minXZ($scanned2d);
 
             $height = self::computeHeight($rawCapture);
             $volume = $height !== null ? round($area * $height, 2) : null;
@@ -82,7 +84,7 @@ final class RoomPlanSimulatorAdapter
                     'length_m' => round($length, 2),
                 ],
                 'confidence' => self::mapConfidence($floor['confidence'] ?? null),
-                'outline_m' => self::roomLocalOutline($points2d),
+                'outline_m' => self::roomLocalOutline($points2d, $minX, $minZ),
                 'coverage' => $coverage,
                 'openings' => self::mapOpenings($rawCapture, $minX, $minZ),
                 'height_m' => $height,
@@ -155,10 +157,8 @@ final class RoomPlanSimulatorAdapter
     }
 
 
-    private static function roomLocalOutline(array $points): array
+    private static function roomLocalOutline(array $points, float $minX, float $minZ): array
     {
-        [$minX, $minZ] = self::minXZ($points);
-
         return array_map(
             static fn (array $p) => [round($p[0] - $minX, 3), round($p[1] - $minZ, 3)],
             $points
@@ -557,13 +557,13 @@ final class RoomPlanSimulatorAdapter
         }
         $guess = $roomType['guess'] ?? null;
         $guessSource = $roomType['guess_source'] ?? null;
-        if (!is_string($guess) || !in_array($guess, RoomType::VALUES, true)
-            || !is_string($guessSource) || !in_array($guessSource, RoomType::GUESS_SOURCES, true)) {
-            return null;
-        }
         $confirmed = $roomType['confirmed'] ?? null;
         if ($confirmed !== null) {
             $confirmed = is_string($confirmed) && RoomType::isValidConfirmedValue($confirmed) ? trim($confirmed) : null;
+        }
+        if (!is_string($guess) || !in_array($guess, RoomType::VALUES, true)
+            || !is_string($guessSource) || !in_array($guessSource, RoomType::GUESS_SOURCES, true)) {
+            return $confirmed === null ? null : ['confirmed' => $confirmed];
         }
         return [
             'guess' => $guess,

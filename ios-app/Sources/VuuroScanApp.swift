@@ -86,7 +86,11 @@ struct VuuroRootView: View {
         }
         .preferredColorScheme(darkMode ? .dark : .light)
         .onAppear {
+            AppAppearance.apply(dark: darkMode)
             if onboardingNeeded { PerfTrace.cancel(.launchToHome) }
+        }
+        .onChange(of: darkMode) { _, dark in
+            AppAppearance.apply(dark: dark)
         }
         .vuuroToastHost()
         .vuuroOfflineBannerHost()
