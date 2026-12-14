@@ -177,4 +177,18 @@ final class RoomPhotoCaptureCoordinatorTests: XCTestCase {
         XCTAssertEqual(RoomPhotoCaptureCoordinator.imageOrientation(landscapeRight), .up)
         XCTAssertEqual(RoomPhotoCaptureCoordinator.imageOrientation(landscapeLeft), .down)
     }
+
+    func testAFloorWithoutCornersUsesTheSameOriginAsTheExport() {
+        var transform = matrix_identity_float4x4
+        transform.columns.3 = simd_float4(5, -1.2, 7, 1)
+        let dimensions = simd_float3(4, 3, 0)
+        let frame = RoomPhotoCaptureCoordinator.outlineFrame(transform: transform, dimensions: dimensions, polygonCorners: [])
+        let exported = CapturedRoomExporter.worldCorners(transform: transform, dimensions: dimensions, polygonCorners: [])
+        XCTAssertEqual(frame.minXZ.x, exported.map { $0[0] }.min() ?? .nan, accuracy: 1e-6)
+        XCTAssertEqual(frame.minXZ.y, exported.map { $0[2] }.min() ?? .nan, accuracy: 1e-6)
+        XCTAssertNotEqual(frame.minXZ, .zero)
+        XCTAssertEqual(frame.local.count, 4)
+        XCTAssertEqual(frame.local.map(\.x).min() ?? .nan, 0, accuracy: 1e-6)
+        XCTAssertEqual(frame.local.map(\.y).min() ?? .nan, 0, accuracy: 1e-6)
+    }
 }

@@ -7,6 +7,7 @@ struct MeshViewer: View {
     let captureURL: URL
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var built: MeshSceneBuilder.Built?
     @State private var mode: Mode = .clay
     @State private var isLoading = true
@@ -50,6 +51,7 @@ struct MeshViewer: View {
     @State private var photoDetails: String?
     @State private var textureDetails: String?
     @State private var showDetails = false
+    @State private var photoReleasedNote: String?
     @AppStorage(MeshViewer.hintSeenKey) private var hintSeen = false
 
     enum Mode: String, CaseIterable, Identifiable {
@@ -163,7 +165,7 @@ struct MeshViewer: View {
                 ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
-            .disabled(isLoading || texturing)
+            .disabled(isLoading || texturing || frameIndex != nil)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(Color(white: 0.11))
@@ -245,7 +247,17 @@ struct MeshViewer: View {
             if old == .photo, new != .photo {
                 releasePhoto()
             }
+            if new == .photo {
+                photoReleasedNote = nil
+            }
             applyMode()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .background, mode == .photo, !sending, photoTextured || photoBuild != nil || texturing else { return }
+            releasePhoto()
+            mode = .clay
+            photoReleasedNote = Self.photoReleasedText
+            DiagnosticsLog.shared.record("Photo model closed when the app went to the background, to free memory", category: .state)
         }
         .onChange(of: showFilledFloor) { _, _ in
             applyMode()
@@ -304,6 +316,7 @@ struct MeshViewer: View {
         if mode == .photo, let photoNote { return photoNote }
         if mode == .texture, let textureNote { return textureNote }
         if let frameError { return frameError }
+        if let photoReleasedNote { return photoReleasedNote }
         return sendNote
     }
 
@@ -505,6 +518,7 @@ struct MeshViewer: View {
         showCeiling = true
         showPhoto = true
         frameIndex = first
+        CrashWatch.shared.screen("3D mesh, walk the capture path")
         applyMode()
         moveCamera()
     }
@@ -518,6 +532,7 @@ struct MeshViewer: View {
             built.cameraNode.simdTransform = orbitPose
         }
         built.cameraNode.camera?.fieldOfView = MeshSceneBuilder.orbitFieldOfView
+        CrashWatch.shared.screen("3D mesh, \(mode.rawValue)")
         applyMode()
     }
 
@@ -540,6 +555,7 @@ struct MeshViewer: View {
     static let freeMemoryPolls = 12
     static let alreadySendingNote = "3D builds later. This capture is already being sent. The status bar shows when it is sent."
     static let holeFillName = "View 3D mesh"
+    static let photoReleasedText = "The Photo view was closed when the app went to the background, to free memory. Tap Photo to build it again."
 
     private func freeColors() {
         guard let built, textured else { return }

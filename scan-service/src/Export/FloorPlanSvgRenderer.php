@@ -9,7 +9,6 @@ use VuuroScan\RoomType;
 final class FloorPlanSvgRenderer
 {
     private const WALL_GAP_MERGE_M = 0.35;
-    private const TILE_BREAKPOINT_MERGE_M = 0.15;
     private const SEAM_OVERLAP_M = 0.015;
     private const MAX_OPENING_WALL_DISTANCE_M = 0.6;
     private const PX_PER_M = 60.0;
@@ -18,7 +17,10 @@ final class FloorPlanSvgRenderer
     private const WINDOW_WIDTH_M = 1.0;
     private const OPENING_WIDTH_M = 0.7;
 
-    private const TILE_PADDING = 34;
+    private const TILE_PADDING = 72;
+    private const DIMENSION_OFFSET_PX = 14;
+    private const TOTAL_ROW_PX = 22;
+    private const MIN_DIMENSION_SPAN_PX = 10;
     private const LABEL_HEIGHT = 60;
     private const TILE_GAP = 32;
     private const MARGIN = 24;
@@ -26,7 +28,7 @@ final class FloorPlanSvgRenderer
     private const NOTE_LINE_HEIGHT = 15;
     private const GRID_STEP = 60.0;
 
-    private const CANVAS = '#f2f1ec';
+    private const CANVAS = '#ffffff';
     private const GRID_LINE = '#e7e6e0';
     private const WALL = '#000000';
     private const OPENING_FILL = '#ffffff';
@@ -504,17 +506,6 @@ SVG;
         return FloorPlanPalette::wallThicknessM($this->planStyle->isFunda, isset($roomEdgeTiers[$edgeIndex]));
     }
 
-    private function insetTowardCentroid(float $x, float $z, float $centroidX, float $centroidZ, float $insetM): array
-    {
-        $dx = $centroidX - $x;
-        $dz = $centroidZ - $z;
-        $dist = sqrt($dx ** 2 + $dz ** 2);
-        if ($dist < 0.001) {
-            return [$x, $z];
-        }
-        return [$x + ($dx / $dist) * $insetM, $z + ($dz / $dist) * $insetM];
-    }
-
     private function polygonPointsSvg(array $outlineM, array $pose, callable $toPx): string
     {
         $pts = [];
@@ -588,30 +579,6 @@ SVG;
             $out .= '<polygon points="' . implode(' ', $pts) . '" fill="' . self::WALL . '"/>';
         }
         return $out === '' ? '' : '<g>' . $out . '</g>';
-    }
-
-    private function wallLengthLabelsSvg(array $outlineM, array $pose, callable $toPx, string $unit, array $roomEdgeTiers): string
-    {
-        $n = count($outlineM);
-        if ($n === 0) {
-            return '';
-        }
-        $centroidX = array_sum(array_column($outlineM, 0)) / $n;
-        $centroidZ = array_sum(array_column($outlineM, 1)) / $n;
-        $out = '<g font-size="9" fill="' . self::SUBTEXT . '" text-anchor="middle">';
-        foreach (DimensionRuns::straightWalls($outlineM, $roomEdgeTiers) as $wall) {
-            [$ax, $az] = $wall['a'];
-            [$bx, $bz] = $wall['b'];
-            $lengthM = $wall['length'];
-            $midX = ($ax + $bx) / 2;
-            $midZ = ($az + $bz) / 2;
-            [$midX, $midZ] = $this->insetTowardCentroid($midX, $midZ, $centroidX, $centroidZ, -0.4);
-            [$wx, $wz] = RoomFusionSolver::transformPoint($pose, $midX, $midZ);
-            [$px, $py] = $toPx($wx, $wz);
-            $out .= '<text x="' . $this->num($px) . '" y="' . $this->num($py) . '">' . $this->esc(UnitFormatter::length($lengthM, $unit)) . '</text>';
-        }
-        $out .= '</g>';
-        return $out;
     }
 
     private function jambSquaresSvg(array $pose, callable $toPx, float $mx, float $mz, float $wallDx, float $wallDz, float $half): string
@@ -750,74 +717,6 @@ SVG;
             $pts[] = $this->num($px) . ',' . $this->num($py);
         }
         return '<polyline points="' . implode(' ', $pts) . '" fill="none" stroke="' . self::WALK_PATH . '" stroke-width="1.5" stroke-dasharray="6,5"/>';
-    }
-
-    private function dimensionChainBreakpoints(array $rooms, array $poses, int $axis): array
-    {
-        $values = [];
-        foreach ($rooms as $i => $room) {
-            $pose = $poses[$i];
-            $min = INF;
-            $max = -INF;
-            foreach ($room['outline_m'] as [$mx, $mz]) {
-                [$wx, $wz] = RoomFusionSolver::transformPoint($pose, $mx, $mz);
-                $v = $axis === 0 ? $wx : $wz;
-                $min = min($min, $v);
-                $max = max($max, $v);
-            }
-            $values[] = $min;
-            $values[] = $max;
-        }
-        sort($values);
-        $breakpoints = [];
-        foreach ($values as $v) {
-            if ($breakpoints === [] || $v - end($breakpoints) > self::WALL_GAP_MERGE_M) {
-                $breakpoints[] = $v;
-            }
-        }
-        return $breakpoints;
-    }
-
-    private function horizontalDimensionChainSvg(array $breakpoints, float $y, callable $toPx, string $unit, bool $labelBelow = false): string
-    {
-        $out = '<g stroke="' . self::TEXT . '" stroke-width="0.9" fill="none">';
-        $text = '';
-        for ($i = 0; $i < count($breakpoints) - 1; $i++) {
-            $spanM = $breakpoints[$i + 1] - $breakpoints[$i];
-            if ($spanM < 0.1) {
-                continue;
-            }
-            [$x1] = $toPx($breakpoints[$i], 0.0);
-            [$x2] = $toPx($breakpoints[$i + 1], 0.0);
-            $out .= '<line x1="' . $this->num($x1) . '" y1="' . $this->num($y) . '" x2="' . $this->num($x2) . '" y2="' . $this->num($y) . '" marker-start="url(#ar-s)" marker-end="url(#ar-e)"/>'
-                . ($this->planStyle->isFunda ? '' : '<line x1="' . $this->num($x1) . '" y1="' . $this->num($y - 5) . '" x2="' . $this->num($x1) . '" y2="' . $this->num($y + 5) . '"/>'
-                . '<line x1="' . $this->num($x2) . '" y1="' . $this->num($y - 5) . '" x2="' . $this->num($x2) . '" y2="' . $this->num($y + 5) . '"/>');
-            $text .= '<text x="' . $this->num(($x1 + $x2) / 2) . '" y="' . $this->num($labelBelow ? $y + 14 : $y - 6) . '" font-size="10" fill="' . self::TEXT . '" text-anchor="middle">' . $this->esc(UnitFormatter::length($spanM, $unit)) . '</text>';
-        }
-        $out .= '</g>' . $text;
-        return $out;
-    }
-
-    private function verticalDimensionChainSvg(array $breakpoints, float $x, callable $toPx, string $unit, bool $labelRight = false): string
-    {
-        $out = '<g stroke="' . self::TEXT . '" stroke-width="0.9" fill="none">';
-        $text = '';
-        for ($i = 0; $i < count($breakpoints) - 1; $i++) {
-            $spanM = $breakpoints[$i + 1] - $breakpoints[$i];
-            if ($spanM < 0.1) {
-                continue;
-            }
-            [, $y1] = $toPx(0.0, $breakpoints[$i]);
-            [, $y2] = $toPx(0.0, $breakpoints[$i + 1]);
-            $out .= '<line x1="' . $this->num($x) . '" y1="' . $this->num($y1) . '" x2="' . $this->num($x) . '" y2="' . $this->num($y2) . '" marker-start="url(#ar-s)" marker-end="url(#ar-e)"/>'
-                . ($this->planStyle->isFunda ? '' : '<line x1="' . $this->num($x - 5) . '" y1="' . $this->num($y1) . '" x2="' . $this->num($x + 5) . '" y2="' . $this->num($y1) . '"/>'
-                . '<line x1="' . $this->num($x - 5) . '" y1="' . $this->num($y2) . '" x2="' . $this->num($x + 5) . '" y2="' . $this->num($y2) . '"/>');
-            $midY = ($y1 + $y2) / 2;
-            $labelX = $labelRight ? $x + 14 : $x - 6;
-            $text .= '<text x="' . $this->num($labelX) . '" y="' . $this->num($midY) . '" font-size="10" fill="' . self::TEXT . '" text-anchor="middle" transform="rotate(-90 ' . $this->num($labelX) . ' ' . $this->num($midY) . ')">' . $this->esc(UnitFormatter::length($spanM, $unit)) . '</text>';
-        }
-        $out .= '</g>' . $text;
-        return $out;
     }
 
     private function compassArrowSvg(float $headingDeg, float $cx, float $cy): string
@@ -1013,19 +912,7 @@ SVG;
         return $this->wrapSvg($canvasWidth, $canvasHeight, $body);
     }
 
-    private function dedupValues(array $vals): array
-    {
-        sort($vals);
-        $out = [];
-        foreach ($vals as $v) {
-            if ($out === [] || abs($v - end($out)) > self::TILE_BREAKPOINT_MERGE_M) {
-                $out[] = $v;
-            }
-        }
-        return $out;
-    }
-
-    private function tileDimensionChainsSvg(array $room, array $tile, float $rotation, string $unit): string
+    private function tileDimensionChainsSvg(array $room, float $rotation, string $unit): string
     {
         $cosR = cos($rotation);
         $sinR = sin($rotation);
@@ -1033,79 +920,62 @@ SVG;
         foreach ($room['outline_m'] as [$mx, $mz]) {
             $rotated[] = [$mx * $cosR - $mz * $sinR, $mx * $sinR + $mz * $cosR];
         }
-        $xs = array_column($rotated, 0);
-        $zs = array_column($rotated, 1);
-        if ($xs === [] || $zs === []) return '';
-        $minLocalX = min($xs);
-        $minLocalZ = min($zs);
-        $openEdges = $room['open_edges'] ?? [];
-        $xBreak = $this->dedupValues(DimensionRuns::forOutline($rotated, 0, $openEdges, 'min'));
-        $xBreakBottom = $this->dedupValues(DimensionRuns::forOutline($rotated, 0, $openEdges, 'max'));
-        $zBreak = $this->dedupValues(DimensionRuns::forOutline($rotated, 1, $openEdges, 'min'));
-        $zBreakRight = $this->dedupValues(DimensionRuns::forOutline($rotated, 1, $openEdges, 'max'));
-        if (count($xBreak) < 2 || count($zBreak) < 2 || count($xBreakBottom) < 2 || count($zBreakRight) < 2) return '';
-
+        if (count($rotated) < 3) {
+            return '';
+        }
+        $minLocalX = min(array_column($rotated, 0));
+        $minLocalZ = min(array_column($rotated, 1));
         $toPx = fn (float $rx, float $rz): array => [
-            self::TILE_PADDING + (int) round(($rx - $minLocalX) * self::PX_PER_M),
-            self::TILE_PADDING + (int) round(($rz - $minLocalZ) * self::PX_PER_M),
+            self::TILE_PADDING + ($rx - $minLocalX) * self::PX_PER_M,
+            self::TILE_PADDING + ($rz - $minLocalZ) * self::PX_PER_M,
         ];
-        $chainOffset = 14;
-        $topY = self::TILE_PADDING - $chainOffset;
-        $bottomY = $tile['height'] - self::LABEL_HEIGHT - self::TILE_PADDING + $chainOffset;
-        $leftX = self::TILE_PADDING - $chainOffset;
-        $rightX = $tile['width'] - self::TILE_PADDING + $chainOffset;
+        $lines = DimensionLayout::lines([['points' => $rotated, 'skip' => array_flip($room['open_edges'] ?? [])]], self::MIN_DIMENSION_SPAN_PX / self::PX_PER_M);
+        return $this->dimensionLinesSvg($lines, $toPx, $unit);
+    }
 
-        $out = '<g stroke="#1a1a1a" stroke-width="0.9" fill="none">';
-        $labels = '';
-
-        $prev = null;
-        foreach ($xBreak as $xv) {
-            [$px] = $toPx($xv, $zBreak[0]);
-            if ($prev !== null) {
-                $out .= '<line x1="' . $prev[0] . '" y1="' . $topY . '" x2="' . $px . '" y2="' . $topY . '" marker-start="url(#ar-s)" marker-end="url(#ar-e)"/>';
-                $labels .= '<text x="' . intval(($prev[0] + $px) / 2) . '" y="' . ($topY - 4) . '" font-size="9" fill="#1a1a1a" text-anchor="middle">' . $this->esc(UnitFormatter::length($xv - $prev[1], $unit)) . '</text>';
+    private function dimensionLinesSvg(array $lines, callable $toPx, string $unit): string
+    {
+        $color = $this->planStyle->isFunda ? self::FUNDA_INK : self::SUBTEXT;
+        $wallPx = FloorPlanPalette::wallThicknessM($this->planStyle->isFunda, false) * self::PX_PER_M;
+        $out = '<g class="dims" stroke="' . $color . '" stroke-width="1" font-size="10" fill="' . $color . '" text-anchor="middle" dominant-baseline="middle">';
+        foreach ($lines as $line) {
+            [$ax, $ay] = $toPx((float) $line['a'][0], (float) $line['a'][1]);
+            [$bx, $by] = $toPx((float) $line['b'][0], (float) $line['b'][1]);
+            [$nx, $ny] = $line['normal'];
+            $offset = $wallPx + self::DIMENSION_OFFSET_PX + $line['tier'] * self::TOTAL_ROW_PX;
+            $x1 = $ax + $nx * $offset;
+            $y1 = $ay + $ny * $offset;
+            $x2 = $bx + $nx * $offset;
+            $y2 = $by + $ny * $offset;
+            $length = hypot($x2 - $x1, $y2 - $y1);
+            if ($length < self::MIN_DIMENSION_SPAN_PX) {
+                continue;
             }
-            $out .= '<line x1="' . $px . '" y1="' . ($topY - 5) . '" x2="' . $px . '" y2="' . ($topY + 5) . '"/>';
-            $prev = [$px, $xv];
-        }
-
-        $prev = null;
-        foreach ($xBreakBottom as $xv) {
-            [$px] = $toPx($xv, $zBreak[0]);
-            if ($prev !== null) {
-                $out .= '<line x1="' . $prev[0] . '" y1="' . $bottomY . '" x2="' . $px . '" y2="' . $bottomY . '" marker-start="url(#ar-s)" marker-end="url(#ar-e)"/>';
-                $labels .= '<text x="' . intval(($prev[0] + $px) / 2) . '" y="' . ($bottomY + 11) . '" font-size="9" fill="#1a1a1a" text-anchor="middle">' . $this->esc(UnitFormatter::length($xv - $prev[1], $unit)) . '</text>';
+            $out .= '<line x1="' . $this->num($x1) . '" y1="' . $this->num($y1) . '" x2="' . $this->num($x2) . '" y2="' . $this->num($y2) . '" marker-start="url(#ar-s)" marker-end="url(#ar-e)"/>';
+            $label = UnitFormatter::length((float) $line['meters'], $unit);
+            if ($line['total'] !== null) {
+                $named = ExportLanguage::t($line['total'] === 'width' ? 'Total width' : 'Total depth') . ' ' . $label;
+                if (mb_strlen($named, 'UTF-8') * 10 * 0.6 + 16 <= $length) {
+                    $label = $named;
+                }
             }
-            $out .= '<line x1="' . $px . '" y1="' . ($bottomY - 5) . '" x2="' . $px . '" y2="' . ($bottomY + 5) . '"/>';
-            $prev = [$px, $xv];
-        }
-
-        $prev = null;
-        foreach ($zBreak as $zv) {
-            [, $py] = $toPx($xBreak[0], $zv);
-            if ($prev !== null) {
-                $out .= '<line x1="' . $leftX . '" y1="' . $prev[0] . '" x2="' . $leftX . '" y2="' . $py . '" marker-start="url(#ar-s)" marker-end="url(#ar-e)"/>';
-                $midY = intval(($prev[0] + $py) / 2);
-                $labels .= '<text x="' . ($leftX - 2) . '" y="' . $midY . '" font-size="9" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 ' . ($leftX - 2) . ' ' . $midY . ')">' . $this->esc(UnitFormatter::length($zv - $prev[1], $unit)) . '</text>';
+            $shift = 0.0;
+            $textWidth = mb_strlen($label, 'UTF-8') * 10 * 0.55;
+            if ($textWidth > $length && $line['place'] !== 'middle') {
+                $shift = (($length + $textWidth) / 2 + 6) * ($line['place'] === 'first' ? -1 : 1);
             }
-            $out .= '<line x1="' . ($leftX - 5) . '" y1="' . $py . '" x2="' . ($leftX + 5) . '" y2="' . $py . '"/>';
-            $prev = [$py, $zv];
-        }
-
-        $prev = null;
-        foreach ($zBreakRight as $zv) {
-            [, $py] = $toPx($xBreak[0], $zv);
-            if ($prev !== null) {
-                $out .= '<line x1="' . $rightX . '" y1="' . $prev[0] . '" x2="' . $rightX . '" y2="' . $py . '" marker-start="url(#ar-s)" marker-end="url(#ar-e)"/>';
-                $midY = intval(($prev[0] + $py) / 2);
-                $labels .= '<text x="' . ($rightX + 2) . '" y="' . $midY . '" font-size="9" fill="#1a1a1a" text-anchor="middle" transform="rotate(-90 ' . ($rightX + 2) . ' ' . $midY . ')">' . $this->esc(UnitFormatter::length($zv - $prev[1], $unit)) . '</text>';
+            $x = ($x1 + $x2) / 2 + $nx * 9 + ($x2 - $x1) / $length * $shift;
+            $y = ($y1 + $y2) / 2 + $ny * 9 + ($y2 - $y1) / $length * $shift;
+            $deg = rad2deg(atan2($y2 - $y1, $x2 - $x1));
+            if ($deg > 90) {
+                $deg -= 180;
             }
-            $out .= '<line x1="' . ($rightX - 5) . '" y1="' . $py . '" x2="' . ($rightX + 5) . '" y2="' . $py . '"/>';
-            $prev = [$py, $zv];
+            if ($deg <= -90) {
+                $deg += 180;
+            }
+            $out .= '<text x="' . $this->num($x) . '" y="' . $this->num($y) . '" stroke="none"' . ($line['total'] !== null ? ' font-weight="600"' : '') . ' transform="rotate(' . $this->num($deg) . ' ' . $this->num($x) . ' ' . $this->num($y) . ')">' . $this->esc($label) . '</text>';
         }
-
-        $out .= '</g>';
-        return $out . $labels;
+        return $out . '</g>';
     }
 
     private function roomTileSvg(array $room, array $tile, string $unit, int $fallbackIndex): string
@@ -1136,7 +1006,7 @@ SVG;
         $identityPose = ['originX' => 0.0, 'originZ' => 0.0, 'rotationRad' => 0.0];
 
         $labels = '';
-        $out = $this->planStyle->isFunda ? '' : '<rect x="0" y="0" width="' . $tile['width'] . '" height="' . ($tile['height'] - self::LABEL_HEIGHT) . '" fill="url(#grid)"/>';
+        $out = '';
         $out .= $this->roomFillSvg($room['outline_m'], $identityPose, $toPx, $fill, $room['room_id'] ?? null);
         $out .= $this->objectsSvg($room, $identityPose, $toPx, $labels);
         $walls = $this->roomWallsSvg($room['outline_m'], $identityPose, $toPx, FloorPlanPalette::withOpenEdges([], $room));
@@ -1148,11 +1018,7 @@ SVG;
             $out .= $this->compassArrowSvg($headingDeg - rad2deg($rotation), $tile['width'] - 26, 26);
         }
 
-        if ($this->planStyle->isFunda) {
-            $out .= $this->tileDimensionChainsSvg($room, $tile, $rotation, $unit);
-        } else {
-            $out .= $this->wallLengthLabelsSvg($room['outline_m'], $identityPose, $toPx, $unit, FloorPlanPalette::withOpenEdges([], $room));
-        }
+        $out .= $this->tileDimensionChainsSvg($room, $rotation, $unit);
         $out .= $labels;
 
         if ($this->planStyle->isFunda) {
@@ -1217,7 +1083,7 @@ SVG;
 
         $isFunda = $this->planStyle->isFunda;
         $headerHeight = $isFunda ? 20 : self::HEADER_HEIGHT + (count($subLines) - 1) * 15;
-        $dimGutter = 34;
+        $dimGutter = 72;
         $topGutter = $headerHeight + $dimGutter;
         $drawingWidth = (int) round(($maxX - $minX) * self::PX_PER_M);
         $drawingHeight = (int) round(($maxZ - $minZ) * self::PX_PER_M);
@@ -1256,25 +1122,9 @@ SVG;
         $body = '';
         if (!$isFunda) {
             $body .= $this->headerSvg(ExportLanguage::t('Vuuro Scan: fused floor plan (rooms captured together)'), $subLines, $canvasWidth);
-            $body .= '<rect x="' . $originPxX . '" y="' . $originPxY . '" width="' . $drawingWidth . '" height="' . $drawingHeight . '" fill="url(#grid)"/>';
         }
 
-        $dimY = $headerHeight + 14;
-        $xBreakpoints = DimensionRuns::forFusedSide($rooms, $poses, $fusion['edgeTiers'], 0, 'min');
-        if (count($xBreakpoints) < 2) { $xBreakpoints = $this->dimensionChainBreakpoints($rooms, $poses, 0); }
-        $body .= $this->horizontalDimensionChainSvg($xBreakpoints, $dimY, $toPx, $unit);
-
-        $dimX = $planLeft + 14;
-        $zBreakpoints = DimensionRuns::forFusedSide($rooms, $poses, $fusion['edgeTiers'], 1, 'min');
-        if (count($zBreakpoints) < 2) { $zBreakpoints = $this->dimensionChainBreakpoints($rooms, $poses, 1); }
-        $body .= $this->verticalDimensionChainSvg($zBreakpoints, $dimX, $toPx, $unit);
-
-        $xBreakpointsBottom = DimensionRuns::forFusedSide($rooms, $poses, $fusion['edgeTiers'], 0, 'max');
-        if (count($xBreakpointsBottom) < 2) { $xBreakpointsBottom = $xBreakpoints; }
-        $body .= $this->horizontalDimensionChainSvg($xBreakpointsBottom, $originPxY + $drawingHeight + $dimGutter - 14, $toPx, $unit, true);
-        $zBreakpointsRight = DimensionRuns::forFusedSide($rooms, $poses, $fusion['edgeTiers'], 1, 'max');
-        if (count($zBreakpointsRight) < 2) { $zBreakpointsRight = $zBreakpoints; }
-        $body .= $this->verticalDimensionChainSvg($zBreakpointsRight, $originPxX + $drawingWidth + $labelPadding + $dimGutter - 14, $toPx, $unit, true);
+        $body .= $this->dimensionLinesSvg(DimensionLayout::fused($rooms, $poses, $fusion['edgeTiers'], self::MIN_DIMENSION_SPAN_PX / self::PX_PER_M), $toPx, $unit);
 
         $edgeTiers = $fusion['edgeTiers'];
 

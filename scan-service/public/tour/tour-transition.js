@@ -307,8 +307,22 @@
     return out;
   }
 
+  function withoutRepeatedCorners(points) {
+    var kept = [];
+    points.forEach(function (p) {
+      var last = kept[kept.length - 1];
+      if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 0.0005) {
+        kept.push(p);
+      }
+    });
+    if (kept.length > 1 && Math.hypot(kept[0][0] - kept[kept.length - 1][0], kept[0][1] - kept[kept.length - 1][1]) <= 0.0005) {
+      kept.pop();
+    }
+    return kept.length >= 3 ? kept : points;
+  }
+
   function roomMesh(gl, room) {
-    var poly = room.outline;
+    var poly = withoutRepeatedCorners(room.outline);
     var h = room.height;
     var data = [];
     function v(x, y, z, shade) { data.push(x, y, z, shade); }

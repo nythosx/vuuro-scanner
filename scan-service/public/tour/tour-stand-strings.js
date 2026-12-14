@@ -28,7 +28,8 @@
       hint_dollhouse_walk: 'Drag to rotate, scroll to zoom. Tap a circle on the floor to step inside.',
       spot_label: '{room} 360 spot {number}',
       hint_plan_walk: 'Tap a numbered spot to step inside, or a room to see its photos.',
-      no_spot_that_way: 'No 360 spot in that direction yet.'
+      no_spot_that_way: 'No 360 spot in that direction yet.',
+      measure_no_wall: 'No scanned wall there to measure to.'
     },
     nl: {
       toggle_photos: 'Foto\u2019s',
@@ -56,7 +57,8 @@
       hint_dollhouse_walk: 'Sleep om te draaien, scroll om te zoomen. Tik op een cirkel op de vloer om naar binnen te stappen.',
       spot_label: '{room} 360\u00b0-plek {number}',
       hint_plan_walk: 'Tik op een genummerd punt om naar binnen te stappen, of op een ruimte voor de foto\u2019s.',
-      no_spot_that_way: 'Er is nog geen 360\u00b0-plek in die richting.'
+      no_spot_that_way: 'Er is nog geen 360\u00b0-plek in die richting.',
+      measure_no_wall: 'Daar is geen gescande muur om tot te meten.'
     }
   };
 

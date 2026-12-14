@@ -121,20 +121,9 @@ final class RoomPhotoCaptureCoordinator: ObservableObject {
         self.floorY = room.floors.first.map { Double($0.transform.columns.3.y) }
         self.sendsPose = room.floors.count == 1
         if let floor = room.floors.first {
-            let transform = floor.transform
-            let corners = floor.polygonCorners
-            if corners.isEmpty {
-                self.outlineMinXZ = .zero
-                self.outlineLocal = []
-            } else {
-                let worldCorners = corners.map { transform * simd_float4($0, 1) }
-                let minX = worldCorners.map { $0.x }.min() ?? 0
-                let minZ = worldCorners.map { $0.z }.min() ?? 0
-                self.outlineMinXZ = SIMD2<Double>(Double(minX), Double(minZ))
-                self.outlineLocal = worldCorners.map {
-                    CGPoint(x: Double($0.x) - Double(minX), y: Double($0.z) - Double(minZ))
-                }
-            }
+            let frame = Self.outlineFrame(transform: floor.transform, dimensions: floor.dimensions, polygonCorners: floor.polygonCorners)
+            self.outlineMinXZ = frame.minXZ
+            self.outlineLocal = frame.local
         } else {
             self.outlineMinXZ = .zero
             self.outlineLocal = []
@@ -199,6 +188,14 @@ final class RoomPhotoCaptureCoordinator: ObservableObject {
         let fz = -Double(t.columns.2.z)
         let relative = atan2(fx * dz - fz * dx, fx * dx + fz * dz) * 180 / .pi
         return (sqrt(dx * dx + dz * dz), relative)
+    }
+
+    static func outlineFrame(transform: simd_float4x4, dimensions: simd_float3, polygonCorners: [simd_float3]) -> (minXZ: SIMD2<Double>, local: [CGPoint]) {
+        let world = CapturedRoomExporter.worldCorners(transform: transform, dimensions: dimensions, polygonCorners: polygonCorners)
+        guard !world.isEmpty else { return (.zero, []) }
+        let minX = world.map { $0[0] }.min() ?? 0
+        let minZ = world.map { $0[2] }.min() ?? 0
+        return (SIMD2<Double>(minX, minZ), world.map { CGPoint(x: $0[0] - minX, y: $0[2] - minZ) })
     }
 
     static func isDark(ambientIntensity: Double, wasDark: Bool) -> Bool {

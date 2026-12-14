@@ -17,6 +17,8 @@ final class ExportLanguage
         'Vuuro Scan: indicative per-room floor plan sheet' => 'Vuuro Scan: indicatieve plattegrond per ruimte',
         'Room shapes accurate individually; rooms are not laid out relative to each other.' => 'De vorm per ruimte klopt; de ruimtes staan niet op hun onderlinge plek.',
         'Total indicative area: %s across %d room(s)' => 'Totale indicatieve oppervlakte: %s over %d ruimte(s)',
+        'Total width' => 'Totale breedte',
+        'Total depth' => 'Totale diepte',
         'Vuuro Scan - fused floor plan (rooms captured together in one visit)' => 'Vuuro Scan - samengevoegde plattegrond (ruimtes in één bezoek gescand)',
         'Vuuro Scan: fused floor plan (rooms captured together)' => 'Vuuro Scan: samengevoegde plattegrond (ruimtes samen gescand)',
         'Room positions relative to each other, not independently verified beyond this capture (see docs/proposals/multi-room-fusion.md).' => 'Onderlinge positie van de ruimtes, niet los gecontroleerd buiten deze scan.',

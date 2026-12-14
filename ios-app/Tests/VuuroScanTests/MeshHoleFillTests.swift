@@ -213,4 +213,35 @@ final class MeshHoleFillTests: XCTestCase {
         XCTAssertEqual(result.skips.smallPiece, 1)
         XCTAssertEqual(result.kept, MeshHoleFill.keptFaces(vertices: vertices, faces: faces, classes: nil, near: near, size: size, minPiece: 2))
     }
+
+    func testTheFillIsWorkedOutOncePerCaptureAndKeepsOnlyTheLatestCaptures() {
+        let cache = MeshHoleFill.LoadCache()
+        let piece = MeshHoleFill.Piece(vertices: [0, 0, 0, 1, 0, 0, 0, 0, 1], normals: [], faces: [0, 1, 2], classes: [0])
+        XCTAssertNil(cache.value(for: "a"))
+        cache.store(piece, for: "a")
+        cache.store(nil, for: "b")
+        XCTAssertEqual(cache.value(for: "a")??.faceCount, 1)
+        XCTAssertNotNil(cache.value(for: "b"))
+        XCTAssertNil(cache.value(for: "b") ?? piece)
+        cache.store(piece, for: "c")
+        XCTAssertNil(cache.value(for: "a"))
+        XCTAssertNotNil(cache.value(for: "c"))
+    }
+
+    func testTheCacheKeyChangesWhenTheFillIsBuiltAgain() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            do { try FileManager.default.removeItem(at: folder) } catch { XCTFail("\(error)") }
+        }
+        let index = folder.appendingPathComponent("anchors.json")
+        try Data("{}".utf8).write(to: index)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000)], ofItemAtPath: index.path)
+        let first = try XCTUnwrap(MeshHoleFill.cacheKey(captureURL: folder, indexURL: index, existingFaces: 10))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 2_000)], ofItemAtPath: index.path)
+        let second = try XCTUnwrap(MeshHoleFill.cacheKey(captureURL: folder, indexURL: index, existingFaces: 10))
+        XCTAssertNotEqual(first, second)
+        XCTAssertNotEqual(second, MeshHoleFill.cacheKey(captureURL: folder, indexURL: index, existingFaces: 11))
+        XCTAssertNil(MeshHoleFill.cacheKey(captureURL: folder, indexURL: folder.appendingPathComponent("missing.json"), existingFaces: 10))
+    }
 }

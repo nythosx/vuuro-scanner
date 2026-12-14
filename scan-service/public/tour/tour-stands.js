@@ -1611,6 +1611,7 @@
       var wall = wallHit(origin, dirH);
       surface = {
         kind: 'wall',
+        guessed: !wall,
         t: (wall ? wall.t : DEFAULT_WALL_DISTANCE_M) / hLen,
         normal: wall ? [wall.normal[0], 0, wall.normal[1]] : [-dirH[0], 0, -dirH[1]]
       };
@@ -1644,6 +1645,7 @@
     state.cursor.style.transform = ellipseTransform(e);
     state.hit = {
       kind: surface.kind,
+      guessed: surface.guessed === true,
       bearing: Math.atan2(d[0], -d[2]) * 180 / Math.PI,
       pitch: -Math.asin(Math.max(-1, Math.min(1, d[1]))) * 180 / Math.PI,
       point: [origin[0] + point[0], origin[1] + point[2]],
@@ -1655,6 +1657,10 @@
     var hit = state.hit;
     if (!hit) return;
     if (state.measuring) {
+      if (hit.guessed) {
+        showToast(window.TourStandStrings.t('measure_no_wall'));
+        return;
+      }
       if (state.measurePoints.length >= 2) state.measurePoints = [];
       state.measurePoints.push(hit.point3);
       drawMeasure();

@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 require __DIR__ . '/../src/autoload.php';
 
+use VuuroScan\Export\DimensionLayout;
 use VuuroScan\Export\DimensionRuns;
+use VuuroScan\Export\ExportLanguage;
+use VuuroScan\Export\FloorPlanImageRenderer;
 use VuuroScan\Export\FloorPlanSvgRenderer;
 
 $failures = [];
@@ -158,10 +161,50 @@ $fusedPlan['rooms'] = [
     $fusedRoom('Hall', [[0, 0], [2, 0], [2, 2.5], [0, 2.5]], [0.0, 4.12]),
 ];
 $fusedSvg = (new FloorPlanSvgRenderer())->render($fusedPlan, 'fused');
-dr_check('the fused plan dimensions the top side', str_contains($fusedSvg, '>8.00 m<'));
-dr_check('the fused plan dimensions the left side', str_contains($fusedSvg, '>6.50 m<'));
-dr_check('the fused plan dimensions the bottom side per wall', str_contains($fusedSvg, '>2.00 m<'));
-dr_check('the fused plan dimensions the right side per wall', str_contains($fusedSvg, '>1.00 m<') && str_contains($fusedSvg, '>2.50 m<'));
+dr_check('the fused plan names the total width', str_contains($fusedSvg, '>Total width 8.00 m<'));
+dr_check('the fused plan names the total depth', str_contains($fusedSvg, '>Total depth 6.50 m<'));
+dr_check('the fused plan dimensions the bottom side per wall', str_contains($fusedSvg, '>2.00 m<') && str_contains($fusedSvg, '>3.00 m<'));
+dr_check('the fused plan dimensions the right side per wall', str_contains($fusedSvg, '>2.50 m<'));
+$dimsGroup = preg_match('/<g class="dims".*?<\/g>/s', $fusedSvg, $dimsMatch) === 1 ? $dimsMatch[0] : '';
+dr_check('the fused plan draws arrows on every dimension line', substr_count($dimsGroup, '<line') >= 8 && substr_count($dimsGroup, '<line') === substr_count($dimsGroup, 'marker-start="url(#ar-s)" marker-end="url(#ar-e)"'), (string) substr_count($dimsGroup, '<line'));
+
+echo "== Walkthrough dimension layout ==
+";
+$summary = static fn (array $lines): array => array_map(static fn (array $l): string => $l['tier'] . ':' . number_format($l['meters'], 2) . ($l['total'] !== null ? ':' . $l['total'] : ''), $lines);
+$rect = $summary(DimensionLayout::lines([['points' => [[0, 0], [4, 0], [4, 3], [0, 3]]]]));
+dr_check('a plain rectangle gets one line per side and no total', $rect === ['0:4.00', '0:4.00', '0:3.00', '0:3.00'], json_encode($rect));
+$ell = $summary(DimensionLayout::lines([['points' => [[0, 0], [2, 0], [2, 1], [4, 1], [4, 3], [0, 3]]]]));
+dr_check('a stepped side gets its parts and a total width on the outer row', in_array('1:4.00:width', $ell, true) && count(array_keys($ell, '0:2.00', true)) === 3, json_encode($ell));
+dr_check('a stepped side gets a total depth on the outer row', in_array('1:3.00:depth', $ell, true), json_encode($ell));
+$collinear = $summary(DimensionLayout::lines([['points' => $attic]]));
+dr_check('points along one straight wall give one dimension', in_array('0:8.88', $collinear, true) && !in_array('0:2.30', $collinear, true) && !in_array('1:8.88:width', $collinear, true), json_encode($collinear));
+$diagonal = $summary(DimensionLayout::lines([['points' => [[0, 0], [4, 0], [4, 3], [1, 3], [0, 2]]]]));
+dr_check('a slanted wall is measured along the wall', in_array('0:1.41', $diagonal, true), json_encode($diagonal));
+$tiny = $summary(DimensionLayout::lines([['points' => [[0, 0], [0.2, 0], [0.2, 0.2], [4, 0.2], [4, 3], [0, 3]]]]));
+dr_check('a wall part under 0.30 m gets no line of its own', !in_array('0:0.20', $tiny, true), json_encode($tiny));
+$open = $summary(DimensionLayout::lines([['points' => [[0, 0], [4, 0], [4, 3], [0, 3]], 'skip' => [0 => true]]]));
+dr_check('an open side gets no dimension', count($open) === 3, json_encode($open));
+$normals = array_map(static fn (array $l): array => $l['normal'], DimensionLayout::lines([['points' => [[0, 0], [0, 3], [4, 3], [4, 0]]]]));
+dr_check('lines sit outside the room whichever way the outline runs', in_array([0.0, -1.0], $normals, true) && in_array([1.0, 0.0], $normals, true), json_encode($normals));
+
+$shortStep = DimensionLayout::lines([['points' => [[0, 0], [4, 0], [4, 3], [0.37, 3], [0.37, 2.6], [0, 2.6]]]], 10 / 60);
+dr_check('a short wall part still gets its own line with arrows', in_array('0:0.37', $summary($shortStep), true) && in_array('0:0.40', $summary($shortStep), true), json_encode($summary($shortStep)));
+$places = array_map(static fn (array $l): string => $l['place'], array_values(array_filter($shortStep, static fn (array $l): bool => $l['normal'] === [0.0, 1.0] && $l['tier'] === 0)));
+dr_check('the parts of one side know which is first and last', $places === ['first', 'last'], json_encode($places));
+
+$twoRooms = DimensionLayout::lines([['points' => [[0, 0], [3.9, 0], [3.9, 3], [0, 3]]], ['points' => [[4.1, 0], [8.0, 0], [8.0, 3], [4.1, 3]]]]);
+$bottomParts = array_values(array_map(static fn (array $l): string => sprintf('%.2f', $l['meters']), array_filter($twoRooms, static fn (array $l): bool => $l['normal'] === [0.0, -1.0] && $l['tier'] === 0)));
+dr_check('two rooms 0.2 m apart each keep their own 3.90 m width', $bottomParts === ['3.90', '3.90'], json_encode($bottomParts));
+
+$stepPlan = $plan;
+$stepPlan['rooms'][0]['outline_m'] = [[0, 0], [2, 0], [2, 1], [4, 1], [4, 3], [0, 3]];
+$stepPlan['rooms'][0]['bounding_dimensions_m'] = ['width_m' => 4.0, 'length_m' => 3.0];
+$stepSvg = (new FloorPlanSvgRenderer())->render($stepPlan);
+dr_check('the room tile SVG names the total width with arrows', str_contains($stepSvg, '>Total width 4.00 m<') && str_contains($stepSvg, 'marker-end="url(#ar-e)"'));
+$png = (new FloorPlanImageRenderer())->render($stepPlan);
+dr_check('the room tile PNG still renders with dimension lines', str_starts_with($png, "\x89PNG"));
+$nlSvg = ExportLanguage::run('nl', static fn (): string => (new FloorPlanSvgRenderer())->render($stepPlan));
+dr_check('the Dutch plan says Totale breedte', str_contains($nlSvg, '>Totale breedte 4,00 m<') || str_contains($nlSvg, '>Totale breedte 4.00 m<'), (string) (preg_match('/Totale[^<]*/', $nlSvg, $mm) ? $mm[0] : 'none'));
 
 echo "\n$checks check(s), " . count($failures) . " failure(s).\n";
 if ($failures !== []) {

@@ -163,10 +163,20 @@ final class RoomPlanSimulatorAdapter
 
     private static function roomLocalOutline(array $points, float $minX, float $minZ): array
     {
-        return array_map(
+        $local = array_map(
             static fn (array $p) => [round($p[0] - $minX, 3), round($p[1] - $minZ, 3)],
             $points
         );
+        $kept = [];
+        foreach ($local as $point) {
+            if ($kept === [] || $point !== $kept[count($kept) - 1]) {
+                $kept[] = $point;
+            }
+        }
+        if (count($kept) > 1 && $kept[0] === $kept[count($kept) - 1]) {
+            array_pop($kept);
+        }
+        return count($kept) >= 3 ? $kept : $local;
     }
 
 

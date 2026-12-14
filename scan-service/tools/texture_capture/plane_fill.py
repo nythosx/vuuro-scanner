@@ -51,6 +51,29 @@ def load_boxes(capture):
 ROOM_MARK_MIN_AREA = 0.25
 
 
+def floor_label_point(x, z):
+    cross = x * np.roll(z, -1) - np.roll(x, -1) * z
+    twice = float(np.sum(cross))
+    if abs(twice) < 1e-9:
+        return float(x.mean()), float(z.mean())
+    cx = float(np.sum((x + np.roll(x, -1)) * cross)) / (3 * twice)
+    cz = float(np.sum((z + np.roll(z, -1)) * cross)) / (3 * twice)
+    polygon = np.stack([x, z], axis=1)
+    if inside_polygon(np.array([[cx, cz]]), polygon)[0]:
+        return cx, cz
+    crossings = []
+    for i in range(len(x)):
+        x1, z1, x2, z2 = x[i], z[i], x[(i + 1) % len(x)], z[(i + 1) % len(x)]
+        if (z1 > cz) != (z2 > cz):
+            crossings.append(float(x1 + (cz - z1) * (x2 - x1) / (z2 - z1)))
+    crossings.sort()
+    spans = [(crossings[i], crossings[i + 1]) for i in range(0, len(crossings) - 1, 2)]
+    if not spans:
+        return float(x.mean()), float(z.mean())
+    start, end = max(spans, key=lambda span: span[1] - span[0])
+    return (start + end) / 2, cz
+
+
 def room_marks(boxes):
     marks = []
     for box in boxes:
@@ -68,8 +91,9 @@ def room_marks(boxes):
         if area < ROOM_MARK_MIN_AREA:
             continue
         lower, upper = points.min(axis=0), points.max(axis=0)
+        cx, cz = floor_label_point(x, z)
         marks.append({
-            "center": [round(float(v), 4) for v in points.mean(axis=0)],
+            "center": [round(cx, 4), round(float(points[:, 1].mean()), 4), round(cz, 4)],
             "area_m2": round(area, 4),
             "width_m": round(float(upper[0] - lower[0]), 4),
             "length_m": round(float(upper[2] - lower[2]), 4),

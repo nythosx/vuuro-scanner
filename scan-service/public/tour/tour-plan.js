@@ -11,7 +11,7 @@
   var STAND_RADIUS_PX = 12;
   var selectedFloor = null;
   var ROTATE_GAIN = 1.2;
-  var MIN_DIMENSION_EDGE_PX = 36;
+  var MIN_DIMENSION_SPAN_PX = 10;
   var COLLINEAR_DEG = 4;
   var DIM_GUTTER_PX = 70;
   var TITLE_PX = 66;
@@ -37,6 +37,7 @@
   var OPENING_WIDTH_M = 0.7;
   var DIMENSION_AXIS_DEG = 8;
   var DIMENSION_MERGE_M = 0.25;
+  var DIMENSION_SAME_CORNER_M = 0.005;
   var DIMENSION_MIN_SPAN_M = 0.3;
   var DIMENSION_OFFSET_PX = 14;
   var FILLS = { living: '#f2d3a8', bed: '#f7c98f', wet: '#c8dcef', circ: '#fbe3c7', utility: '#cfcfcf' };
@@ -87,6 +88,7 @@
       var minLocalX = Math.min.apply(null, xs);
       var width = Math.max.apply(null, xs) - minLocalX;
       var ox, oz;
+      var lined = false;
       var pose = planPose(room);
       var origin = room.structure_origin_m;
       var hasOrigin = Array.isArray(origin) && origin.length === 2 && isFinite(Number(origin[0])) && isFinite(Number(origin[1]));
@@ -99,6 +101,7 @@
       } else {
         ox = cursorX;
         oz = 0;
+        lined = true;
         cursorX += width + GAP_M;
       }
       var place = pose
@@ -115,7 +118,7 @@
           };
         })(ox, oz);
       var points = outline.map(place);
-      placed.push({ index: i, room: room, points: points, ox: ox, oz: oz, place: place });
+      placed.push({ index: i, room: room, points: points, ox: ox, oz: oz, place: place, lined: lined });
     }
     return straightened(placed);
   }
@@ -198,7 +201,7 @@
       var place = function (p) {
         return turn(item.place(p));
       };
-      return { index: item.index, room: item.room, points: item.points.map(turn), ox: item.ox, oz: item.oz, place: place };
+      return { index: item.index, room: item.room, points: item.points.map(turn), ox: item.ox, oz: item.oz, place: place, lined: item.lined };
     });
   }
 
@@ -872,6 +875,21 @@
   }
 
   function dimensionChains(placed, shared, aligned, alignedToPx, bounds, scale) {
+    var group = svgNode('g', {});
+    group.classList.add('tour-plan-dims');
+    var together = placed.filter(function (item) { return !item.lined; });
+    var clusters = placed.filter(function (item) { return item.lined; }).map(function (item) { return [item]; });
+    if (together.length > 0) {
+      clusters.unshift(together);
+    }
+    clusters.forEach(function (items) {
+      var clusterBounds = boundsOf(items.map(function (item) { return { points: item.points.map(aligned) }; }));
+      group.appendChild(sideDimensions(items, shared, aligned, alignedToPx, clusterBounds, scale));
+    });
+    return group;
+  }
+
+  function sideDimensions(placed, shared, aligned, alignedToPx, bounds, scale) {
     var offsetPx = EXTERIOR_WALL_M / 2 * scale + DIMENSION_OFFSET_PX;
     var fontPx = 10 * Math.max(0.85, Math.min(1.3, scale / 60));
     var group = svgNode('g', {});
@@ -898,23 +916,29 @@
       });
     });
 
-    function draw(a, b, normal, distance, meters, totalLabel) {
+    function draw(a, b, normal, distance, meters, totalLabel, place) {
       var a1 = [a[0] + normal[0] * distance, a[1] + normal[1] * distance];
       var b1 = [b[0] + normal[0] * distance, b[1] + normal[1] * distance];
-      if (Math.hypot(b1[0] - a1[0], b1[1] - a1[1]) < MIN_DIMENSION_EDGE_PX) {
+      var length = Math.hypot(b1[0] - a1[0], b1[1] - a1[1]);
+      if (length < MIN_DIMENSION_SPAN_PX) {
         return false;
       }
       var line = svgNode('line', { x1: a1[0].toFixed(1), y1: a1[1].toFixed(1), x2: b1[0].toFixed(1), y2: b1[1].toFixed(1), 'marker-start': 'url(#tour-plan-arrow-start)', 'marker-end': 'url(#tour-plan-arrow-end)' });
       line.classList.add('tour-plan-dim-line');
       group.appendChild(line);
-      var x = (a1[0] + b1[0]) / 2 + normal[0] * (fontPx * 0.9);
-      var y = (a1[1] + b1[1]) / 2 + normal[1] * (fontPx * 0.9);
+      var value = formatMeters(meters);
+      var shift = 0;
+      var textWidth = value.length * fontPx * 0.55;
+      if (!totalLabel && textWidth > length && place !== 'middle') {
+        shift = ((length + textWidth) / 2 + 6) * (place === 'first' ? -1 : 1);
+      }
+      var x = (a1[0] + b1[0]) / 2 + normal[0] * (fontPx * 0.9) + (b1[0] - a1[0]) / length * shift;
+      var y = (a1[1] + b1[1]) / 2 + normal[1] * (fontPx * 0.9) + (b1[1] - a1[1]) / length * shift;
       var deg = Math.atan2(b1[1] - a1[1], b1[0] - a1[0]) * 180 / Math.PI;
       if (deg > 90) deg -= 180;
       if (deg <= -90) deg += 180;
       var text = svgNode('text', { x: x.toFixed(1), y: y.toFixed(1), 'font-size': fontPx.toFixed(1), 'text-anchor': 'middle', 'dominant-baseline': 'middle', transform: 'rotate(' + deg.toFixed(1) + ' ' + x.toFixed(1) + ' ' + y.toFixed(1) + ')' });
       text.classList.add('tour-plan-dim');
-      var value = formatMeters(meters);
       if (totalLabel) {
         var named = window.TourStrings.t(Math.abs(b1[0] - a1[0]) >= Math.abs(b1[1] - a1[1]) ? 'plan_total_width' : 'plan_total_depth') + ' ' + value;
         if (named.length * fontPx * 0.6 + 16 <= Math.hypot(b1[0] - a1[0], b1[1] - a1[1])) {
@@ -947,17 +971,22 @@
         return;
       }
       var normal = pxNormal(spec.point(breakpoints[0]), spec.out);
-      var drawn = [];
+      var parts = [];
       for (var i = 0; i < breakpoints.length - 1; i++) {
         var span = breakpoints[i + 1] - breakpoints[i];
         var middle = (breakpoints[i] + breakpoints[i + 1]) / 2;
         if (span < DIMENSION_MIN_SPAN_M || !spans.some(function (pair) { return middle > Math.min(pair[0], pair[1]) && middle < Math.max(pair[0], pair[1]); })) {
           continue;
         }
-        if (draw(alignedToPx(spec.point(breakpoints[i])), alignedToPx(spec.point(breakpoints[i + 1])), normal, offsetPx, span)) {
-          drawn.push(breakpoints[i], breakpoints[i + 1]);
-        }
+        parts.push([breakpoints[i], breakpoints[i + 1]]);
       }
+      var drawn = [];
+      parts.forEach(function (part, index) {
+        var place = parts.length === 1 ? 'only' : (index === 0 ? 'first' : (index === parts.length - 1 ? 'last' : 'middle'));
+        if (draw(alignedToPx(spec.point(part[0])), alignedToPx(spec.point(part[1])), normal, offsetPx, part[1] - part[0], false, place)) {
+          drawn.push(part[0], part[1]);
+        }
+      });
       var all = [].concat.apply([], spans);
       var start = Math.min.apply(null, all);
       var end = Math.max.apply(null, all);
@@ -980,7 +1009,7 @@
     var sorted = values.filter(function (v) { return isFinite(v); }).sort(function (a, b) { return a - b; });
     var merged = [];
     sorted.forEach(function (v) {
-      if (merged.length === 0 || v - merged[merged.length - 1] > DIMENSION_MERGE_M) {
+      if (merged.length === 0 || v - merged[merged.length - 1] > DIMENSION_SAME_CORNER_M) {
         merged.push(v);
       }
     });

@@ -559,6 +559,11 @@ $sizedObjects = array_column($sized['rooms'][0]['objects'], null, 'object_id');
 t_check('object yawDeg is normalised to 0-360 as yaw_deg', ($sizedObjects['o1']['yaw_deg'] ?? null) === 270.0);
 t_check('an object without yawDeg has no yaw_deg', !array_key_exists('yaw_deg', $sizedObjects['o2']));
 
+echo "== Repeated corners leave the outline ==\n";
+$dupRaw = ['floors' => [['identifier' => 'D1', 'confidence' => 'high', 'polygonCorners' => [[0, 0, 0], [4, 0, 0], [4, 0, 0], [4, 0, 1], [2, 0, 1], [2, 0, 3], [0, 0, 3], [0, 0, 0]]]]];
+$dupOutline = $adapter->adapt($dupRaw, $identity)['rooms'][0]['outline_m'];
+t_check('a repeated corner and a closing corner are dropped from outline_m', count($dupOutline) === 6, json_encode($dupOutline));
+
 echo count($failures) . " failure(s) out of $checks check(s).\n";
 if ($failures !== []) {
     fwrite(STDERR, "\nTEST VERDICT: RED\n");

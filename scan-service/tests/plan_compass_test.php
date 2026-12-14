@@ -68,6 +68,17 @@ foreach ([[0.0, 0.0], [90.0, 270.0], [180.0, 180.0], [270.0, 90.0]] as [$heading
     c_check("facing $heading at the start: north points $expectedRotation deg clockwise from up", $rotation !== null && abs($rotation - $expectedRotation) < 0.1, "got " . var_export($rotation, true));
 }
 
+echo "\n== Room size in the room's own frame ==\n";
+foreach ([30, 45, -20] as $deg) {
+    $t = deg2rad($deg);
+    $turned = array_map(static fn (array $p) => [$p[0] * cos($t) - $p[1] * sin($t) + 2, 0, $p[0] * sin($t) + $p[1] * cos($t) - 1], [[0, 0], [4, 0], [4, 3], [0, 3]]);
+    $plan = (new RoomPlanSimulatorAdapter())->adapt(['floors' => [['identifier' => 'F1', 'confidence' => 'high', 'polygonCorners' => $turned]]], $identity);
+    $size = TileOrientation::sizeFor($plan['rooms'][0]['outline_m']);
+    c_check("a 4 x 3 m room turned $deg deg reports 4.00 x 3.00", $size !== null && abs(max($size) - 4.0) < 0.01 && abs(min($size) - 3.0) < 0.01, json_encode($size));
+}
+$lSize = TileOrientation::sizeFor([[0, 0], [4, 0], [4, 1], [2, 1], [2, 3], [0, 3]]);
+c_check('an L-shaped room keeps its 4.00 x 3.00 outer size', abs($lSize[0] - 4.0) < 0.01 && abs($lSize[1] - 3.0) < 0.01, json_encode($lSize));
+
 echo "\n" . count($failures) . " failure(s) out of $checks check(s).\n";
 if ($failures !== []) {
     fwrite(STDERR, "\nTEST VERDICT: RED\n");

@@ -460,9 +460,56 @@ enum LidarModelGlb {
             guard area.isFinite, area >= minimumRoomAreaM2 else { return nil }
             let lower = points.reduce(SIMD3<Float>(repeating: .greatestFiniteMagnitude)) { simd_min($0, $1) }
             let upper = points.reduce(SIMD3<Float>(repeating: -.greatestFiniteMagnitude)) { simd_max($0, $1) }
-            let center = points.reduce(SIMD3<Float>.zero, +) / Float(points.count)
+            let mean = points.reduce(SIMD3<Float>.zero, +) / Float(points.count)
+            let middle = floorLabelPoint(points.map { SIMD2<Float>($0.x, $0.z) }) ?? SIMD2<Float>(mean.x, mean.z)
+            let center = SIMD3<Float>(middle.x, mean.y, middle.y)
             return RoomMark(center: center, areaM2: area, widthM: upper.x - lower.x, lengthM: upper.z - lower.z)
         }
+    }
+
+    static func floorLabelPoint(_ polygon: [SIMD2<Float>]) -> SIMD2<Float>? {
+        guard polygon.count >= 3 else { return nil }
+        var twice: Float = 0
+        var sumX: Float = 0
+        var sumZ: Float = 0
+        for index in polygon.indices {
+            let a = polygon[index]
+            let b = polygon[(index + 1) % polygon.count]
+            let cross = a.x * b.y - b.x * a.y
+            twice += cross
+            sumX += (a.x + b.x) * cross
+            sumZ += (a.y + b.y) * cross
+        }
+        guard abs(twice) > 1e-6 else { return nil }
+        let centroid = SIMD2<Float>(sumX / (3 * twice), sumZ / (3 * twice))
+        var crossings: [Float] = []
+        for index in polygon.indices {
+            let a = polygon[index]
+            let b = polygon[(index + 1) % polygon.count]
+            if (a.y > centroid.y) != (b.y > centroid.y) {
+                crossings.append(a.x + (centroid.y - a.y) * (b.x - a.x) / (b.y - a.y))
+            }
+        }
+        crossings.sort()
+        var best: (start: Float, end: Float)?
+        var inside = false
+        var pairIndex = 0
+        while pairIndex + 1 < crossings.count {
+            let start = crossings[pairIndex]
+            let end = crossings[pairIndex + 1]
+            if centroid.x > start && centroid.x < end {
+                inside = true
+            }
+            if best.map({ end - start > $0.end - $0.start }) ?? true {
+                best = (start: start, end: end)
+            }
+            pairIndex += 2
+        }
+        if inside {
+            return centroid
+        }
+        guard let widest = best else { return nil }
+        return SIMD2<Float>((widest.start + widest.end) / 2, centroid.y)
     }
 
     private static func finite(_ value: SIMD3<Float>) -> Bool {

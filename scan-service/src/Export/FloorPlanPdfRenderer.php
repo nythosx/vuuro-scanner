@@ -337,8 +337,9 @@ final class FloorPlanPdfRenderer
     private function roomDescriptionLines(array $room, array $floorPlan, string $unit, FloorPlanStyle $planStyle): array
     {
         $lines = [];
-        $width = $room['bounding_dimensions_m']['width_m'] ?? null;
-        $length = $room['bounding_dimensions_m']['length_m'] ?? null;
+        $ownSize = TileOrientation::sizeFor($room['outline_m'] ?? []);
+        $width = $ownSize[0] ?? $room['bounding_dimensions_m']['width_m'] ?? null;
+        $length = $ownSize[1] ?? $room['bounding_dimensions_m']['length_m'] ?? null;
         $size = ($width !== null && $length !== null)
             ? ExportLanguage::t('   Size: %s x %s', UnitFormatter::length((float) $width, $unit), UnitFormatter::length((float) $length, $unit))
             : '';

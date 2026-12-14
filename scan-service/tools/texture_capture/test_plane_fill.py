@@ -249,6 +249,17 @@ class PlaneFillTests(unittest.TestCase):
         vertices, faces, classes, report, *_ = plane_fill.plane_fill(np.concatenate([floor, steps]), [FLOOR])
         self.assertLess(report["floor_cells_filled"], 80)
 
+    def test_a_room_mark_sits_at_the_middle_of_the_floor_not_the_mean_of_its_corners(self):
+        corners = [[0, 0, 0], [6, 0, 0], [6, 0, 1], [1, 0, 1], [1, 0, 6], [0, 0, 6]]
+        mark = plane_fill.room_marks([{"kind": "floor", "corners": corners}])[0]
+        point = np.array([[mark["center"][0], mark["center"][2]]])
+        polygon = np.array([[c[0], c[2]] for c in corners], dtype=np.float64)
+        self.assertTrue(plane_fill.inside_polygon(point, polygon)[0], mark["center"])
+
+    def test_a_room_mark_of_a_rectangle_is_its_centre(self):
+        mark = plane_fill.room_marks([{"kind": "floor", "corners": [[0, -1, 0], [4, -1, 0], [4, -1, 3], [2, -1, 3], [0, -1, 3]]}])[0]
+        self.assertEqual(mark["center"], [2.0, -1.0, 1.5])
+
 
 if __name__ == "__main__":
     unittest.main()

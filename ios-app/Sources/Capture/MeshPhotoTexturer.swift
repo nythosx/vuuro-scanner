@@ -227,7 +227,11 @@ enum MeshPhotoTexturer {
         var (visible, bestCamera) = visibility(corners: corners, faceTotal: faceTotal, words: words, cameras: cameras, monitor: monitor)
         monitor.endStage("visibility")
         if stopped() { return .failure(CancellationError()) }
-        let limit = streaming ? meshLimit(faces: faceTotal) : textureLimit(faces: faceTotal, available: Int(os_proc_available_memory()))
+        let thermal = ProcessInfo.processInfo.thermalState
+        let limit = streaming ? meshLimit(faces: faceTotal) : textureLimit(faces: faceTotal, available: Int(os_proc_available_memory()), thermal: thermal)
+        if !streaming, thermal == .fair {
+            DiagnosticsLog.shared.record("Photo model: the phone is warm, so it uses at most \(limit) photos", category: .state)
+        }
         let kept = choosePhotos(visible: visible, cameras: cameras.count, words: words, limit: limit, steadiness: candidates.map { steadiness(motionDegPerS: $0.motionDegPerS, blurPx: $0.blurPx) }, bestCamera: bestCamera, minBest: max(minBestFaces, faceTotal / 2000))
         bestCamera = []
         guard !kept.isEmpty else {
@@ -434,11 +438,16 @@ enum MeshPhotoTexturer {
         return size.width * size.height
     }
 
-    static func textureLimit(faces: Int, available: Int) -> Int {
+    static func textureLimit(faces: Int, available: Int, thermal: ProcessInfo.ThermalState = .nominal) -> Int {
         let byMesh = meshLimit(faces: faces)
-        guard available > 0 else { return byMesh }
-        let byMemory = max(0, available - 2 * minAvailableMemoryBytes) / bytesPerTexture
-        return max(1, min(byMesh, byMemory))
+        let limit: Int
+        if available > 0 {
+            let byMemory = max(0, available - 2 * minAvailableMemoryBytes) / bytesPerTexture
+            limit = max(1, min(byMesh, byMemory))
+        } else {
+            limit = byMesh
+        }
+        return thermal == .fair ? max(1, limit / 2) : limit
     }
 
     static func choosePhotos(visible: [UInt64], cameras: Int, words: Int, limit: Int, steadiness: [Float] = [], bestCamera: [Int32], minBest: Int) -> [Int] {

@@ -251,10 +251,60 @@ enum MeshHoleFill {
         return Piece(vertices: outVertices, normals: outNormals, faces: outFaces, classes: outClasses)
     }
 
+    final class LoadCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [(key: String, piece: Piece?)] = []
+        static let keep = 2
+
+        func value(for key: String) -> Piece?? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = entries.first(where: { $0.key == key }) else { return nil }
+            return .some(entry.piece)
+        }
+
+        func store(_ piece: Piece?, for key: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            entries.removeAll { $0.key == key }
+            entries.append((key: key, piece: piece))
+            if entries.count > Self.keep {
+                entries.removeFirst(entries.count - Self.keep)
+            }
+        }
+    }
+
+    static let loadCache = LoadCache()
+
+    static func cacheKey(captureURL: URL, indexURL: URL, existingFaces: Int) -> String? {
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: indexURL.path)
+        } catch {
+            DiagnosticsLog.shared.record("Mesh holes: the fill date could not be read, so the fill is worked out again: \(error.localizedDescription)", category: .state)
+            return nil
+        }
+        guard let modified = attributes[.modificationDate] as? Date else { return nil }
+        return "\(captureURL.standardizedFileURL.path)|\(modified.timeIntervalSince1970)|\(existingFaces)|\(version)"
+    }
+
     static func load(captureURL: URL, existing: [(vertices: Data, vertexCount: Int, faces: Data, faceCount: Int, transform: simd_float4x4)]) throws -> Piece? {
         let fillURL = captureURL.appendingPathComponent(folder, isDirectory: true)
         let indexURL = fillURL.appendingPathComponent("anchors.json")
         guard FileManager.default.fileExists(atPath: indexURL.path) else { return nil }
+        let key = cacheKey(captureURL: captureURL, indexURL: indexURL, existingFaces: existing.reduce(0) { $0 + $1.faceCount })
+        if let key, let cached = loadCache.value(for: key) {
+            DiagnosticsLog.shared.record("Mesh holes: \(cached?.faceCount ?? 0) fill triangles reused from this app session", category: .state)
+            return cached
+        }
+        let piece = try computeLoad(fillURL: fillURL, indexURL: indexURL, existing: existing)
+        if let key {
+            loadCache.store(piece, for: key)
+        }
+        return piece
+    }
+
+    private static func computeLoad(fillURL: URL, indexURL: URL, existing: [(vertices: Data, vertexCount: Int, faces: Data, faceCount: Int, transform: simd_float4x4)]) throws -> Piece? {
         let index = try JSONDecoder().decode(MeshSceneBuilder.AnchorIndex.self, from: Data(contentsOf: indexURL))
         guard let entry = index.anchors.first, entry.vertexCount > 0, entry.faceCount > 0 else { return nil }
         let vertexData = try Data(contentsOf: fillURL.appendingPathComponent("\(entry.fileStem).vertices"))

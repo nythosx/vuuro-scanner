@@ -9665,34 +9665,66 @@
                 }
             }
         },
-        "Cover mirrors and glass": {
+        "Cover mirrors": {
             "localizations": {
                 "en": {
                     "stringUnit": {
                         "state": "translated",
-                        "value": "Cover mirrors and glass"
+                        "value": "Cover mirrors"
                     }
                 },
                 "nl": {
                     "stringUnit": {
                         "state": "translated",
-                        "value": "Dek spiegels en glas af"
+                        "value": "Dek spiegels af"
                     }
                 }
             }
         },
-        "Mirrors show a second room that does not exist, and glass lets the scan pass through. Close the curtain, or tape paper over the mirror before you scan.": {
+        "Mirrors show a second room that does not exist. Tape paper over a mirror, or hang a towel over it, before you scan.": {
             "localizations": {
                 "en": {
                     "stringUnit": {
                         "state": "translated",
-                        "value": "Mirrors show a second room that does not exist, and glass lets the scan pass through. Close the curtain, or tape paper over the mirror before you scan."
+                        "value": "Mirrors show a second room that does not exist. Tape paper over a mirror, or hang a towel over it, before you scan."
                     }
                 },
                 "nl": {
                     "stringUnit": {
                         "state": "translated",
-                        "value": "Spiegels tonen een tweede kamer die niet bestaat en glas laat de scan doorgaan. Sluit het gordijn of plak papier over de spiegel voordat je scant."
+                        "value": "Spiegels tonen een tweede kamer die niet bestaat. Plak papier over een spiegel of hang er een handdoek over voordat je scant."
+                    }
+                }
+            }
+        },
+        "Open curtains and blinds": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Open curtains and blinds"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Open gordijnen en jaloezieën"
+                    }
+                }
+            }
+        },
+        "Push curtains fully to the side and roll blinds up, so the whole window frame is visible. A curtain in front of the glass can make the window come out wider or narrower than it really is.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Push curtains fully to the side and roll blinds up, so the whole window frame is visible. A curtain in front of the glass can make the window come out wider or narrower than it really is."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Schuif gordijnen helemaal opzij en trek jaloezieën omhoog, zodat het hele kozijn zichtbaar is. Een gordijn voor het glas kan het raam breder of smaller laten uitkomen dan het echt is."
                     }
                 }
             }

@@ -686,6 +686,7 @@ var PORTRAIT_MAX_PULL_BACK = 3;
 var LABEL_LIFT_M = 0.1;
 var ROOM_AREA_SLACK_M2 = 0.15;
 var ROOM_AREA_SLACK_SHARE = 0.03;
+var ROOM_POCKET_SHARE = 0.1;
 
 function finiteTriple(value) {
   return Array.isArray(value) && value.length === 3 && value.every(function (v) { return typeof v === 'number' && isFinite(v); });
@@ -731,7 +732,8 @@ function matchRoomLabels(marks, rooms) {
         return;
       }
       var diff = Math.abs(area - mark.area_m2);
-      if (diff > Math.max(ROOM_AREA_SLACK_M2, mark.area_m2 * ROOM_AREA_SLACK_SHARE)) {
+      var slack = Math.max(ROOM_AREA_SLACK_M2, mark.area_m2 * ROOM_AREA_SLACK_SHARE);
+      if (area > mark.area_m2 + slack || area < mark.area_m2 * (1 - ROOM_POCKET_SHARE) - slack) {
         return;
       }
       var score = diff / mark.area_m2;

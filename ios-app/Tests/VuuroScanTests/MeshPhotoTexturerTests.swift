@@ -189,6 +189,9 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 4_000 * 1_048_576), 80)
         XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 1360 * 1_048_576), 40)
         XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 300 * 1_048_576), 1)
+        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 4_000 * 1_048_576, thermal: .fair), 40)
+        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 300 * 1_048_576, thermal: .fair), 1)
+        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 4_000 * 1_048_576, thermal: .nominal), 80)
     }
 
     func testStreamingLimitIgnoresTheMemory() {

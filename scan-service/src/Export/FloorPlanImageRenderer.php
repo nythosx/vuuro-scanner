@@ -9,15 +9,17 @@ use VuuroScan\RoomType;
 final class FloorPlanImageRenderer
 {
     private const WALL_GAP_MERGE_M = 0.35;
-    private const TILE_BREAKPOINT_MERGE_M = 0.15;
     private const SEAM_OVERLAP_M = 0.015;
     private const MAX_OPENING_WALL_DISTANCE_M = 0.6;
     private const PIXELS_PER_METER = 60;
-    private const TILE_PADDING = 34;
+    private const TILE_PADDING = 72;
     private const LABEL_HEIGHT = 80;
     private const TILE_GAP = 32;
     private const MARGIN = 24;
-    private const DIMENSION_GUTTER = 28;
+    private const DIMENSION_GUTTER = 72;
+    private const DIMENSION_OFFSET_PX = 14;
+    private const TOTAL_ROW_PX = 22;
+    private const MIN_DIMENSION_SPAN_PX = 10;
     private const MAX_CANVAS_DIMENSION_PX = 4000;
     private const MAX_GROUPED_CANVAS_HEIGHT_PX = 12000;
     private const MAX_GROUPED_TOTAL_PIXELS = 16000000;
@@ -37,7 +39,6 @@ final class FloorPlanImageRenderer
     private const WINDOW_WIDTH_M = 1.0;
     private const OPENING_WIDTH_M = 0.7;
     private const FOOTER_TEXT = 'Indicative measurements, NEN2580-inspired, not certified. No rights can be derived from this plan.';
-    private const WALL_LABEL_INSET_M = 0.35;
     private const TTF_SIZE = [1 => 9.0, 2 => 10.0, 3 => 12.0, 4 => 14.0, 5 => 17.0];
 
     private function fontPath(): string
@@ -688,7 +689,6 @@ final class FloorPlanImageRenderer
 
         $extraHeaderLines = ($overlapping !== [] ? 1 : 0) + (($label !== null && $label !== '') ? 1 : 0) + 1;
         $headerHeight = self::LABEL_HEIGHT + $extraHeaderLines * 16;
-        $dimensionLineY = self::MARGIN + $headerHeight;
         $topGutter = $headerHeight + self::DIMENSION_GUTTER;
 
         $headerTextWidth = self::MARGIN * 2 + $this->textWidth(5, ExportLanguage::t('Vuuro Scan - fused floor plan (rooms captured together in one visit)'));
@@ -784,20 +784,7 @@ final class FloorPlanImageRenderer
             ];
         };
 
-        $xBreakpoints = DimensionRuns::forFusedSide($rooms, $poses, $fusion['edgeTiers'], 0, 'min');
-        if (count($xBreakpoints) < 2) { $xBreakpoints = $this->dimensionChainBreakpoints($rooms, $poses, 0); }
-        $this->drawHorizontalDimensionChain($image, $xBreakpoints, $dimensionLineY, $toPx, $unit, $dimColor);
-        $zBreakpoints = DimensionRuns::forFusedSide($rooms, $poses, $fusion['edgeTiers'], 1, 'min');
-        if (count($zBreakpoints) < 2) { $zBreakpoints = $this->dimensionChainBreakpoints($rooms, $poses, 1); }
-        $this->drawVerticalDimensionChain($image, $zBreakpoints, $planLeft + 14, $toPx, $unit, $dimColor);
-        $planBottomY = $originPxY + (int) round(($maxZ - $minZ) * self::PIXELS_PER_METER);
-        $planRightX = $originPxX + (int) round(($maxX - $minX) * self::PIXELS_PER_METER);
-        $xBreakpointsBottom = DimensionRuns::forFusedSide($rooms, $poses, $fusion['edgeTiers'], 0, 'max');
-        if (count($xBreakpointsBottom) < 2) { $xBreakpointsBottom = $xBreakpoints; }
-        $this->drawHorizontalDimensionChain($image, $xBreakpointsBottom, $planBottomY + self::DIMENSION_GUTTER, $toPx, $unit, $dimColor, true);
-        $zBreakpointsRight = DimensionRuns::forFusedSide($rooms, $poses, $fusion['edgeTiers'], 1, 'max');
-        if (count($zBreakpointsRight) < 2) { $zBreakpointsRight = $zBreakpoints; }
-        $this->drawVerticalDimensionChain($image, $zBreakpointsRight, $planRightX + $labelPadding + 14, $toPx, $unit, $dimColor, true);
+        $this->drawDimensionLines($image, DimensionLayout::fused($rooms, $poses, $fusion['edgeTiers'], self::MIN_DIMENSION_SPAN_PX / self::PIXELS_PER_METER), $toPx, $unit, $dimColor);
 
         $edgeTiers = $fusion['edgeTiers'];
         $objectLabelDraws = [];
@@ -1308,94 +1295,6 @@ final class FloorPlanImageRenderer
         return [$wallDx, $wallDz, $normalDx, $normalDz, $bestEdgeIndex, $bestDist];
     }
 
-    private function insetTowardCentroid(float $x, float $z, float $centroidX, float $centroidZ, float $insetM): array
-    {
-        $dx = $centroidX - $x;
-        $dz = $centroidZ - $z;
-        $dist = sqrt($dx ** 2 + $dz ** 2);
-        if ($dist < 0.001) {
-            return [$x, $z];
-        }
-        return [$x + ($dx / $dist) * $insetM, $z + ($dz / $dist) * $insetM];
-    }
-
-    private function dimensionChainBreakpoints(array $rooms, array $poses, int $axis): array
-    {
-        $values = [];
-        foreach ($rooms as $i => $room) {
-            $pose = $poses[$i];
-            $min = INF;
-            $max = -INF;
-            foreach ($room['outline_m'] as [$mx, $mz]) {
-                [$wx, $wz] = RoomFusionSolver::transformPoint($pose, $mx, $mz);
-                $v = $axis === 0 ? $wx : $wz;
-                $min = min($min, $v);
-                $max = max($max, $v);
-            }
-            $values[] = $min;
-            $values[] = $max;
-        }
-        sort($values);
-        $breakpoints = [];
-        foreach ($values as $v) {
-            if ($breakpoints === [] || $v - end($breakpoints) > self::WALL_GAP_MERGE_M) {
-                $breakpoints[] = $v;
-            }
-        }
-        return $breakpoints;
-    }
-
-    private function drawHorizontalDimensionChain($image, array $breakpoints, int $y, callable $toPx, string $unit, int $color, bool $labelBelow = false): void
-    {
-        for ($i = 0; $i < count($breakpoints) - 1; $i++) {
-            $spanM = $breakpoints[$i + 1] - $breakpoints[$i];
-            if ($spanM < 0.1) {
-                continue;
-            }
-            [$x1] = $toPx($breakpoints[$i], 0.0);
-            [$x2] = $toPx($breakpoints[$i + 1], 0.0);
-            $this->drawDimensionSegment($image, $x1, $y, $x2, $y, $color);
-            $label = UnitFormatter::length($spanM, $unit);
-            $this->drawText($image, 1, (int) (($x1 + $x2) / 2) - 12, $labelBelow ? $y + 4 : $y - 12, $label, $color);
-        }
-    }
-
-    private function drawVerticalDimensionChain($image, array $breakpoints, int $x, callable $toPx, string $unit, int $color, bool $labelRight = false): void
-    {
-        for ($i = 0; $i < count($breakpoints) - 1; $i++) {
-            $spanM = $breakpoints[$i + 1] - $breakpoints[$i];
-            if ($spanM < 0.1) {
-                continue;
-            }
-            [, $y1] = $toPx(0.0, $breakpoints[$i]);
-            [, $y2] = $toPx(0.0, $breakpoints[$i + 1]);
-            $this->drawDimensionSegment($image, $x, $y1, $x, $y2, $color);
-            $label = UnitFormatter::length($spanM, $unit);
-            $this->drawTextUp($image, 1, $labelRight ? $x + 3 : $x - 14, (int) (($y1 + $y2) / 2) + 20, $label, $color);
-        }
-    }
-
-    private function drawWallLengths($image, array $outlineM, array $pose, callable $toPx, int $color, string $unit, array $roomEdgeTiers): void
-    {
-        $n = count($outlineM);
-        if ($n === 0) {
-            return;
-        }
-        $centroidX = array_sum(array_column($outlineM, 0)) / $n;
-        $centroidZ = array_sum(array_column($outlineM, 1)) / $n;
-        foreach (DimensionRuns::straightWalls($outlineM, $roomEdgeTiers) as $wall) {
-            [$ax, $az] = $wall['a'];
-            [$bx, $bz] = $wall['b'];
-            $lengthM = $wall['length'];
-            $midX = ($ax + $bx) / 2;
-            $midZ = ($az + $bz) / 2;
-            [$midX, $midZ] = $this->insetTowardCentroid($midX, $midZ, $centroidX, $centroidZ, -self::WALL_LABEL_INSET_M);
-            [$wx, $wz] = RoomFusionSolver::transformPoint($pose, $midX, $midZ);
-            [$px, $py] = $toPx($wx, $wz);
-            $this->drawText($image, 1, $px - 10, $py - 5, UnitFormatter::length($lengthM, $unit), $color);
-        }
-    }
-
     private function footerCanvasWidth(): int
     {
         return self::MARGIN * 2 + $this->textWidth(self::FONT_SMALL, ExportLanguage::t(self::FOOTER_TEXT));
@@ -1447,85 +1346,88 @@ final class FloorPlanImageRenderer
         foreach ($room['outline_m'] as [$mx, $mz]) {
             $rotated[] = [$mx * $cosR - $mz * $sinR, $mx * $sinR + $mz * $cosR];
         }
-        $xs = array_column($rotated, 0);
-        $zs = array_column($rotated, 1);
-        if ($xs === [] || $zs === []) return;
-        $minLocalX = min($xs);
-        $minLocalZ = min($zs);
-        $openEdges = $room['open_edges'] ?? [];
-        $xBreak = $this->dedupValues(DimensionRuns::forOutline($rotated, 0, $openEdges, 'min'));
-        $xBreakBottom = $this->dedupValues(DimensionRuns::forOutline($rotated, 0, $openEdges, 'max'));
-        $zBreak = $this->dedupValues(DimensionRuns::forOutline($rotated, 1, $openEdges, 'min'));
-        $zBreakRight = $this->dedupValues(DimensionRuns::forOutline($rotated, 1, $openEdges, 'max'));
-        if (count($xBreak) < 2 || count($zBreak) < 2 || count($xBreakBottom) < 2 || count($zBreakRight) < 2) return;
-
+        if (count($rotated) < 3) {
+            return;
+        }
+        $minLocalX = min(array_column($rotated, 0));
+        $minLocalZ = min(array_column($rotated, 1));
         $toPx = fn (float $rx, float $rz): array => [
             $originX + self::TILE_PADDING + (int) round(($rx - $minLocalX) * self::PIXELS_PER_METER),
             $originY + self::TILE_PADDING + (int) round(($rz - $minLocalZ) * self::PIXELS_PER_METER),
         ];
-        $chainOffset = 14;
-        $topY = $originY + self::TILE_PADDING - $chainOffset;
-        $bottomY = $originY + $tile['height'] - self::LABEL_HEIGHT - self::TILE_PADDING + $chainOffset;
-        $leftX = $originX + self::TILE_PADDING - $chainOffset;
-        $rightX = $originX + $tile['width'] - self::TILE_PADDING + $chainOffset;
+        $lines = DimensionLayout::lines([['points' => $rotated, 'skip' => array_flip($room['open_edges'] ?? [])]], self::MIN_DIMENSION_SPAN_PX / self::PIXELS_PER_METER);
+        $this->drawDimensionLines($image, $lines, $toPx, $unit, $color);
+    }
 
-        $prev = null;
-        foreach ($xBreak as $xv) {
-            [$px] = $toPx($xv, $zBreak[0]);
-            if ($prev !== null) {
-                $this->drawDimensionSegment($image, $prev[0], $topY, $px, $topY, $color);
-                $label = UnitFormatter::length($xv - $prev[1], $unit);
-                $w = $this->textWidth(1, $label);
-                $this->drawText($image, 1, intval(($prev[0] + $px) / 2) - intval($w / 2), $topY - 14, $label, $color);
+    private function drawDimensionLines($image, array $lines, callable $toPx, string $unit, int $color): void
+    {
+        foreach ($lines as $line) {
+            [$ax, $ay] = $toPx((float) $line['a'][0], (float) $line['a'][1]);
+            [$bx, $by] = $toPx((float) $line['b'][0], (float) $line['b'][1]);
+            [$nx, $ny] = $line['normal'];
+            $offset = FloorPlanPalette::wallThicknessM($this->planStyle->isFunda, false) * self::PIXELS_PER_METER + self::DIMENSION_OFFSET_PX + $line['tier'] * self::TOTAL_ROW_PX;
+            $x1 = $ax + $nx * $offset;
+            $y1 = $ay + $ny * $offset;
+            $x2 = $bx + $nx * $offset;
+            $y2 = $by + $ny * $offset;
+            $length = hypot($x2 - $x1, $y2 - $y1);
+            if ($length < self::MIN_DIMENSION_SPAN_PX) {
+                continue;
             }
-            $prev = [$px, $xv];
-        }
-
-        $prev = null;
-        foreach ($xBreakBottom as $xv) {
-            [$px] = $toPx($xv, $zBreak[0]);
-            if ($prev !== null) {
-                $this->drawDimensionSegment($image, $prev[0], $bottomY, $px, $bottomY, $color);
-                $label = UnitFormatter::length($xv - $prev[1], $unit);
-                $w = $this->textWidth(1, $label);
-                $this->drawText($image, 1, intval(($prev[0] + $px) / 2) - intval($w / 2), $bottomY + 4, $label, $color);
+            imageline($image, (int) round($x1), (int) round($y1), (int) round($x2), (int) round($y2), $color);
+            $this->drawArrowHead($image, $x1, $y1, $x2, $y2, $color);
+            $this->drawArrowHead($image, $x2, $y2, $x1, $y1, $color);
+            $label = UnitFormatter::length((float) $line['meters'], $unit);
+            if ($line['total'] !== null) {
+                $named = ExportLanguage::t($line['total'] === 'width' ? 'Total width' : 'Total depth') . ' ' . $label;
+                if ($this->textWidth(1, $named) + 16 <= $length) {
+                    $label = $named;
+                }
             }
-            $prev = [$px, $xv];
-        }
-
-        $prev = null;
-        foreach ($zBreak as $zv) {
-            [, $py] = $toPx($xBreak[0], $zv);
-            if ($prev !== null) {
-                $this->drawDimensionSegment($image, $leftX, $prev[0], $leftX, $py, $color);
-                $label = UnitFormatter::length($zv - $prev[1], $unit);
-                $this->drawTextUp($image, 1, $leftX - 13, intval(($prev[0] + $py) / 2) + 12, $label, $color);
+            $shift = 0.0;
+            $textWidth = $this->textWidth(1, $label);
+            if ($textWidth > $length && $line['place'] !== 'middle') {
+                $shift = ($length + $textWidth) / 2 + 6;
+                if ($line['place'] === 'first') {
+                    $shift = -$shift;
+                }
             }
-            $prev = [$py, $zv];
-        }
-
-        $prev = null;
-        foreach ($zBreakRight as $zv) {
-            [, $py] = $toPx($xBreak[0], $zv);
-            if ($prev !== null) {
-                $this->drawDimensionSegment($image, $rightX, $prev[0], $rightX, $py, $color);
-                $label = UnitFormatter::length($zv - $prev[1], $unit);
-                $this->drawTextUp($image, 1, $rightX + 3, intval(($prev[0] + $py) / 2) + 12, $label, $color);
-            }
-            $prev = [$py, $zv];
+            $this->drawAlongLine($image, $x1, $y1, $x2, $y2, $nx, $ny, $label, $color, $line['total'] !== null, $shift);
         }
     }
 
-    private function dedupValues(array $vals): array
+    private function drawAlongLine($image, float $x1, float $y1, float $x2, float $y2, float $nx, float $ny, string $text, int $color, bool $bold, float $shift = 0.0): void
     {
-        sort($vals);
-        $out = [];
-        foreach ($vals as $v) {
-            if ($out === [] || abs($v - end($out)) > self::TILE_BREAKPOINT_MERGE_M) {
-                $out[] = $v;
-            }
+        $span = hypot($x2 - $x1, $y2 - $y1);
+        if ($span > 0) {
+            $ux = ($x2 - $x1) / $span;
+            $uy = ($y2 - $y1) / $span;
+            $x1 += $ux * $shift;
+            $y1 += $uy * $shift;
+            $x2 += $ux * $shift;
+            $y2 += $uy * $shift;
         }
-        return $out;
+        $theta = atan2($y2 - $y1, $x2 - $x1);
+        if ($theta > M_PI / 2 + 1e-9) {
+            $theta -= M_PI;
+        } elseif ($theta <= -M_PI / 2 + 1e-9) {
+            $theta += M_PI;
+        }
+        $size = self::TTF_SIZE[1];
+        $box = imagettfbbox($size, 0, $this->fontPath(), $text);
+        $width = (float) ($box[2] - $box[0]);
+        $height = (float) ($box[1] - $box[7]);
+        $dir = [cos($theta), sin($theta)];
+        $down = [-$dir[1], $dir[0]];
+        $cx = ($x1 + $x2) / 2 + $nx * ($height * 0.5 + 4);
+        $cy = ($y1 + $y2) / 2 + $ny * ($height * 0.5 + 4);
+        $sx = $cx - $dir[0] * $width / 2 + $down[0] * $height * 0.35;
+        $sy = $cy - $dir[1] * $width / 2 + $down[1] * $height * 0.35;
+        $angle = -rad2deg($theta);
+        imagettftext($image, $size, $angle, (int) round($sx), (int) round($sy), $color, $this->fontPath(), $text);
+        if ($bold) {
+            imagettftext($image, $size, $angle, (int) round($sx + $dir[0]), (int) round($sy + $dir[1]), $color, $this->fontPath(), $text);
+        }
     }
 
     private function drawRoomTile($image, array $room, int $originX, int $originY, int $fill, int $wallColor, int $text, int $subtext, int $doorColor, int $windowColor, int $otherOpeningColor, int $walkPathColor, int $objectColor, string $unit = UnitFormatter::METRIC): void
@@ -1569,12 +1471,8 @@ final class FloorPlanImageRenderer
         $this->drawRoomWalls($image, $room['outline_m'], $identityPose, $tileToPx, FloorPlanPalette::withOpenEdges([], $room), $wallColor);
         $this->drawWalkPath($image, $room, $identityPose, $tileToPx, $walkPathColor);
         $this->drawOpenings($image, $room, $identityPose, $tileToPx, $doorColor, $windowColor, $otherOpeningColor, []);
-        if ($this->planStyle->isFunda) {
-            $tile = $this->tileGeometry($room, $this->planStyle->orientation);
-            $this->drawTileDimensionChains($image, $room, $tile, $originX, $originY, $rotation, $unit, $text);
-        } else {
-            $this->drawWallLengths($image, $room['outline_m'], $identityPose, $tileToPx, $subtext, $unit, FloorPlanPalette::withOpenEdges([], $room));
-        }
+        $tile = $this->tileGeometry($room, $this->planStyle->orientation);
+        $this->drawTileDimensionChains($image, $room, $tile, $originX, $originY, $rotation, $unit, $this->planStyle->isFunda ? $text : $subtext);
         foreach ($labelDraws as $draw) {
             $draw();
         }
@@ -1586,8 +1484,7 @@ final class FloorPlanImageRenderer
             return;
         }
         $drawnHeightM = $zs === [] ? $room['bounding_dimensions_m']['length_m'] : max($zs) - min($zs);
-        $labelY = $originY + self::TILE_PADDING + (int) round($drawnHeightM * self::PIXELS_PER_METER)
-            + (int) round(self::WALL_LABEL_INSET_M * self::PIXELS_PER_METER) + 14;
+        $labelY = $originY + self::TILE_PADDING * 2 + (int) round($drawnHeightM * self::PIXELS_PER_METER) + 10;
         $this->drawText($image, 4, $originX + self::TILE_PADDING, $labelY, $this->printable($this->displayLabel($room)), $text);
         if (!$this->planStyle->showMetrics) {
             return;

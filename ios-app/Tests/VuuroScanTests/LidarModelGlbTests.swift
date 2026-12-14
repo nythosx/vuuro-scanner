@@ -282,6 +282,15 @@ final class LidarModelGlbTests: XCTestCase {
         XCTAssertEqual(simd_distance(marks.first?.center ?? .zero, SIMD3<Float>(2, 0.1, 1.5)), 0, accuracy: 1e-5)
     }
 
+    func testARoomMarkOfAnLShapedRoomSitsOnItsFloor() throws {
+        let corners: [[Float]] = [[0, 0, 0], [6, 0, 0], [6, 0, 1], [1, 0, 1], [1, 0, 6], [0, 0, 6]]
+        let floor = LidarRoomBox(kind: "floor", category: "floor", transform: Array(repeating: 0, count: 16), dimensions: [6, 0, 6], corners: corners)
+        let mark = try XCTUnwrap(LidarModelGlb.roomMarks(from: [floor]).first)
+        let onLongArm = mark.center.z < 1 && mark.center.x > 0 && mark.center.x < 6
+        let onShortArm = mark.center.x < 1 && mark.center.z > 0 && mark.center.z < 6
+        XCTAssertTrue(onLongArm || onShortArm, "\(mark.center)")
+    }
+
     func testAGroupWithoutAPhotoGetsGreyAndNoImage() throws {
         let encoded = try LidarModelGlb.encode(parts: [part(shift: .zero)], images: [nil]).get()
         XCTAssertEqual(encoded.photos, 0)
