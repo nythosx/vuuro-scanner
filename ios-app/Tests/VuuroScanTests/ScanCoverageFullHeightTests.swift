@@ -52,4 +52,34 @@ final class ScanCoverageFullHeightTests: XCTestCase {
         let withLowClutter = ScanCoverageGrid.wallTops(for: [wall], wallTop: field(1.8), otherTop: field(0.5), ceilingLow: [:], floorY: 0)
         XCTAssertEqual(withLowClutter.map(\.seen), [false, false, false, false])
     }
+
+    func testOnlyUnclassifiedSidesFromLowToTheCeilingStandInForTheWallTop() {
+        let key = ScanCoverageGrid.cell(SIMD2<Float>(0.1, 0.1))
+        let shelf = otherTops([side(0.3), side(0.4), side(2.4), side(2.45)])
+        XCTAssertEqual(shelf[key], 2.4)
+        let ceilingLight = otherTops([side(2.3), side(2.4), side(2.45)])
+        XCTAssertNil(ceilingLight[key])
+        let flatOnly = otherTops([flat(0.3), flat(0.4), flat(2.4), flat(2.45)])
+        XCTAssertNil(flatOnly[key])
+    }
+
+    func testAWallTopIsNotSeenFromACeilingLightAlone() {
+        let wall = ScanCoverageWall(start: SIMD2<Float>(0, 0), end: SIMD2<Float>(2, 0), topY: 2.5)
+        let light = ScanCoverageGrid.tallOtherTops(top: field(2.45), low: field(2.3))
+        let strips = ScanCoverageGrid.wallTops(for: [wall], wallTop: field(1.8), otherTop: light, ceilingLow: [:], floorY: 0)
+        XCTAssertEqual(strips.map(\.seen), [false, false, false, false])
+    }
+
+    private func side(_ y: Float) -> ScanCoverageFace {
+        ScanCoverageFace(center: SIMD3<Float>(0.1, y, 0.1), normalY: 0, classification: 0)
+    }
+
+    private func flat(_ y: Float) -> ScanCoverageFace {
+        ScanCoverageFace(center: SIMD3<Float>(0.1, y, 0.1), normalY: 1, classification: 0)
+    }
+
+    private func otherTops(_ faces: [ScanCoverageFace]) -> [CoverageCell: Float] {
+        let cells = ScanCoverageGrid.cells(from: faces)
+        return ScanCoverageGrid.tallOtherTops(top: cells.otherTop.compactMapValues { $0.robust }, low: cells.otherLow.compactMapValues { $0.robust })
+    }
 }

@@ -60,6 +60,12 @@ enum RoomNameChoice: Equatable {
     }
 }
 
+enum RoomNamePrompt {
+    static func isNeeded(answered: Bool, confirmation: String?) -> Bool {
+        !answered || confirmation == nil
+    }
+}
+
 enum RoomNamingAction: Identifiable, Equatable {
     case save
     case finish(photos: Bool)

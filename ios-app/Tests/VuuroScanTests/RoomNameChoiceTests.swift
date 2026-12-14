@@ -63,4 +63,11 @@ final class RoomNameChoiceTests: XCTestCase {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(sent)) as? [String: Any])
         XCTAssertEqual(Set(json.keys), ["confirmed"])
     }
+
+    func testNotSureStillAsksForTheRoomNameAfterTheScan() {
+        XCTAssertTrue(RoomNamePrompt.isNeeded(answered: false, confirmation: nil))
+        XCTAssertTrue(RoomNamePrompt.isNeeded(answered: true, confirmation: nil))
+        XCTAssertFalse(RoomNamePrompt.isNeeded(answered: true, confirmation: "bedroom"))
+        XCTAssertFalse(RoomNamePrompt.isNeeded(answered: true, confirmation: "other"))
+    }
 }

@@ -23,6 +23,7 @@ final class DollhouseGltfWriter
     private const WINDOW_SILL_M = 0.9;
     private const WINDOW_HEIGHT_M = 1.2;
     private const OTHER_OPENING_HEIGHT_M = 1.0;
+    private const MIN_MEASURED_OPENING_M = 0.2;
     private const FRAME_POST_M = 0.04;
     private const FRAME_EXTRA_DEPTH_M = 0.03;
     private const DOOR_COLOR = [1.0, 0.51, 0.07, 1.0];
@@ -571,6 +572,32 @@ final class DollhouseGltfWriter
         }
     }
 
+    public static function openingHeightSpan(array $opening, string $category, float $height): array
+    {
+        $color = match ($category) {
+            'door' => self::DOOR_COLOR,
+            'window' => self::WINDOW_COLOR,
+            default => self::OTHER_OPENING_COLOR,
+        };
+        $bottom = $opening['bottom_m'] ?? null;
+        $size = $opening['height_m'] ?? null;
+        if (is_numeric($bottom) && is_numeric($size)) {
+            $y0 = $category === 'window' ? min(max(0.0, (float) $bottom), $height - 0.1) : 0.0;
+            $y1 = min($height, (float) $bottom + (float) $size);
+            if ($y1 - $y0 >= self::MIN_MEASURED_OPENING_M) {
+                return [$y0, $y1, $color];
+            }
+        }
+        if ($category === 'door') {
+            return [0.0, min(self::DOOR_HEIGHT_M, $height), $color];
+        }
+        if ($category === 'window') {
+            $sill = min(self::WINDOW_SILL_M, $height - 0.1);
+            return [$sill, min($sill + self::WINDOW_HEIGHT_M, $height), $color];
+        }
+        return [0.0, min(self::OTHER_OPENING_HEIGHT_M, $height), $color];
+    }
+
     private static function openingSpans(array $a, float $len, float $ux, float $uz, float $height, array $openings): array
     {
         $spans = [];
@@ -602,14 +629,7 @@ final class DollhouseGltfWriter
             if ($t1 - $t0 < 1e-3) {
                 continue;
             }
-            if ($category === 'door') {
-                [$y0, $y1, $color] = [0.0, min(self::DOOR_HEIGHT_M, $height), self::DOOR_COLOR];
-            } elseif ($category === 'window') {
-                $sill = min(self::WINDOW_SILL_M, $height - 0.1);
-                [$y0, $y1, $color] = [$sill, min($sill + self::WINDOW_HEIGHT_M, $height), self::WINDOW_COLOR];
-            } else {
-                [$y0, $y1, $color] = [0.0, min(self::OTHER_OPENING_HEIGHT_M, $height), self::OTHER_OPENING_COLOR];
-            }
+            [$y0, $y1, $color] = self::openingHeightSpan($opening, $category, $height);
             if ($y1 - $y0 < 1e-3) {
                 continue;
             }

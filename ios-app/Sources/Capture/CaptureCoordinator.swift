@@ -20,6 +20,14 @@ struct CaptureLiveStats: Equatable {
         case doors
         case windows
 
+        var logName: String {
+            switch self {
+            case .doorsAndWindows: return "no doors or windows"
+            case .doors: return "no door"
+            case .windows: return "no window"
+            }
+        }
+
         var alertTitle: String {
             switch self {
             case .doorsAndWindows: return vuuroLocalized("No doors or windows found")
@@ -106,6 +114,10 @@ final class CaptureCoordinator: NSObject, ObservableObject {
     private(set) var roomTypeConfirmation: String?
     private(set) var roomTypeConfirmedForGuessType: String?
     private(set) var roomCustomName: String?
+
+    var needsRoomName: Bool {
+        RoomNamePrompt.isNeeded(answered: hasAnsweredRoomType, confirmation: roomTypeConfirmation)
+    }
 
     var roomTypeConfirmationForExport: RoomTypeConfirmation? {
         roomTypeConfirmation.map { RoomTypeConfirmation(value: $0, answeredForGuessType: roomTypeConfirmedForGuessType, customName: roomCustomName) }

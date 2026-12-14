@@ -119,6 +119,30 @@ check('the room keeps the origin the phone measured from', $nookRoom['structure_
 check('the outline stays where it was in the world after the space is closed', min(array_column($nookRoom['outline_m'], 1)), 0.4);
 check('an opening keeps its world place', $nookRoom['openings'][0]['position_m'], [1.5, 3.0]);
 
+$box = static fn (float $x0, float $x1, float $z, float $y0, float $y1): array => ['polygonCorners' => [[$x0, $y0, $z], [$x1, $y0, $z], [$x1, $y1, $z], [$x0, $y1, $z]]];
+$openingCapture = static function (float $floorY, array $windows, array $doors = []) use ($surface): array {
+    return [
+        'floors' => [['identifier' => 'floor-o', 'polygonCorners' => [[0, $floorY, 0], [4, $floorY, 0], [4, $floorY, 3], [0, $floorY, 3]]]],
+        'walls' => [$surface([0, 0], [4, 0]), $surface([4, 0], [4, 3]), $surface([4, 3], [0, 3]), $surface([0, 3], [0, 0])],
+        'doors' => $doors,
+        'windows' => $windows,
+        'openings' => [],
+        'objects' => [],
+    ];
+};
+$heightsOf = static fn (array $opening): array => [$opening['bottom_m'] ?? null, $opening['height_m'] ?? null];
+$high = (new RoomPlanSimulatorAdapter())->adapt($openingCapture(0.0, [$box(1, 2, 0, 1.5, 2.1)]), $identity)['rooms'][0]['openings'];
+check('a high window keeps its measured sill and height', $heightsOf($high[0]), [1.5, 0.6]);
+$below = (new RoomPlanSimulatorAdapter())->adapt($openingCapture(-1.2, [$box(1, 2, 0, -0.3, 0.9)], [$box(2.5, 3.4, 3, -1.2, 1.0)]), $identity)['rooms'][0]['openings'];
+check('a window is measured from the room floor, not from zero', $heightsOf($below[1]), [0.9, 1.2]);
+check('a tall door keeps its measured height', $heightsOf($below[0]), [0.0, 2.2]);
+$flat = (new RoomPlanSimulatorAdapter())->adapt($openingCapture(0.0, [$box(1, 2, 0, 0.0, 0.0)]), $identity)['rooms'][0]['openings'];
+check('an opening without a height leaves bottom_m and height_m out', array_key_exists('bottom_m', $flat[0]) || array_key_exists('height_m', $flat[0]), false);
+$odd = (new RoomPlanSimulatorAdapter())->adapt($openingCapture(0.0, [$box(1, 2, 0, 1.0, 7.0)]), $identity)['rooms'][0]['openings'];
+check('an implausible height is left out', array_key_exists('height_m', $odd[0]), false);
+$noCorners = (new RoomPlanSimulatorAdapter())->adapt($openingCapture(0.0, [['position' => [1.5, 1.2, 0.0]]]), $identity)['rooms'][0]['openings'];
+check('an opening with only a position has no measured height', array_key_exists('height_m', $noCorners[0]), false);
+
 echo "\n";
 echo $failures === 0 ? "TEST VERDICT: GREEN\n" : "$failures failure(s)\nTEST VERDICT: RED\n";
 exit($failures === 0 ? 0 : 1);

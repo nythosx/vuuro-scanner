@@ -54,6 +54,7 @@ struct ScanResultsReportView: View {
     @State private var isExportingUSDZ = false
     @State private var usdzURL: URL?
     @State private var showFullScreen3D = false
+    @State private var hotspotWatch = PromptShowWatch()
     @State private var showTourPreview = false
     @State private var lidarCaptures: [LidarCaptureMatch] = []
     @State private var lidarLookupError: String?
@@ -290,6 +291,7 @@ struct ScanResultsReportView: View {
                 photos: target.photos,
                 onClose: { hotspotPhotoTarget = nil }
             )
+            .onAppear { hotspotWatch.shown("360 photo viewer") }
         }
         .fullScreenCover(isPresented: $showLidarMesh) {
             if let lidarMeshURL {
@@ -325,7 +327,13 @@ struct ScanResultsReportView: View {
                 onHotspotTapped: { photoId in
                     if let photo = floorPlan?.photos360?.first(where: { $0.photoId == photoId }) {
                         showFullScreen3D = false
-                        hotspotPhotoTarget = HotspotPhotoTarget(photo: photo, photos: floorPlan?.photos360 ?? [])
+                        let target = HotspotPhotoTarget(photo: photo, photos: floorPlan?.photos360 ?? [])
+                        DiagnosticsLog.shared.record("360 photo asked from the full screen 3D view", category: .state)
+                        Task { @MainActor in
+                            await GapPromptTiming.waitForAlertToClose()
+                            hotspotPhotoTarget = target
+                            hotspotWatch.asked("360 photo viewer")
+                        }
                     }
                 }
             )

@@ -52,6 +52,7 @@ enum DollhouseConstants {
     static let windowHeightM: Float = 1.2
     static let windowSillM: Float = 0.9
     static let otherOpeningHeightM: Float = 1.0
+    static let minMeasuredOpeningM: Float = 0.2
     static let frameDepthM: Float = 0.06
     static let doorFrameInsetM: Float = 0.04
 }
@@ -720,17 +721,7 @@ struct DollhouseMeshBuilder {
             let t1 = min(length, clampedCenter + width / 2)
             guard t1 > t0 else { continue }
 
-            let span: (y0: Float, y1: Float, layer: DollhouseLayer)
-            switch opening.category {
-            case "door":
-                span = (0, min(DollhouseConstants.doorHeightM, roomHeight), .doors)
-            case "window":
-                let sill = min(DollhouseConstants.windowSillM, roomHeight - 0.1)
-                let top = min(sill + DollhouseConstants.windowHeightM, roomHeight)
-                span = (sill, top, .windows)
-            default:
-                span = (0, min(DollhouseConstants.otherOpeningHeightM, roomHeight), .openings)
-            }
+            let span = openingSpan(category: opening.category, bottomM: opening.bottomM, heightM: opening.heightM, roomHeight: roomHeight)
             guard span.y1 > span.y0 else { continue }
 
             planned.append(PlannedOpening(
@@ -748,6 +739,29 @@ struct DollhouseMeshBuilder {
             ))
         }
         return planned.sorted { $0.t0 < $1.t0 }
+    }
+
+    static func openingSpan(category: String, bottomM: Double?, heightM: Double?, roomHeight: Float) -> (y0: Float, y1: Float, layer: DollhouseLayer) {
+        if let bottomM, let heightM {
+            let y0 = category == "window" ? min(max(0, Float(bottomM)), roomHeight - 0.1) : 0
+            let y1 = min(roomHeight, Float(bottomM + heightM))
+            if y1 - y0 >= DollhouseConstants.minMeasuredOpeningM {
+                switch category {
+                case "door": return (y0, y1, .doors)
+                case "window": return (y0, y1, .windows)
+                default: return (y0, y1, .openings)
+                }
+            }
+        }
+        switch category {
+        case "door":
+            return (0, min(DollhouseConstants.doorHeightM, roomHeight), .doors)
+        case "window":
+            let sill = min(DollhouseConstants.windowSillM, roomHeight - 0.1)
+            return (sill, min(sill + DollhouseConstants.windowHeightM, roomHeight), .windows)
+        default:
+            return (0, min(DollhouseConstants.otherOpeningHeightM, roomHeight), .openings)
+        }
     }
 
     private static func openingWidth(_ opening: FloorPlan.Opening) -> Float {

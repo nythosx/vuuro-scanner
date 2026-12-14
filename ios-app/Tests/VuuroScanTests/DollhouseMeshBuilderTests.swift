@@ -480,6 +480,28 @@ final class DollhouseMeshBuilderTests: XCTestCase {
         XCTAssertEqual(scene.meshes.filter { $0.layer == .doors }.count, 1)
     }
 
+    func testMeasuredOpeningHeightsAreUsedAndStandardOnesFillIn() {
+        let high = DollhouseMeshBuilder.openingSpan(category: "window", bottomM: 1.5, heightM: 0.6, roomHeight: 2.5)
+        XCTAssertEqual(high.y0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(high.y1, 2.1, accuracy: 0.001)
+        XCTAssertEqual(high.layer, .windows)
+        let patio = DollhouseMeshBuilder.openingSpan(category: "door", bottomM: 0.02, heightM: 3.0, roomHeight: 2.5)
+        XCTAssertEqual(patio.y0, 0, accuracy: 0.001)
+        XCTAssertEqual(patio.y1, 2.5, accuracy: 0.001)
+        let standard = DollhouseMeshBuilder.openingSpan(category: "window", bottomM: nil, heightM: nil, roomHeight: 2.5)
+        XCTAssertEqual(standard.y0, 0.9, accuracy: 0.001)
+        XCTAssertEqual(standard.y1, 2.1, accuracy: 0.001)
+        let door = DollhouseMeshBuilder.openingSpan(category: "door", bottomM: nil, heightM: nil, roomHeight: 2.5)
+        XCTAssertEqual(door.y1, 2.05, accuracy: 0.001)
+    }
+
+    func testAnOpeningsMeasuredHeightIsReadFromThePlan() throws {
+        let window = #"[{"opening_id": "w1", "category": "window", "position_m": [2.0, 0.0], "confidence": "high", "width_m": 1.0, "bottom_m": 1.5, "height_m": 0.6}]"#
+        let opening = try XCTUnwrap(makeRooms("[\(roomJSON(openings: window))]").first?.openings.first)
+        XCTAssertEqual(opening.bottomM, 1.5)
+        XCTAssertEqual(opening.heightM, 0.6)
+    }
+
     func testWallPhotosThatFailToLoadAreToldToTheUser() {
         XCTAssertNil(DollhouseContainerView.wallPhotoNotice(loaded: 3, asked: 3))
         XCTAssertNil(DollhouseContainerView.wallPhotoNotice(loaded: 0, asked: 0))

@@ -272,6 +272,8 @@ struct ScanCoverageGrid: Sendable {
     static let cellM: Float = 0.25
     static let cellAreaM2 = Double(cellM * cellM)
     static let upNormalMin: Float = 0.85
+    static let sideNormalMax: Float = 0.5
+    static let otherTopMinSpanM: Float = 1.0
     static let unclassifiedFloorToleranceM: Float = 0.15
     static let hintMinCells = 4
     static let maxCoordinateM: Float = 10_000
@@ -314,6 +316,7 @@ struct ScanCoverageGrid: Sendable {
         var ceiling: Set<CoverageCell> = []
         var wallTop: [CoverageCell: CoverageExtreme] = [:]
         var otherTop: [CoverageCell: CoverageExtreme] = [:]
+        var otherLow: [CoverageCell: CoverageExtreme] = [:]
         var ceilingLow: [CoverageCell: CoverageExtreme] = [:]
         var flatUnclassified: [CoverageCell: Float] = [:]
         var floorHeightSum: Double = 0
@@ -425,10 +428,17 @@ struct ScanCoverageGrid: Sendable {
                     result.ceilingLow[key] = CoverageExtreme(face.center.y, higher: false)
                 }
             default:
-                if result.otherTop[key] != nil {
-                    result.otherTop[key]?.add(face.center.y)
-                } else {
-                    result.otherTop[key] = CoverageExtreme(face.center.y, higher: true)
+                if abs(face.normalY) <= sideNormalMax {
+                    if result.otherTop[key] != nil {
+                        result.otherTop[key]?.add(face.center.y)
+                    } else {
+                        result.otherTop[key] = CoverageExtreme(face.center.y, higher: true)
+                    }
+                    if result.otherLow[key] != nil {
+                        result.otherLow[key]?.add(face.center.y)
+                    } else {
+                        result.otherLow[key] = CoverageExtreme(face.center.y, higher: false)
+                    }
                 }
                 if abs(face.normalY) >= upNormalMin {
                     result.flatUnclassified[key] = min(result.flatUnclassified[key] ?? .infinity, face.center.y)
@@ -475,6 +485,13 @@ struct ScanCoverageGrid: Sendable {
             result.append(ScanCoverageWallStrip(start: piece.start, end: piece.end, seen: Double(good) >= Double(good + bad) * stripSeenFraction))
         }
         return result
+    }
+
+    static func tallOtherTops(top: [CoverageCell: Float], low: [CoverageCell: Float]) -> [CoverageCell: Float] {
+        top.filter { cell, height in
+            guard let bottom = low[cell] else { return false }
+            return height - bottom >= otherTopMinSpanM
+        }
     }
 
     static func heights(_ field: [CoverageCell: Float], around point: SIMD2<Float>, radius: Int32) -> [Float] {
@@ -566,11 +583,13 @@ struct ScanCoverageGrid: Sendable {
         var ceiling: Set<CoverageCell> = []
         var wallTop: [CoverageCell: CoverageExtreme] = [:]
         var otherTop: [CoverageCell: CoverageExtreme] = [:]
+        var otherLow: [CoverageCell: CoverageExtreme] = [:]
         var ceilingLow: [CoverageCell: CoverageExtreme] = [:]
         for cells in anchors.values {
             if !walls.isEmpty {
                 for (cell, extreme) in cells.wallTop { wallTop[cell] = CoverageExtreme.merged(wallTop[cell], extreme) }
                 for (cell, extreme) in cells.otherTop { otherTop[cell] = CoverageExtreme.merged(otherTop[cell], extreme) }
+                for (cell, extreme) in cells.otherLow { otherLow[cell] = CoverageExtreme.merged(otherLow[cell], extreme) }
                 for (cell, extreme) in cells.ceilingLow { ceilingLow[cell] = CoverageExtreme.merged(ceilingLow[cell], extreme) }
             }
             snapshot.floor.formUnion(cells.floor)
@@ -624,7 +643,7 @@ struct ScanCoverageGrid: Sendable {
         snapshot.wallStrips = Self.strips(for: walls, meshWall: matchWall)
         snapshot.corners = Self.corners(for: walls, meshWall: matchWall)
         snapshot.ceilingEdges = Self.ceilingEdges(for: walls, ceiling: ceiling)
-        snapshot.wallTops = Self.wallTops(for: walls, wallTop: wallTop.compactMapValues { $0.robust }, otherTop: otherTop.compactMapValues { $0.robust }, ceilingLow: ceilingLow.compactMapValues { $0.robust }, floorY: floorY)
+        snapshot.wallTops = Self.wallTops(for: walls, wallTop: wallTop.compactMapValues { $0.robust }, otherTop: Self.tallOtherTops(top: otherTop.compactMapValues { $0.robust }, low: otherLow.compactMapValues { $0.robust }), ceilingLow: ceilingLow.compactMapValues { $0.robust }, floorY: floorY)
         if let floorY {
             snapshot.tallWalls = walls.contains { ($0.topY ?? -.infinity) - floorY > Self.tallRoomM }
         }

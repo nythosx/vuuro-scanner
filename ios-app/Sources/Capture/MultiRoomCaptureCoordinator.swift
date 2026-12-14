@@ -48,6 +48,10 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     private(set) var roomTypeConfirmedForGuessType: String?
     private(set) var roomCustomName: String?
 
+    var needsRoomName: Bool {
+        RoomNamePrompt.isNeeded(answered: hasAnsweredRoomType, confirmation: roomTypeConfirmation)
+    }
+
     var roomTypeConfirmationForExport: RoomTypeConfirmation? {
         roomTypeConfirmation.map { RoomTypeConfirmation(value: $0, answeredForGuessType: roomTypeConfirmedForGuessType, customName: roomCustomName) }
     }

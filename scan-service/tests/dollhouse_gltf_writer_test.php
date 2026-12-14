@@ -451,6 +451,13 @@ $stackedPlan = dg_plan([dg_room('g1', [[0, 0], [4, 0], [4, 3], [0, 3]]), $upper]
 $stackedPlan['photos_360'] = [];
 $red = dg_overlap_vertices((new DollhouseGltfWriter())->write($stackedPlan, fn (string $url): ?string => null));
 dg_check('no overlap colour on rooms stacked on two floors', $red === 0, "$red red vertices");
+$span = static fn (array $opening, string $category, float $height): array => array_map(static fn (float $v): float => round($v, 3), array_slice(DollhouseGltfWriter::openingHeightSpan($opening, $category, $height), 0, 2));
+dg_check('a measured high window is drawn at its own sill and height', $span(['bottom_m' => 1.5, 'height_m' => 0.6], 'window', 2.5) === [1.5, 2.1], json_encode($span(['bottom_m' => 1.5, 'height_m' => 0.6], 'window', 2.5)));
+dg_check('a measured patio door reaches its own height', $span(['bottom_m' => 0.02, 'height_m' => 2.3], 'door', 2.5) === [0.0, 2.32], json_encode($span(['bottom_m' => 0.02, 'height_m' => 2.3], 'door', 2.5)));
+dg_check('a measured opening is cut at the ceiling', $span(['bottom_m' => 0.0, 'height_m' => 3.0], 'door', 2.5) === [0.0, 2.5], json_encode($span(['bottom_m' => 0.0, 'height_m' => 3.0], 'door', 2.5)));
+dg_check('a window without a measured height keeps the standard sill', $span([], 'window', 2.5) === [0.9, 2.1], json_encode($span([], 'window', 2.5)));
+dg_check('a door without a measured height keeps the standard height', $span([], 'door', 2.5) === [0.0, 2.05], json_encode($span([], 'door', 2.5)));
+
 $sameFloor = dg_plan([dg_room('a1', [[0, 0], [4, 0], [4, 3], [0, 3]]), dg_room('a2', [[1, 0], [5, 0], [5, 3], [1, 3]])]);
 $sameFloor['photos_360'] = [];
 $red = dg_overlap_vertices((new DollhouseGltfWriter())->write($sameFloor, fn (string $url): ?string => null));

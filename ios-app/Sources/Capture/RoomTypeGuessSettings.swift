@@ -3,7 +3,11 @@
 import Foundation
 
 enum RoomTypeGuessSettings {
-    private static let key = "roomTypeGuessEnabled"
+    static let key = "roomTypeGuessEnabled"
+
+    static func isEnabled(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: key) == nil ? true : defaults.bool(forKey: key)
+    }
 
     static var isEnabled: Bool {
         get {

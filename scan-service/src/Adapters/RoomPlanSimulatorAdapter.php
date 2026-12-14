@@ -14,6 +14,10 @@ final class RoomPlanSimulatorAdapter
     private const MAX_COORDINATE_METERS = 1000.0;
 
     private const MIN_POLYGON_AREA_M2 = 0.25;
+    private const MIN_OPENING_HEIGHT_M = 0.2;
+    private const MAX_OPENING_HEIGHT_M = 4.0;
+    private const MAX_OPENING_BOTTOM_M = 3.5;
+    private const OPENING_FLOOR_SLACK_M = 0.15;
 
     public function adapt(array $rawCapture, array $identity, int $roomIndexOffset = 0): array
     {
@@ -86,7 +90,7 @@ final class RoomPlanSimulatorAdapter
                 'confidence' => self::mapConfidence($floor['confidence'] ?? null),
                 'outline_m' => self::roomLocalOutline($points2d, $minX, $minZ),
                 'coverage' => $coverage,
-                'openings' => self::mapOpenings($rawCapture, $minX, $minZ),
+                'openings' => self::mapOpenings($rawCapture, $minX, $minZ, self::floorLevelY($corners)),
                 'height_m' => $height,
                 'volume_m3_indicative' => $volume,
                 'objects' => self::mapObjects($rawCapture, $minX, $minZ),
@@ -190,7 +194,44 @@ final class RoomPlanSimulatorAdapter
         return null;
     }
 
-    private static function mapOpenings(array $rawCapture, float $minX, float $minZ): array
+    private static function floorLevelY(array $corners): ?float
+    {
+        $ys = [];
+        foreach ($corners as $corner) {
+            if (is_array($corner) && isset($corner[1]) && (is_int($corner[1]) || is_float($corner[1])) && is_finite((float) $corner[1])) {
+                $ys[] = (float) $corner[1];
+            }
+        }
+        if ($ys === []) {
+            return null;
+        }
+        sort($ys);
+        return $ys[intdiv(count($ys), 2)];
+    }
+
+    private static function openingHeights(array $corners, ?float $floorY): ?array
+    {
+        if ($floorY === null) {
+            return null;
+        }
+        $ys = [];
+        foreach ($corners as $corner) {
+            if (is_array($corner) && isset($corner[1]) && (is_int($corner[1]) || is_float($corner[1])) && is_finite((float) $corner[1])) {
+                $ys[] = (float) $corner[1];
+            }
+        }
+        if (count($ys) < 2) {
+            return null;
+        }
+        $bottom = min($ys) - $floorY;
+        $height = max($ys) - min($ys);
+        if ($height < self::MIN_OPENING_HEIGHT_M || $height > self::MAX_OPENING_HEIGHT_M || $bottom < -self::OPENING_FLOOR_SLACK_M || $bottom > self::MAX_OPENING_BOTTOM_M) {
+            return null;
+        }
+        return [round(max(0.0, $bottom), 2), round($height, 2)];
+    }
+
+    private static function mapOpenings(array $rawCapture, float $minX, float $minZ, ?float $floorY = null): array
     {
         $openings = [];
         foreach (['doors' => 'door', 'windows' => 'window', 'openings' => 'opening'] as $group => $category) {
@@ -230,6 +271,10 @@ final class RoomPlanSimulatorAdapter
                 $widthM = self::openingWidthM($item, $points2d);
                 if ($widthM !== null) {
                     $opening['width_m'] = $widthM;
+                }
+                $heights = self::openingHeights(is_array($corners) ? $corners : [], $floorY);
+                if ($heights !== null) {
+                    [$opening['bottom_m'], $opening['height_m']] = $heights;
                 }
                 $transform = self::rawTransform($item['transform'] ?? null);
                 if ($transform !== null) {

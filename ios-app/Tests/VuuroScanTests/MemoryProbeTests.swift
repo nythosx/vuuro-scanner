@@ -55,10 +55,11 @@ final class MemoryProbeTests: XCTestCase {
         let name = "MemoryProbeTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        XCTAssertEqual(CrashWatch.settingsText(defaults), "3D model computer, tour photos on, 12 MP photos off, Dutch off")
+        XCTAssertEqual(CrashWatch.settingsText(defaults), "3D model computer, tour photos on, 12 MP photos off, Dutch off, room type guess on")
         defaults.set("phone", forKey: ModelQualitySettings.key)
         defaults.set(false, forKey: PhotoTourSettings.afterRoomKey)
         defaults.set(true, forKey: HighResPhotoSettings.key)
-        XCTAssertEqual(CrashWatch.settingsText(defaults), "3D model phone, tour photos off, 12 MP photos on, Dutch off")
+        defaults.set(false, forKey: RoomTypeGuessSettings.key)
+        XCTAssertEqual(CrashWatch.settingsText(defaults), "3D model phone, tour photos off, 12 MP photos on, Dutch off, room type guess off")
     }
 }

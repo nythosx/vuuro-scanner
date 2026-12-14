@@ -456,7 +456,9 @@ private struct RoomCaptureFlowStep: View {
     @State private var didStart = false
     @State private var showCorrectionDialog = false
     @State private var showRoomNamePrompt = false
+    @State private var rejectedGuessType: String?
     @State private var showRoomNameSheet = false
+    @State private var roomNameWatch = PromptShowWatch()
     @State private var customRoomName = ""
     @State private var captureFloor: String = ""
     @State private var captureFloorBeforePrompt: String = ""
@@ -661,7 +663,7 @@ private struct RoomCaptureFlowStep: View {
     }
 
     private func nameThenFinishSingleRoom() {
-        guard !coordinator.hasAnsweredRoomType else {
+        guard coordinator.needsRoomName else {
             finishSingleRoom()
             return
         }
@@ -669,6 +671,10 @@ private struct RoomCaptureFlowStep: View {
         Task { @MainActor in
             await GapPromptTiming.waitForAlertToClose()
             showRoomNameSheet = true
+            roomNameWatch.asked("Room name question: single room") {
+                DiagnosticsLog.shared.record("Room name skipped: single room, the question did not appear", category: .state)
+                finishSingleRoomAfterNaming()
+            }
         }
     }
 
@@ -721,9 +727,11 @@ private struct RoomCaptureFlowStep: View {
         VStack(spacing: 12) {
             VuuroLiveStatsRow(stats: coordinator.liveStats)
             VuuroFinishRoomButton(label: "Finish room") {
+                DiagnosticsLog.shared.record("Finish room tapped: single room, openings \(coordinator.liveStats.missingOpenings?.logName ?? "found")", category: .state)
                 if let missing = coordinator.liveStats.missingOpenings {
                     missingOpenings = missing
                     showMissingOpeningsPrompt = true
+                    DiagnosticsLog.shared.record("Missing openings prompt shown: single room, \(missing.logName)", category: .state)
                 } else {
                     requestFinishSingleRoom()
                 }
@@ -743,6 +751,7 @@ private struct RoomCaptureFlowStep: View {
                     systemName: "xmark",
                     accessibilityLabel: "Discard scan"
                 ) {
+                    DiagnosticsLog.shared.record("Discard scan asked: single room", category: .state)
                     showDiscardConfirmation = true
                 }
                 .accessibilityIdentifier("capture.cancel")
@@ -755,6 +764,7 @@ private struct RoomCaptureFlowStep: View {
                 VuuroCaptureTogglePill(isOn: roomTypeGuessOn) {
                     roomTypeGuessOn.toggle()
                     RoomTypeGuessSettings.isEnabled = roomTypeGuessOn
+                    DiagnosticsLog.shared.record("Room type guessing turned \(roomTypeGuessOn ? "on" : "off"): single room", category: .state)
                     VuuroToast.shared.show(vuuroLocalized(roomTypeGuessOn ? "Room-type guessing on" : "Room-type guessing off"))
                 }
                 .accessibilityIdentifier("capture.roomTypeGuessToggle")
@@ -843,9 +853,12 @@ private struct RoomCaptureFlowStep: View {
             .presentationCornerRadius(VuuroMetrics.sheetRadius)
         }
         .alert(missingOpenings.alertTitle, isPresented: $showMissingOpeningsPrompt) {
-            Button("Scan more", role: .cancel) {}
-                .accessibilityIdentifier("capture.missingOpenings.scanMore")
+            Button("Scan more", role: .cancel) {
+                DiagnosticsLog.shared.record("Missing openings prompt: kept scanning", category: .state)
+            }
+            .accessibilityIdentifier("capture.missingOpenings.scanMore")
             Button("Finish anyway") {
+                DiagnosticsLog.shared.record("Missing openings prompt: finished anyway", category: .state)
                 Task { @MainActor in
                     await GapPromptTiming.waitForAlertToClose()
                     requestFinishSingleRoom()
@@ -854,6 +867,43 @@ private struct RoomCaptureFlowStep: View {
             .accessibilityIdentifier("capture.missingOpenings.finishAnyway")
         } message: {
             Text(verbatim: missingOpenings.alertMessage)
+        }
+        .confirmationDialog(
+            "What kind of room is this?",
+            isPresented: $showCorrectionDialog,
+            titleVisibility: .visible
+        ) {
+            ForEach(RoomTypeClassifier.allTypes.filter { $0 != rejectedGuessType }, id: \.self) { type in
+                Button(RoomTypeClassifier.displayName(for: type)) {
+                    coordinator.rejectRoomTypeGuess(correctedTo: type)
+                }
+                .accessibilityIdentifier("capture.roomType.\(type)")
+            }
+            Button("Type a name…") {
+                customRoomName = ""
+                showRoomNamePrompt = true
+            }
+            .accessibilityIdentifier("capture.roomType.customName")
+            Button("Other") {
+                coordinator.rejectRoomTypeGuess(correctedTo: "other")
+            }
+            .accessibilityIdentifier("capture.roomType.other")
+            Button("Not sure", role: .cancel) {
+                coordinator.rejectRoomTypeGuess(correctedTo: nil)
+            }
+            .accessibilityIdentifier("capture.roomType.notSure")
+        }
+        .alert("Name this room", isPresented: $showRoomNamePrompt) {
+            TextField("e.g. Study, Utility room", text: $customRoomName)
+                .accessibilityIdentifier("capture.roomNameField")
+                .textInputAutocapitalization(.words)
+            Button("Save") {
+                coordinator.nameRoom(customRoomName)
+            }
+            .accessibilityIdentifier("capture.roomNameSave")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The name is used for this room in the plan and the PDF.")
         }
         .sheet(isPresented: $showRoomNameSheet) {
             RoomNameSheet(
@@ -869,6 +919,7 @@ private struct RoomCaptureFlowStep: View {
                 }
             )
             .presentationDetents([.medium, .large])
+            .onAppear { roomNameWatch.shown("Room name question: single room") }
         }
         .alert(gapTitle, isPresented: $showGapPrompt) {
             Button("Keep scanning", role: .cancel) {
@@ -902,11 +953,15 @@ private struct RoomCaptureFlowStep: View {
         }
         .alert("Discard this scan?", isPresented: $showDiscardConfirmation) {
             Button("Discard", role: .destructive) {
+                DiagnosticsLog.shared.record("Scan discarded: single room", category: .state)
+                roomNameWatch.cancel()
                 coordinator.stop()
                 onGoBack()
             }
             .accessibilityIdentifier("capture.discardConfirm")
-            Button("Keep Scanning", role: .cancel) {}
+            Button("Keep Scanning", role: .cancel) {
+                DiagnosticsLog.shared.record("Discard scan: kept scanning", category: .state)
+            }
                 .accessibilityIdentifier("capture.keepScanning")
         } message: {
             Text("Everything captured so far in this room will be lost.")
@@ -955,46 +1010,12 @@ private struct RoomCaptureFlowStep: View {
         VuuroCaptureGuessPill(
             typeName: RoomTypeClassifier.displayName(for: guess.type),
             onConfirm: { coordinator.confirmRoomTypeGuess() },
-            onReject: { showCorrectionDialog = true }
+            onReject: {
+                rejectedGuessType = guess.type
+                showCorrectionDialog = true
+            }
         )
         .accessibilityIdentifier("capture.roomTypeGuessPill")
-        .confirmationDialog(
-            "What kind of room is this?",
-            isPresented: $showCorrectionDialog,
-            titleVisibility: .visible
-        ) {
-            ForEach(RoomTypeClassifier.allTypes.filter { $0 != guess.type }, id: \.self) { type in
-                Button(RoomTypeClassifier.displayName(for: type)) {
-                    coordinator.rejectRoomTypeGuess(correctedTo: type)
-                }
-                .accessibilityIdentifier("capture.roomType.\(type)")
-            }
-            Button("Type a name…") {
-                customRoomName = ""
-                showRoomNamePrompt = true
-            }
-            .accessibilityIdentifier("capture.roomType.customName")
-            Button("Other") {
-                coordinator.rejectRoomTypeGuess(correctedTo: "other")
-            }
-            .accessibilityIdentifier("capture.roomType.other")
-            Button("Not sure", role: .cancel) {
-                coordinator.rejectRoomTypeGuess(correctedTo: nil)
-            }
-            .accessibilityIdentifier("capture.roomType.notSure")
-        }
-        .alert("Name this room", isPresented: $showRoomNamePrompt) {
-            TextField("e.g. Study, Utility room", text: $customRoomName)
-                .accessibilityIdentifier("capture.roomNameField")
-                .textInputAutocapitalization(.words)
-            Button("Save") {
-                coordinator.nameRoom(customRoomName)
-            }
-            .accessibilityIdentifier("capture.roomNameSave")
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The name is used for this room in the plan and the PDF.")
-        }
     }
 
     private func handle(_ state: CaptureCoordinator.State) {

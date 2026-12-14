@@ -290,6 +290,8 @@ struct FloorPlan: Codable {
         let positionM: [Double]
         let confidence: String
         let widthM: Double?
+        let bottomM: Double?
+        let heightM: Double?
 
         enum CodingKeys: String, CodingKey {
             case openingId = "opening_id"
@@ -297,6 +299,8 @@ struct FloorPlan: Codable {
             case positionM = "position_m"
             case confidence
             case widthM = "width_m"
+            case bottomM = "bottom_m"
+            case heightM = "height_m"
         }
 
         init(from decoder: Decoder) throws {
@@ -306,6 +310,8 @@ struct FloorPlan: Codable {
             positionM = try c.decode([Double].self, forKey: .positionM)
             confidence = try c.decode(String.self, forKey: .confidence)
             widthM = try c.decodeIfPresent(Double.self, forKey: .widthM)
+            bottomM = try c.decodeIfPresent(Double.self, forKey: .bottomM)
+            heightM = try c.decodeIfPresent(Double.self, forKey: .heightM)
         }
     }
 

@@ -328,6 +328,18 @@
                   "maximum": 6.0,
                   "description": "Measured width of the opening along its wall, from RoomPlan's dimensions (or the span of its corners). Omitted when nothing plausible was reported; renderers then use a standard width."
                 },
+                "bottom_m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 3.5,
+                  "description": "Measured height of the bottom of the opening above the room floor (a window sill), from its captured corners. Omitted when the corners give no plausible height; renderers then use a standard sill."
+                },
+                "height_m": {
+                  "type": "number",
+                  "minimum": 0.2,
+                  "maximum": 4.0,
+                  "description": "Measured height of the opening from its captured corners. Sent together with bottom_m; renderers then use a standard height when it is missing."
+                },
                 "confidence": {
                   "type": "string",
                   "enum": [
