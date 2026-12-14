@@ -101,7 +101,7 @@ echo "\n== SVG export ==\n";
 check('SVG export returns HTTP 200', $svgStatus === 200, "got HTTP $svgStatus");
 check('SVG export has image/svg+xml content type', str_contains($svgContentType, 'image/svg+xml'), "got $svgContentType");
 check('SVG bytes start with an <svg root element', str_starts_with($svgBytes, '<svg '));
-check('SVG has cream #f2f1ec background', str_contains($svgBytes, '#f2f1ec'));
+check('SVG has a plain white background', str_contains($svgBytes, '#ffffff') && !str_contains($svgBytes, '#f2f1ec'));
 check('SVG has no wall drop-shadow filter applied', !str_contains($svgBytes, 'wall-shadow'));
 check('SVG walls are rendered pure black #000000', str_contains($svgBytes, 'fill="#000000"'));
 check('SVG uses the updated grid line color #e7e6e0', str_contains($svgBytes, '#e7e6e0'));
@@ -276,16 +276,12 @@ if ($manyRoomsSessionId !== null && $manyRoomsToken !== null) {
         check_pdf_graph('paginated 40-room PDF', $manyPdfBytes);
     }
 
-    [$manyPngStatus, $manyPngBody] = net_http_json('GET', "$baseUrl/scan-sessions/$manyRoomsSessionId/export/floorplan.png", null, $manyRoomsToken);
+    [$manyPngStatus, , $manyPngBytes] = net_http_raw('GET', "$baseUrl/scan-sessions/$manyRoomsSessionId/export/floorplan.png", null, $manyRoomsToken);
+    $manyPngInfo = $manyPngStatus === 200 ? getimagesizefromstring($manyPngBytes) : false;
     check(
-        'a 40-room PNG export that would exceed the canvas size bound returns a clean 422, not a 500 or a truncated image',
-        $manyPngStatus === 422,
-        "got HTTP $manyPngStatus"
-    );
-    check(
-        'the 422 uses the unrenderable_floor_plan error code, same as the PDF/MAX_PAGES case',
-        ($manyPngBody['error'] ?? null) === 'unrenderable_floor_plan',
-        'got ' . json_encode($manyPngBody)
+        'a 40-room PNG export wraps the room tiles into rows and renders inside the canvas size bound',
+        $manyPngStatus === 200 && $manyPngInfo !== false && $manyPngInfo[0] <= 4000 && $manyPngInfo[1] <= 4000,
+        "got HTTP $manyPngStatus " . json_encode($manyPngInfo ? [$manyPngInfo[0], $manyPngInfo[1]] : null)
     );
 }
 

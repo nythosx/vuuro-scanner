@@ -250,8 +250,8 @@ final class FloorPlanImageRenderer
         $slotWidths = array_map(fn (array $room, array $tile) => $this->tileSlotWidth($room, $tile, $unit), $rooms, $tiles);
         $notesLines = $this->planStyle->showNotes ? $this->buildNotesLines($rooms, $notes) : [];
 
-        $tilesWidth = self::MARGIN * 2 + array_sum($slotWidths)
-            + self::TILE_GAP * (count($tiles) - 1) + 40;
+        $rows = TileRows::layout($slotWidths, array_column($tiles, 'height'), self::TILE_GAP);
+        $tilesWidth = self::MARGIN * 2 + $rows['width'] + 40;
         $totalAreaM2 = array_sum(array_column($rooms, 'floor_area_m2'));
         $headerTextWidth = self::MARGIN * 2 + $this->textWidth(5, ExportLanguage::t('Vuuro Scan - indicative per-room floor plan sheet'));
         $headerTextWidth = max($headerTextWidth, self::MARGIN * 2 + $this->textWidth(2, ExportLanguage::t('Room shapes accurate individually; rooms are not laid out relative to each other.')));
@@ -263,7 +263,7 @@ final class FloorPlanImageRenderer
             $headerTextWidth = max($headerTextWidth, self::MARGIN * 2 + $this->textWidth(1, $line));
         }
         $canvasWidth = max($tilesWidth, $headerTextWidth, $this->footerCanvasWidth());
-        $canvasHeight = self::MARGIN * 2 + self::LABEL_HEIGHT + (int) max(array_column($tiles, 'height'))
+        $canvasHeight = self::MARGIN * 2 + self::LABEL_HEIGHT + (int) $rows['height']
             + count($notesLines) * self::NOTE_LINE_HEIGHT
             + 30;
 
@@ -306,16 +306,15 @@ final class FloorPlanImageRenderer
             $this->drawText($image, 2, self::MARGIN, 60, ExportLanguage::t('Total indicative area: %s across %d room(s)', UnitFormatter::area($totalAreaM2, $unit), count($rooms)), $subtext);
         }
 
-        $tilesContentWidth = array_sum($slotWidths) + self::TILE_GAP * (count($tiles) - 1);
-        $x = max(self::MARGIN, (int) round((imagesx($image) - $tilesContentWidth) / 2));
+        $startX = max(self::MARGIN, (int) round((imagesx($image) - $rows['width']) / 2));
         $y = self::MARGIN + self::LABEL_HEIGHT;
-        foreach ($rooms as $i => $room) {
+        foreach (array_values($rooms) as $i => $room) {
             $roomFill = $this->roomTypeFillColor($image, $room) ?? $defaultFill;
-            $this->drawRoomTile($image, $room, $x, $y, $roomFill, $wallColor, $text, $subtext, $doorColor, $windowColor, $otherOpeningColor, $walkPathColor, $objectColor, $unit);
-            $x += $slotWidths[$i] + self::TILE_GAP;
+            [$tileX, $tileY] = $rows['positions'][$i];
+            $this->drawRoomTile($image, $room, $startX + $tileX, $y + $tileY, $roomFill, $wallColor, $text, $subtext, $doorColor, $windowColor, $otherOpeningColor, $walkPathColor, $objectColor, $unit);
         }
 
-        $tilesBottomY = self::MARGIN + self::LABEL_HEIGHT + (int) max(array_column($tiles, 'height'));
+        $tilesBottomY = self::MARGIN + self::LABEL_HEIGHT + (int) $rows['height'];
         if ($this->planStyle->showNotes) {
             $this->drawNotes($image, $notesLines, $tilesBottomY + 10, $text);
         }

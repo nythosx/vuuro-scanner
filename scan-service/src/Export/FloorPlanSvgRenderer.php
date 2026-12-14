@@ -863,12 +863,13 @@ SVG;
 
     private function renderTiles(array $rooms, string $unit, ?string $label, array $notes): string
     {
-        $tiles = array_map(fn (array $room) => $this->tileGeometry($room, $this->planStyle->orientation), $rooms);
+        $tiles = array_values(array_map(fn (array $room) => $this->tileGeometry($room, $this->planStyle->orientation), $rooms));
         $notesLines = $this->buildNotesLines($rooms, $notes);
 
-        $tilesWidth = self::MARGIN * 2 + array_sum(array_column($tiles, 'width')) + self::TILE_GAP * (count($tiles) - 1);
+        $rows = TileRows::layout(array_column($tiles, 'width'), array_column($tiles, 'height'), self::TILE_GAP);
+        $tilesWidth = self::MARGIN * 2 + $rows['width'];
         $canvasWidth = max($tilesWidth, 560);
-        $tilesHeight = (int) max(array_column($tiles, 'height'));
+        $tilesHeight = (int) $rows['height'];
 
         $totalAreaM2 = array_sum(array_column($rooms, 'floor_area_m2'));
         $subLines = [ExportLanguage::t('Room shapes accurate individually; rooms are not laid out relative to each other.')];
@@ -893,11 +894,10 @@ SVG;
 
         $body = $isFunda ? '' : $this->headerSvg(ExportLanguage::t('Vuuro Scan: indicative per-room floor plan sheet'), $subLines, $canvasWidth);
 
-        $x = self::MARGIN;
-        foreach ($rooms as $i => $room) {
+        foreach (array_values($rooms) as $i => $room) {
             $tile = $tiles[$i];
-            $body .= '<g transform="translate(' . $x . ',' . $y . ')">' . $this->roomTileSvg($room, $tile, $unit, $i) . '</g>';
-            $x += $tile['width'] + self::TILE_GAP;
+            [$tileX, $tileY] = $rows['positions'][$i];
+            $body .= '<g transform="translate(' . (self::MARGIN + $tileX) . ',' . ($y + $tileY) . ')">' . $this->roomTileSvg($room, $tile, $unit, $i) . '</g>';
         }
 
         $notesY = $y + $tilesHeight + 24;
