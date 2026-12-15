@@ -52,6 +52,7 @@ struct MeshViewer: View {
     @State private var textureDetails: String?
     @State private var showDetails = false
     @State private var photoReleasedNote: String?
+    @State private var screenBefore: String?
     @AppStorage(MeshViewer.hintSeenKey) private var hintSeen = false
 
     enum Mode: String, CaseIterable, Identifiable {
@@ -279,6 +280,20 @@ struct MeshViewer: View {
         .task {
             await load()
         }
+        .onAppear {
+            if screenBefore == nil {
+                screenBefore = MeshViewer.screenToRestore(CrashWatch.shared.currentScreen)
+            }
+        }
+        .onDisappear {
+            if let screenBefore {
+                CrashWatch.shared.screen(screenBefore)
+            }
+        }
+    }
+
+    nonisolated static func screenToRestore(_ current: String) -> String? {
+        current.hasPrefix("3D mesh") ? nil : current
     }
 
     private var photoKey: String {

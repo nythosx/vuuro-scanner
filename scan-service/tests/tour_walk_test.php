@@ -68,7 +68,15 @@ if ($node === '') {
     if ($code !== 0) {
         echo implode(PHP_EOL, $output) . PHP_EOL;
     }
+    $output = [];
+    $code = 1;
+    exec('node ' . escapeshellarg(__DIR__ . '/js/tour_room_labels_test.mjs') . ' 2>&1', $output, $code);
+    tw_check('the room name matching passes its node tests', $code === 0);
+    if ($code !== 0) {
+        echo implode(PHP_EOL, $output) . PHP_EOL;
+    }
 }
+tw_check('the room name module is imported by the viewer', str_contains($model, "import { matchRoomMarks } from './tour-room-labels.js';") && is_file($tour . '/tour-room-labels.js'));
 
 if ($failures !== []) {
     echo "\n" . count($failures) . " failure(s)\n";

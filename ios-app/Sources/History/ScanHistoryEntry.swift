@@ -88,6 +88,8 @@ struct ScanHistoryEntry: Codable, Identifiable, Equatable {
         lastCapturedAt = try container.decodeIfPresent(Date.self, forKey: .lastCapturedAt)
     }
 
+    private static let createdAtFormatter = ISO8601DateFormatter()
+
     func asResumableSession() -> ScanSessionResponse {
         ScanSessionResponse(
             id: sessionId,
@@ -95,7 +97,7 @@ struct ScanHistoryEntry: Codable, Identifiable, Equatable {
             unitId: unitId,
             organisationId: organisationId,
             purpose: purpose.rawValue,
-            createdAt: ISO8601DateFormatter().string(from: createdAt),
+            createdAt: Self.createdAtFormatter.string(from: createdAt),
             status: "unknown",
             occupied: occupied,
             consentObtained: consentObtained,

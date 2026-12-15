@@ -118,9 +118,12 @@ struct ScanHistoryView: View {
         .background(VuuroColor.bgApp)
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(false)
-        .onAppear { reloadEntries() }
+        .onAppear {
+            CrashWatch.shared.screen("History")
+            reloadEntries()
+        }
         .onDisappear { cleanUpTempFiles() }
-        .sheet(item: $selectedEntryForReport) { entry in
+        .sheet(item: $selectedEntryForReport, onDismiss: { CrashWatch.shared.screen("History") }) { entry in
             NavigationStack {
                 ScanResultsReportView(
                     entry: entry,

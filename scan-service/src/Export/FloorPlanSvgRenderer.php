@@ -960,12 +960,17 @@ SVG;
                 }
             }
             $shift = 0.0;
+            $away = 9.0;
             $textWidth = mb_strlen($label, 'UTF-8') * 10 * 0.55;
-            if ($textWidth > $length && $line['place'] !== 'middle') {
-                $shift = (($length + $textWidth) / 2 + 6) * ($line['place'] === 'first' ? -1 : 1);
+            if ($textWidth > $length) {
+                if ($line['place'] === 'middle') {
+                    $away = -self::DIMENSION_OFFSET_PX / 2;
+                } else {
+                    $shift = (($length + $textWidth) / 2 + 6) * ($line['place'] === 'first' ? -1 : 1);
+                }
             }
-            $x = ($x1 + $x2) / 2 + $nx * 9 + ($x2 - $x1) / $length * $shift;
-            $y = ($y1 + $y2) / 2 + $ny * 9 + ($y2 - $y1) / $length * $shift;
+            $x = ($x1 + $x2) / 2 + $nx * $away + ($x2 - $x1) / $length * $shift;
+            $y = ($y1 + $y2) / 2 + $ny * $away + ($y2 - $y1) / $length * $shift;
             $deg = rad2deg(atan2($y2 - $y1, $x2 - $x1));
             if ($deg > 90) {
                 $deg -= 180;

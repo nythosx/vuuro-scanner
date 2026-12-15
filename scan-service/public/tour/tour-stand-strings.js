@@ -29,7 +29,8 @@
       spot_label: '{room} 360 spot {number}',
       hint_plan_walk: 'Tap a numbered spot to step inside, or a room to see its photos.',
       no_spot_that_way: 'No 360 spot in that direction yet.',
-      measure_no_wall: 'No scanned wall there to measure to.'
+      measure_no_wall: 'No scanned wall there to measure to.',
+      measure_approximate: 'The camera height at this spot is not known, so floor and ceiling lengths are approximate.'
     },
     nl: {
       toggle_photos: 'Foto\u2019s',
@@ -58,7 +59,8 @@
       spot_label: '{room} 360\u00b0-plek {number}',
       hint_plan_walk: 'Tik op een genummerd punt om naar binnen te stappen, of op een ruimte voor de foto\u2019s.',
       no_spot_that_way: 'Er is nog geen 360\u00b0-plek in die richting.',
-      measure_no_wall: 'Daar is geen gescande muur om tot te meten.'
+      measure_no_wall: 'Daar is geen gescande muur om tot te meten.',
+      measure_approximate: 'De camerahoogte op deze plek is niet bekend, dus lengtes op de vloer en het plafond zijn bij benadering.'
     }
   };
 

@@ -1384,18 +1384,23 @@ final class FloorPlanImageRenderer
                 }
             }
             $shift = 0.0;
+            $inside = false;
             $textWidth = $this->textWidth(1, $label);
-            if ($textWidth > $length && $line['place'] !== 'middle') {
-                $shift = ($length + $textWidth) / 2 + 6;
-                if ($line['place'] === 'first') {
-                    $shift = -$shift;
+            if ($textWidth > $length) {
+                if ($line['place'] === 'middle') {
+                    $inside = true;
+                } else {
+                    $shift = ($length + $textWidth) / 2 + 6;
+                    if ($line['place'] === 'first') {
+                        $shift = -$shift;
+                    }
                 }
             }
-            $this->drawAlongLine($image, $x1, $y1, $x2, $y2, $nx, $ny, $label, $color, $line['total'] !== null, $shift);
+            $this->drawAlongLine($image, $x1, $y1, $x2, $y2, $nx, $ny, $label, $color, $line['total'] !== null, $shift, $inside);
         }
     }
 
-    private function drawAlongLine($image, float $x1, float $y1, float $x2, float $y2, float $nx, float $ny, string $text, int $color, bool $bold, float $shift = 0.0): void
+    private function drawAlongLine($image, float $x1, float $y1, float $x2, float $y2, float $nx, float $ny, string $text, int $color, bool $bold, float $shift = 0.0, bool $inside = false): void
     {
         $span = hypot($x2 - $x1, $y2 - $y1);
         if ($span > 0) {
@@ -1418,8 +1423,9 @@ final class FloorPlanImageRenderer
         $height = (float) ($box[1] - $box[7]);
         $dir = [cos($theta), sin($theta)];
         $down = [-$dir[1], $dir[0]];
-        $cx = ($x1 + $x2) / 2 + $nx * ($height * 0.5 + 4);
-        $cy = ($y1 + $y2) / 2 + $ny * ($height * 0.5 + 4);
+        $away = $inside ? -self::DIMENSION_OFFSET_PX / 2 : $height * 0.5 + 4;
+        $cx = ($x1 + $x2) / 2 + $nx * $away;
+        $cy = ($y1 + $y2) / 2 + $ny * $away;
         $sx = $cx - $dir[0] * $width / 2 + $down[0] * $height * 0.35;
         $sy = $cy - $dir[1] * $width / 2 + $down[1] * $height * 0.35;
         $angle = -rad2deg($theta);

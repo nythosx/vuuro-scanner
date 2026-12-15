@@ -206,6 +206,30 @@ dr_check('the room tile PNG still renders with dimension lines', str_starts_with
 $nlSvg = ExportLanguage::run('nl', static fn (): string => (new FloorPlanSvgRenderer())->render($stepPlan));
 dr_check('the Dutch plan says Totale breedte', str_contains($nlSvg, '>Totale breedte 4,00 m<') || str_contains($nlSvg, '>Totale breedte 4.00 m<'), (string) (preg_match('/Totale[^<]*/', $nlSvg, $mm) ? $mm[0] : 'none'));
 
+$notchPlan = $plan;
+$notchPlan['rooms'][0]['outline_m'] = [[0, 0], [4, 0], [4, 3], [2.2, 3], [2.2, 2.6], [1.9, 2.6], [1.9, 3], [0, 3]];
+$notchPlan['rooms'][0]['bounding_dimensions_m'] = ['width_m' => 4.0, 'length_m' => 3.0];
+$notchLines = DimensionLayout::lines([['points' => $notchPlan['rooms'][0]['outline_m']]], 10 / 60);
+$notchPlaces = array_map(static fn (array $l): string => sprintf('%s:%.2f', $l['place'], $l['meters']), array_values(array_filter($notchLines, static fn (array $l): bool => abs($l['meters'] - 0.30) < 0.001)));
+dr_check('the 0.30 m part in the notch is a middle part of its side', $notchPlaces === ['middle:0.30'], json_encode($notchPlaces));
+$notchSvg = (new FloorPlanSvgRenderer())->render($notchPlan);
+preg_match_all('/<line x1="([-\d.]+)" y1="([-\d.]+)" x2="([-\d.]+)" y2="([-\d.]+)" marker-start="url\(#ar-s\)" marker-end="url\(#ar-e\)"\/><text x="([-\d.]+)" y="([-\d.]+)"[^>]*>([^<]+)<\/text>/', $notchSvg, $dims, PREG_SET_ORDER);
+$sideOf = static function (array $m): float {
+    $dx = (float) $m[3] - (float) $m[1];
+    $dy = (float) $m[4] - (float) $m[2];
+    $len = hypot($dx, $dy) ?: 1.0;
+    return ((float) $m[5] - ((float) $m[1] + (float) $m[3]) / 2) * (-$dy / $len) + ((float) $m[6] - ((float) $m[2] + (float) $m[4]) / 2) * ($dx / $len);
+};
+$cramped = array_values(array_filter($dims, static fn (array $m): bool => str_starts_with($m[7], '0.30')));
+$neighbours = array_values(array_filter($dims, static fn (array $m): bool => str_starts_with($m[7], '1.90') || str_starts_with($m[7], '1.80')));
+dr_check(
+    'a middle part too short for its number puts the number on the wall side of its line, away from its neighbours',
+    count($cramped) === 1 && $neighbours !== [] && $sideOf($cramped[0]) * $sideOf($neighbours[0]) < 0,
+    json_encode(['cramped' => array_map($sideOf, $cramped), 'neighbours' => array_map($sideOf, $neighbours)])
+);
+$notchPng = (new FloorPlanImageRenderer())->render($notchPlan);
+dr_check('the notched room still renders as a PNG', str_starts_with($notchPng, "\x89PNG"));
+
 echo "\n$checks check(s), " . count($failures) . " failure(s).\n";
 if ($failures !== []) {
     echo "TEST VERDICT: RED\n";

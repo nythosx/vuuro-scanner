@@ -172,7 +172,10 @@ struct ScanResultsReportView: View {
         .background(VuuroColor.bgApp)
         .toolbar(.hidden, for: .navigationBar)
         .task { await load() }
-        .onAppear(perform: refreshLidarCaptures)
+        .onAppear {
+            CrashWatch.shared.screen("Scan report")
+            refreshLidarCaptures()
+        }
         .confirmationDialog("Continue this scan", isPresented: $showContinueChoices, titleVisibility: .visible) {
             ForEach(continueFloorOptions, id: \.self) { floor in
                 Button(floor.isEmpty ? "Add rooms" : "Add rooms on \(floor)") {
@@ -792,6 +795,7 @@ struct ScanResultsReportView: View {
                 } else {
                     pendingObjectChanges.removeValue(forKey: key)
                 }
+                DiagnosticsLog.shared.record(ScanReportLog.objectChange(change, waiting: pendingObjectChanges.count), category: .state)
             },
             onAddMissingItem: {
                 missingItemTarget = MissingItemTarget(room: room)

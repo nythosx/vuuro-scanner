@@ -4,6 +4,7 @@ import { KTX2Loader } from './vendor/three/KTX2Loader.js';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import * as LiveRoute from './tour-live-route.js';
 import { walkFreeDistance, nearestRow, walkFloorY } from './tour-walk-fan.js';
+import { matchRoomMarks } from './tour-room-labels.js';
 
 var CEILING_CLASS = 3;
 var CEILING_TINT = 0xa8a59f;
@@ -684,9 +685,6 @@ function fitTextures(root, budget) {
 
 var PORTRAIT_MAX_PULL_BACK = 3;
 var LABEL_LIFT_M = 0.1;
-var ROOM_AREA_SLACK_M2 = 0.15;
-var ROOM_AREA_SLACK_SHARE = 0.03;
-var ROOM_POCKET_SHARE = 0.1;
 
 function finiteTriple(value) {
   return Array.isArray(value) && value.length === 3 && value.every(function (v) { return typeof v === 'number' && isFinite(v); });
@@ -705,61 +703,11 @@ function startViewOf(extras) {
   return { position: position, target: target };
 }
 
-function outlineExtent(outline) {
-  if (!Array.isArray(outline) || outline.length < 3) {
-    return null;
-  }
-  var xs = outline.map(function (p) { return Number(p[0]); });
-  var ys = outline.map(function (p) { return Number(p[1]); });
-  if (!xs.concat(ys).every(isFinite)) {
-    return null;
-  }
-  return [Math.max.apply(null, xs) - Math.min.apply(null, xs), Math.max.apply(null, ys) - Math.min.apply(null, ys)];
-}
-
 function matchRoomLabels(marks, rooms) {
-  if (!Array.isArray(marks) || !Array.isArray(rooms)) {
-    return [];
-  }
-  var pairs = [];
-  marks.forEach(function (mark, markIndex) {
-    if (!mark || !finiteTriple(mark.center) || !(mark.area_m2 > 0)) {
-      return;
-    }
-    rooms.forEach(function (room, roomIndex) {
-      var area = Number(room && room.floor_area_m2);
-      if (!room || !room.label || !(area > 0)) {
-        return;
-      }
-      var diff = Math.abs(area - mark.area_m2);
-      var slack = Math.max(ROOM_AREA_SLACK_M2, mark.area_m2 * ROOM_AREA_SLACK_SHARE);
-      if (area > mark.area_m2 + slack || area < mark.area_m2 * (1 - ROOM_POCKET_SHARE) - slack) {
-        return;
-      }
-      var score = diff / mark.area_m2;
-      var extent = outlineExtent(room.outline_m);
-      if (extent && mark.width_m > 0 && mark.length_m > 0) {
-        var straight = Math.abs(extent[0] - mark.width_m) + Math.abs(extent[1] - mark.length_m);
-        var turned = Math.abs(extent[0] - mark.length_m) + Math.abs(extent[1] - mark.width_m);
-        score += Math.min(straight, turned) / (mark.width_m + mark.length_m);
-      }
-      pairs.push({ mark: markIndex, room: roomIndex, score: score });
-    });
-  });
-  pairs.sort(function (a, b) { return a.score - b.score; });
-  var usedMarks = {};
-  var usedRooms = {};
-  var labels = [];
-  pairs.forEach(function (pair) {
-    if (usedMarks[pair.mark] || usedRooms[pair.room]) {
-      return;
-    }
-    usedMarks[pair.mark] = true;
-    usedRooms[pair.room] = true;
+  return matchRoomMarks(marks, rooms).map(function (pair) {
     var center = marks[pair.mark].center;
-    labels.push({ room: pair.room, center: center, text: String(rooms[pair.room].label), position: new THREE.Vector3(center[0], center[1] + LABEL_LIFT_M, center[2]) });
+    return { room: pair.room, center: center, text: String(rooms[pair.room].label), position: new THREE.Vector3(center[0], center[1] + LABEL_LIFT_M, center[2]) };
   });
-  return labels;
 }
 var KEEP_SHARE = 0.9;
 var KEEP_MARGIN_M = 2;

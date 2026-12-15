@@ -271,6 +271,10 @@ final class CrashWatch {
         MemoryProbe.freeMB()
     }
 
+    var currentScreen: String {
+        marker?.screen ?? "Launch"
+    }
+
     func start() {
         guard marker == nil else { return }
         let previous: SessionMarker?
@@ -321,12 +325,14 @@ final class CrashWatch {
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+                MainThreadStallWatch.shared.stop()
                 Task { @MainActor in
                     CrashWatch.shared.lifecycle("App in the background")
                     CrashWatch.shared.setBackground(true)
                 }
             },
             center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+                MainThreadStallWatch.shared.start()
                 Task { @MainActor in
                     CrashWatch.shared.lifecycle("App back from the background")
                     CrashWatch.shared.setBackground(false)
@@ -356,6 +362,9 @@ final class CrashWatch {
                 MainActor.assumeIsolated { CrashWatch.shared.endCleanly() }
             },
         ]
+        if UIApplication.shared.applicationState != .background {
+            MainThreadStallWatch.shared.start()
+        }
     }
 
     func screen(_ name: String, sessionId: String? = nil) {

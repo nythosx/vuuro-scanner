@@ -63,6 +63,7 @@
     fov: 90,
     viewPitch: 0,
     eyeHeight: EYE_HEIGHT_M,
+    eyeHeightGuessed: false,
     dragStartPitch: 0,
     dragStartY: 0,
     downX: 0,
@@ -77,6 +78,7 @@
     measureLayer: null,
     measuring: false,
     measurePoints: [],
+    measureApprox: [],
     measureButton: null,
     allStands: {},
     allRooms: {},
@@ -128,6 +130,7 @@
     state.fov = FOV_DEG;
     state.viewPitch = 0;
     state.eyeHeight = standEyeHeight(state.photos);
+    state.eyeHeightGuessed = !standEyeHeightKnown(state.photos);
     state.coverage = computeCoverage();
     state.colors = { top: [0, 0, 0, 0], mid: [0, 0, 0, 0], bottom: [0, 0, 0, 0] };
     buildDom();
@@ -909,6 +912,15 @@
     ]);
   }
 
+  function standEyeHeightKnown(photos) {
+    for (var i = 0; i < photos.length; i++) {
+      var m = photos[i].camera_transform;
+      var y = Array.isArray(m) && m.length === 16 ? Number(m[13]) : NaN;
+      if (isFinite(y) && y >= MIN_EYE_M && y <= MAX_EYE_M) return true;
+    }
+    return false;
+  }
+
   function standEyeHeight(photos) {
     var heights = [];
     for (var i = 0; i < photos.length; i++) {
@@ -1661,8 +1673,16 @@
         showToast(window.TourStandStrings.t('measure_no_wall'));
         return;
       }
-      if (state.measurePoints.length >= 2) state.measurePoints = [];
+      if (state.measurePoints.length >= 2) {
+        state.measurePoints = [];
+        state.measureApprox = [];
+      }
+      var approx = hit.kind !== 'wall' && state.eyeHeightGuessed;
+      if (approx && state.measureApprox.indexOf(true) < 0) {
+        showToast(window.TourStandStrings.t('measure_approximate'));
+      }
       state.measurePoints.push(hit.point3);
+      state.measureApprox.push(approx);
       drawMeasure();
       return;
     }
@@ -1680,6 +1700,7 @@
   function toggleMeasure() {
     state.measuring = !state.measuring;
     state.measurePoints = [];
+    state.measureApprox = [];
     if (state.measureButton) {
       state.measureButton.classList.toggle('is-active', state.measuring);
       state.measureButton.setAttribute('aria-pressed', state.measuring ? 'true' : 'false');
@@ -1729,7 +1750,7 @@
         var label = document.createElementNS(ns, 'text');
         label.setAttribute('x', mid[0]);
         label.setAttribute('y', mid[1] - 10);
-        label.textContent = formatMeters(Math.sqrt(dx * dx + dy * dy + dz * dz));
+        label.textContent = (state.measureApprox.indexOf(true) >= 0 ? '\u2248 ' : '') + formatMeters(Math.sqrt(dx * dx + dy * dy + dz * dz));
         layer.appendChild(label);
       }
     }
@@ -2058,6 +2079,7 @@
     state.measureLayer = null;
     state.measuring = false;
     state.measurePoints = [];
+    state.measureApprox = [];
     state.measureButton = null;
     state.photoEls = [];
     state.neighbours = [];

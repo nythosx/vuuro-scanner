@@ -928,12 +928,17 @@
       group.appendChild(line);
       var value = formatMeters(meters);
       var shift = 0;
+      var away = fontPx * 0.9;
       var textWidth = value.length * fontPx * 0.55;
-      if (!totalLabel && textWidth > length && place !== 'middle') {
-        shift = ((length + textWidth) / 2 + 6) * (place === 'first' ? -1 : 1);
+      if (!totalLabel && textWidth > length) {
+        if (place === 'middle') {
+          away = -DIMENSION_OFFSET_PX / 2;
+        } else {
+          shift = ((length + textWidth) / 2 + 6) * (place === 'first' ? -1 : 1);
+        }
       }
-      var x = (a1[0] + b1[0]) / 2 + normal[0] * (fontPx * 0.9) + (b1[0] - a1[0]) / length * shift;
-      var y = (a1[1] + b1[1]) / 2 + normal[1] * (fontPx * 0.9) + (b1[1] - a1[1]) / length * shift;
+      var x = (a1[0] + b1[0]) / 2 + normal[0] * away + (b1[0] - a1[0]) / length * shift;
+      var y = (a1[1] + b1[1]) / 2 + normal[1] * away + (b1[1] - a1[1]) / length * shift;
       var deg = Math.atan2(b1[1] - a1[1], b1[0] - a1[0]) * 180 / Math.PI;
       if (deg > 90) deg -= 180;
       if (deg <= -90) deg += 180;

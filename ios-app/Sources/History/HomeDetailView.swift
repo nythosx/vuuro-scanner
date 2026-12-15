@@ -52,8 +52,11 @@ struct HomeDetailView: View {
         }
         .background(VuuroColor.bgApp)
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear { reload() }
-        .sheet(item: $selectedSession) { entry in
+        .onAppear {
+            CrashWatch.shared.screen("History, home")
+            reload()
+        }
+        .sheet(item: $selectedSession, onDismiss: { CrashWatch.shared.screen("History, home") }) { entry in
             NavigationStack {
                 ScanResultsReportView(
                     entry: entry,
