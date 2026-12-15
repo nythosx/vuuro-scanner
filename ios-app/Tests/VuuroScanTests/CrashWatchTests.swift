@@ -76,6 +76,29 @@ final class CrashWatchTests: XCTestCase {
         XCTAssertEqual(MetricKitSummary.exceptionName(1), "EXC_BAD_ACCESS")
     }
 
+    func testTheCrashedThreadIsListedTopFirstWithTheException() throws {
+        let json = """
+        {"crashDiagnostics":[{"diagnosticMetaData":{"signal":6,"exceptionReason":{"exceptionName":"NSInvalidArgumentException","className":"NSException","composedMessage":"bad texture"}},
+        "callStackTree":{"callStackPerThread":true,"callStacks":[
+        {"threadAttributed":false,"callStackRootFrames":[{"binaryName":"libsystem_kernel.dylib","binaryUUID":"AAA","offsetIntoBinaryTextSegment":3284,"subFrames":[{"binaryName":"dyld","binaryUUID":"BBB","offsetIntoBinaryTextSegment":21796}]}]},
+        {"threadAttributed":true,"callStackRootFrames":[{"binaryName":"libsystem_c.dylib","binaryUUID":"CCC","offsetIntoBinaryTextSegment":120,"subFrames":[{"binaryName":"VuuroScan","binaryUUID":"DDD","offsetIntoBinaryTextSegment":5474752,"subFrames":[{"binaryName":"SwiftUI","binaryUUID":"EEE","offsetIntoBinaryTextSegment":99}]}]}]}
+        ]}}]}
+        """
+        let lines = try MetricKitSummary.crashedThread(json: Data(json.utf8), maxFrames: 2)
+        XCTAssertEqual(lines, [
+            "Exception: NSInvalidArgumentException, NSException, bad texture",
+            "Crashed thread, 2 frame(s), top first:",
+            "0 libsystem_c.dylib +120 CCC",
+            "1 VuuroScan +5474752 DDD",
+        ])
+    }
+
+    func testAReportWithoutAMarkedThreadSaysSo() throws {
+        let json = #"{"crashDiagnostics":[{"callStackTree":{"callStacks":[{"threadAttributed":false,"callStackRootFrames":[]}]}}]}"#
+        XCTAssertEqual(try MetricKitSummary.crashedThread(json: Data(json.utf8), maxFrames: 40), ["No thread is marked as the crashed one"])
+        XCTAssertEqual(try MetricKitSummary.crashedThread(json: Data(#"{"hangDiagnostics":[]}"#.utf8), maxFrames: 40), [])
+    }
+
     func testMemoryKillsInTheExitCountsAreLogged() {
         let end = Date(timeIntervalSince1970: 1_796_330_400)
         XCTAssertNil(MetricKitSummary.exits(MetricKitSummary.Exits(foregroundNormal: 4), end: end))

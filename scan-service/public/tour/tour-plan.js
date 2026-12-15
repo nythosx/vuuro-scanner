@@ -64,7 +64,7 @@
     return { ox: ox, oz: oz, cos: Math.cos(rotation), sin: Math.sin(rotation) };
   }
 
-  function placedRooms(rooms) {
+  function placedRooms(rooms, gapM) {
     var placed = [];
     var cursorX = 0;
     var allHaveOrigin = rooms.every(function (room) {
@@ -102,7 +102,7 @@
         ox = cursorX;
         oz = 0;
         lined = true;
-        cursorX += width + GAP_M;
+        cursorX += width + (gapM > GAP_M ? gapM : GAP_M);
       }
       var place = pose
         ? (function (pose) {
@@ -291,6 +291,27 @@
     var planH = Math.max(bounds.maxZ - bounds.minZ, 0.1);
     var fit = fitPlan(planW, planH, Math.max(areaW - edge * 2, 60), Math.max(areaH - edge * 2, 60));
     var scale = fit.scale;
+    var tileGapM = GAP_M;
+    var linedCount = placed.filter(function (item) { return item.lined; }).length;
+    var maxGapPx = 0.4 * Math.max(areaW, areaH) / Math.max(1, linedCount - 1);
+    for (var pass = 0; pass < 4 && linedCount > 1; pass++) {
+      var neededM = Math.min(tileGapPx(scale), maxGapPx) / scale;
+      if (neededM <= tileGapM + 0.01) {
+        break;
+      }
+      tileGapM = neededM;
+      placed = placedRooms(rooms, tileGapM);
+      if (floors.length > 1) {
+        placed = placed.filter(function (item) { return floorKey(item.room) === selectedFloor; });
+      }
+      bounds = boundsOf(placed.map(function (item) {
+        return { points: item.points.map(aligned) };
+      }));
+      planW = Math.max(bounds.maxX - bounds.minX, 0.1);
+      planH = Math.max(bounds.maxZ - bounds.minZ, 0.1);
+      fit = fitPlan(planW, planH, Math.max(areaW - edge * 2, 60), Math.max(areaH - edge * 2, 60));
+      scale = fit.scale;
+    }
     var drawW = (fit.rotated ? planH : planW) * scale;
     var drawH = (fit.rotated ? planW : planH) * scale;
     var offsetX = (canvasW - drawW) / 2;
@@ -371,7 +392,9 @@
       var roomYs = item.points.map(function (p) { return toPx(p)[1]; });
       var roomHeight = (Math.max.apply(null, roomYs) - Math.min.apply(null, roomYs)) * 0.85;
       var maxLines = roomHeight >= 2 * nameSize * 1.15 + (area > 0 ? areaSize + 3 : 0) ? 2 : 1;
-      var fit = fitRoomLabel(item.room.label || '', (Math.max.apply(null, roomXs) - Math.min.apply(null, roomXs)) * 0.85, nameSize, maxLines);
+      var spanY = maxLines * nameSize * 0.6;
+      var clearPx = clearWidthAt(item.points.map(toPx), at, [at[1] - spanY, at[1], at[1] + spanY]) - EXTERIOR_WALL_M * scale - 8;
+      var fit = fitRoomLabel(item.room.label || '', Math.min((Math.max.apply(null, roomXs) - Math.min.apply(null, roomXs)) * 0.85, Math.max(clearPx, nameSize * 3)), nameSize, maxLines);
       nameSize = fit.size;
       var lineHeight = nameSize * 1.15;
       var extraLines = fit.lines.length - 1;
@@ -448,6 +471,31 @@
     }
 
     return true;
+  }
+
+  function clearWidthAt(points, at, ys) {
+    var half = Infinity;
+    ys.forEach(function (y) {
+      var left = -Infinity;
+      var right = Infinity;
+      for (var i = 0; i < points.length; i++) {
+        var a = points[i];
+        var b = points[(i + 1) % points.length];
+        if ((a[1] > y) === (b[1] > y)) {
+          continue;
+        }
+        var x = a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+        if (x <= at[0]) {
+          left = Math.max(left, x);
+        } else {
+          right = Math.min(right, x);
+        }
+      }
+      if (isFinite(left) && isFinite(right)) {
+        half = Math.min(half, at[0] - left, right - at[0]);
+      }
+    });
+    return isFinite(half) ? half * 2 : Infinity;
   }
 
   function fitRoomLabel(text, maxWidth, size, maxLines) {
@@ -889,6 +937,11 @@
     return group;
   }
 
+  function tileGapPx(scale) {
+    var fontPx = 10 * Math.max(0.85, Math.min(1.3, scale / 60));
+    return 2 * (EXTERIOR_WALL_M / 2 * scale + DIMENSION_OFFSET_PX + TOTAL_ROW_PX + fontPx * 1.5) + 8;
+  }
+
   function sideDimensions(placed, shared, aligned, alignedToPx, bounds, scale) {
     var offsetPx = EXTERIOR_WALL_M / 2 * scale + DIMENSION_OFFSET_PX;
     var fontPx = 10 * Math.max(0.85, Math.min(1.3, scale / 60));
@@ -932,7 +985,7 @@
       var textWidth = value.length * fontPx * 0.55;
       if (!totalLabel && textWidth > length) {
         if (place === 'middle') {
-          away = -DIMENSION_OFFSET_PX / 2;
+          away = -Math.min(fontPx * 0.6 + 2, DIMENSION_OFFSET_PX - fontPx * 0.4);
         } else {
           shift = ((length + textWidth) / 2 + 6) * (place === 'first' ? -1 : 1);
         }

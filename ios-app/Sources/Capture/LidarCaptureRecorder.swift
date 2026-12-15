@@ -444,6 +444,17 @@ final class LidarCaptureRecorder {
     private var configAfterDueAt: TimeInterval?
     private var configAfterFirstReadAt: TimeInterval?
     static let configAfterDelayS: TimeInterval = 1
+    static let configCheckIntervalS: TimeInterval = 3
+    static let maxRestoresPerRoom = 5
+    private var nextConfigCheckAt: TimeInterval = .infinity
+    private var roomRestores = 0
+    private var restoreLimitLogged = false
+    static let meshKickAfterS: TimeInterval = 20
+    static let meshUnavailableAfterKickS: TimeInterval = 15
+    private var meshKickedAt: TimeInterval = 0
+    private var roomStartedUptime: TimeInterval = 0
+    private var meshKicked = false
+    private var lastFrameMeshPieces = 0
     private var roomBoxes: [LidarRoomBox] = []
     private var lastDepthPose: simd_float4x4?
     private var lastDepthAt: TimeInterval = -.infinity
@@ -586,6 +597,12 @@ final class LidarCaptureRecorder {
         lastHighResAt = -.infinity
         roomHighResTaken = 0
         meshShrinkLogged = false
+        nextConfigCheckAt = ProcessInfo.processInfo.systemUptime + Self.configCheckIntervalS
+        roomRestores = 0
+        restoreLimitLogged = false
+        roomStartedUptime = ProcessInfo.processInfo.systemUptime
+        meshKicked = false
+        meshKickedAt = 0
         roomHighResFailures = 0
         roomHighResSkips = [:]
         highResOn = HighResPhotoSettings.isEnabled
@@ -802,6 +819,10 @@ final class LidarCaptureRecorder {
         if let due = configAfterDueAt, uptime >= due, let configuration = session.configuration as? ARWorldTrackingConfiguration {
             readConfigAfter(configuration, at: uptime)
         }
+        if uptime >= nextConfigCheckAt {
+            nextConfigCheckAt = uptime + Self.configCheckIntervalS
+            restoreLostOptions(session, at: uptime)
+        }
         if !lateConfigChecked, manifest?.roomPlanConfig == nil, let configuration = session.configuration {
             lateConfigChecked = true
             let elapsed = startedAt.map { Date().timeIntervalSince($0) } ?? 0
@@ -809,6 +830,7 @@ final class LidarCaptureRecorder {
             prepareSession(session)
         }
         let meshAnchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
+        lastFrameMeshPieces = meshAnchors.count
         coverage.ingest(frame: frame, meshAnchors: meshAnchors, intervalS: LidarHeatPlan.coverageIntervalS(warm: heatWarm))
         updateRoomReport(meshAnchors: meshAnchors, depthSeen: frame.sceneDepth != nil || frame.smoothedSceneDepth != nil)
         if !meshAnchors.isEmpty {
@@ -890,6 +912,68 @@ final class LidarCaptureRecorder {
         logGap(gap)
         storeGaps()
         persistManifest()
+    }
+
+    nonisolated static func lostOptions(depthSupported: Bool, hasDepth: Bool, smoothedSupported: Bool, hasSmoothed: Bool, meshSupported: Bool, hasMesh: Bool) -> [String] {
+        var lost: [String] = []
+        if depthSupported && !hasDepth { lost.append("depth") }
+        if smoothedSupported && !hasSmoothed { lost.append("smoothed depth") }
+        if meshSupported && !hasMesh { lost.append("mesh") }
+        return lost
+    }
+
+    nonisolated static func meshKickDue(meshOn: Bool, roomMeshPieces: Int, secondsInRoom: TimeInterval, alreadyKicked: Bool) -> Bool {
+        meshOn && roomMeshPieces == 0 && secondsInRoom >= meshKickAfterS && !alreadyKicked
+    }
+
+    nonisolated static func meshUnavailableDue(kicked: Bool, secondsSinceKick: TimeInterval, roomMeshPieces: Int, alreadyShown: Bool) -> Bool {
+        kicked && roomMeshPieces == 0 && secondsSinceKick >= meshUnavailableAfterKickS && !alreadyShown
+    }
+
+    private func restoreLostOptions(_ session: ARSession, at uptime: TimeInterval) {
+        guard let current = session.configuration as? ARWorldTrackingConfiguration else { return }
+        let lost = Self.lostOptions(
+            depthSupported: ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth),
+            hasDepth: current.frameSemantics.contains(.sceneDepth),
+            smoothedSupported: ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth),
+            hasSmoothed: current.frameSemantics.contains(.smoothedSceneDepth),
+            meshSupported: ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification),
+            hasMesh: current.sceneReconstruction.contains(.meshWithClassification)
+        )
+        guard !lost.isEmpty else {
+            let meshOn = current.sceneReconstruction.contains(.meshWithClassification) || current.sceneReconstruction.contains(.mesh)
+            let pieces = max(roomMeshAnchorIds.count, lastFrameMeshPieces)
+            if pieces > 0, status.meshUnavailable {
+                status.setMeshUnavailable(false)
+                recordAppEvent("Live mesh arrived after all, the no live mesh note is cleared")
+            }
+            if Self.meshUnavailableDue(kicked: meshKicked, secondsSinceKick: uptime - meshKickedAt, roomMeshPieces: pieces, alreadyShown: status.meshUnavailable) {
+                status.setMeshUnavailable(true)
+                recordAppEvent(String(format: "Still no mesh from ARKit %.0f s after the settings were run again, the no live mesh note is shown", uptime - meshKickedAt))
+            }
+            if Self.meshKickDue(meshOn: meshOn, roomMeshPieces: pieces, secondsInRoom: uptime - roomStartedUptime, alreadyKicked: meshKicked),
+               let again = current.copy() as? ARWorldTrackingConfiguration {
+                meshKicked = true
+                meshKickedAt = uptime
+                session.run(again)
+                recordAppEvent(String(format: "Mesh is on but ARKit gave no mesh after %.0f s, the same settings were run again", uptime - roomStartedUptime))
+            }
+            return
+        }
+        guard roomRestores < Self.maxRestoresPerRoom else {
+            if !restoreLimitLogged {
+                restoreLimitLogged = true
+                recordAppEvent("RoomPlan dropped \(lost.joined(separator: ", ")) again, not added back after \(Self.maxRestoresPerRoom) times in this room")
+            }
+            return
+        }
+        guard let updated = current.copy() as? ARWorldTrackingConfiguration else { return }
+        if lost.contains("depth") { updated.frameSemantics.insert(.sceneDepth) }
+        if lost.contains("smoothed depth") { updated.frameSemantics.insert(.smoothedSceneDepth) }
+        if lost.contains("mesh") { updated.sceneReconstruction.insert(.meshWithClassification) }
+        session.run(updated)
+        roomRestores += 1
+        recordAppEvent("RoomPlan dropped \(lost.joined(separator: ", ")), added back (\(roomRestores) time(s) in this room)")
     }
 
     private func readConfigAfter(_ configuration: ARWorldTrackingConfiguration, at uptime: TimeInterval) {

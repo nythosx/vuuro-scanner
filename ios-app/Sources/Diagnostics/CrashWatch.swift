@@ -72,6 +72,42 @@ enum SessionEnd {
 }
 
 enum MetricKitSummary {
+    static func crashedThread(json: Data, maxFrames: Int) throws -> [String] {
+        let root = try JSONSerialization.jsonObject(with: json)
+        guard let payload = root as? [String: Any],
+              let crashes = payload["crashDiagnostics"] as? [[String: Any]] else { return [] }
+        var lines: [String] = []
+        for crash in crashes {
+            if let meta = crash["diagnosticMetaData"] as? [String: Any],
+               let reason = meta["exceptionReason"] as? [String: Any] {
+                let parts = ["exceptionName", "className", "composedMessage"].compactMap { reason[$0] as? String }.filter { !$0.isEmpty }
+                if !parts.isEmpty {
+                    lines.append("Exception: " + parts.joined(separator: ", "))
+                }
+            }
+            let tree = crash["callStackTree"] as? [String: Any]
+            let stacks = tree?["callStacks"] as? [[String: Any]] ?? []
+            guard let stack = stacks.first(where: { ($0["threadAttributed"] as? Bool) == true }) else {
+                lines.append("No thread is marked as the crashed one")
+                continue
+            }
+            var frames: [[String: Any]] = []
+            var level = stack["callStackRootFrames"] as? [[String: Any]] ?? []
+            while let frame = level.first, frames.count < maxFrames {
+                frames.append(frame)
+                level = frame["subFrames"] as? [[String: Any]] ?? []
+            }
+            lines.append("Crashed thread, \(frames.count) frame(s), top first:")
+            for (index, frame) in frames.enumerated() {
+                let name = frame["binaryName"] as? String ?? "unknown"
+                let offset = (frame["offsetIntoBinaryTextSegment"] as? NSNumber)?.intValue ?? -1
+                let uuid = frame["binaryUUID"] as? String ?? "no UUID"
+                lines.append("\(index) \(name) +\(offset) \(uuid)")
+            }
+        }
+        return lines
+    }
+
     static func signalName(_ signal: Int) -> String {
         switch signal {
         case 4: return "SIGILL"
@@ -229,6 +265,18 @@ final class MetricKitReceiver: NSObject, MXMetricManagerSubscriber {
         guard let files = try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [] }
         let texts = files.filter { $0.pathExtension == "txt" }.sorted { $0.lastPathComponent < $1.lastPathComponent }.suffix(limit)
         return texts.compactMap { try? String(contentsOf: $0, encoding: .utf8) }.filter { !$0.isEmpty }
+    }
+
+    static func latestCrashedThread(in folder: URL, maxFrames: Int) -> [String] {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: folder.path) else { return [] }
+        do {
+            let files = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            guard let latest = files.filter({ $0.pathExtension == "json" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).last else { return [] }
+            return try MetricKitSummary.crashedThread(json: Data(contentsOf: latest), maxFrames: maxFrames)
+        } catch {
+            return ["The latest MetricKit report could not be read: \(error.localizedDescription)"]
+        }
     }
 
     static func latestReport(in folder: URL, maxCharacters: Int) -> String? {

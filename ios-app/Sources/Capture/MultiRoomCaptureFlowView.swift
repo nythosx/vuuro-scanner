@@ -390,6 +390,10 @@ struct MultiRoomCaptureFlowView: View {
             guard missing else { return }
             onError(AppError(site: .captureFailed, underlying: PlainError(message: vuuroLocalized("The camera didn't start. Close any other app using the camera, then tap Try again. Rooms you already finished are kept."))), existingSession)
         }
+        .onReceive(coordinator.lidarRecorder.status.$meshUnavailable) { unavailable in
+            guard unavailable, showsLiveMesh, showsMultiCaptureChrome else { return }
+            VuuroToast.shared.show(vuuroLocalized(LidarRecordingStatus.meshUnavailableText), duration: 6)
+        }
         .onReceive(coordinator.lidarRecorder.status.$tooHot) { tooHot in
             guard tooHot, showsMultiCaptureChrome else { return }
             DiagnosticsLog.shared.record("Room finished on its own: the phone is critically hot", category: .state)
@@ -1013,7 +1017,11 @@ struct MultiRoomCaptureFlowView: View {
                 Spacer(minLength: 0)
                 VuuroLiveMeshPill(isOn: showsLiveMesh) {
                     showsLiveMesh.toggle()
-                    VuuroToast.shared.show(vuuroLocalized(VuuroLiveMeshPill.toast(isOn: showsLiveMesh)))
+                    if showsLiveMesh && coordinator.lidarRecorder.status.meshUnavailable {
+                        VuuroToast.shared.show(vuuroLocalized(LidarRecordingStatus.meshUnavailableText), duration: 6)
+                    } else {
+                        VuuroToast.shared.show(vuuroLocalized(VuuroLiveMeshPill.toast(isOn: showsLiveMesh)))
+                    }
                 }
                 .accessibilityIdentifier("multiCapture.liveMesh")
                 VuuroCaptureTogglePill(isOn: roomTypeGuessOn) {

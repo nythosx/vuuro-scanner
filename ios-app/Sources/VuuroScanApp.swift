@@ -638,6 +638,10 @@ private struct RoomCaptureFlowStep: View {
                     }
                 }
                 .captureInterruptionWarnings(isScanning: coordinator.state == .scanning)
+                .onReceive(coordinator.lidarRecorder.status.$meshUnavailable) { unavailable in
+                    guard unavailable, showsLiveMesh, showsSingleCaptureChrome else { return }
+                    VuuroToast.shared.show(vuuroLocalized(LidarRecordingStatus.meshUnavailableText), duration: 6)
+                }
                 .onReceive(coordinator.lidarRecorder.status.$tooHot) { tooHot in
                     guard tooHot, showsSingleCaptureChrome else { return }
                     DiagnosticsLog.shared.record("Room finished on its own: the phone is critically hot", category: .state)
@@ -758,7 +762,11 @@ private struct RoomCaptureFlowStep: View {
                 Spacer(minLength: 0)
                 VuuroLiveMeshPill(isOn: showsLiveMesh) {
                     showsLiveMesh.toggle()
-                    VuuroToast.shared.show(vuuroLocalized(VuuroLiveMeshPill.toast(isOn: showsLiveMesh)))
+                    if showsLiveMesh && coordinator.lidarRecorder.status.meshUnavailable {
+                        VuuroToast.shared.show(vuuroLocalized(LidarRecordingStatus.meshUnavailableText), duration: 6)
+                    } else {
+                        VuuroToast.shared.show(vuuroLocalized(VuuroLiveMeshPill.toast(isOn: showsLiveMesh)))
+                    }
                 }
                 .accessibilityIdentifier("capture.liveMesh")
                 VuuroCaptureTogglePill(isOn: roomTypeGuessOn) {
@@ -1091,6 +1099,7 @@ private struct RoomCaptureFlowStep: View {
         photoCaptureContext?.coordinator.recordFinishCoverage()
         photoCaptureContext = nil
         UIApplication.shared.isIdleTimerDisabled = false
+        coordinator.endARSession(reason: "the photo step is done or skipped")
         guard let room = coordinator.capturedRoom else { return }
         let export = roomExport(for: room)
         await earlyRoomTask?.value

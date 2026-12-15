@@ -55,6 +55,7 @@ enum DiagnosticsReport {
             lines.append("None received yet. iOS delivers them on a later app start.")
         } else {
             lines.append(contentsOf: crashes)
+            lines.append(contentsOf: MetricKitReceiver.latestCrashedThread(in: CrashWatch.metricKitFolder, maxFrames: 40))
             if let latest = MetricKitReceiver.latestReport(in: CrashWatch.metricKitFolder, maxCharacters: 6000) {
                 lines.append("Latest report (JSON, first 6000 characters):")
                 lines.append(latest)

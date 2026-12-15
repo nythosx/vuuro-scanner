@@ -97,6 +97,14 @@ final class CaptureCoordinator: NSObject, ObservableObject {
     private static let walkPathMaxPoints = 400
 
     let lidarRecorder = LidarCaptureRecorder()
+    private var arSessionEnded = false
+
+    func endARSession(reason: String) {
+        guard !arSessionEnded else { return }
+        arSessionEnded = true
+        arSession.pause()
+        DiagnosticsLog.shared.record("AR session paused after the room: \(reason)", category: .state)
+    }
 
     deinit {
         walkPathTask?.cancel()

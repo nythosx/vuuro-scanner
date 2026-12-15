@@ -405,6 +405,7 @@ final class LidarRecordingStatus: ObservableObject {
     @Published private(set) var holdNote: String?
     @Published private(set) var paceFast = false
     @Published private(set) var paceRatio: Float?
+    @Published private(set) var meshUnavailable = false
     private var watch = LidarPauseWatch()
 
     nonisolated static let slowDownText = "Turn slower for sharp photos."
@@ -413,6 +414,7 @@ final class LidarRecordingStatus: ObservableObject {
     nonisolated static let paceText = "Slow down"
     nonisolated static let paceOkText = "Pan speed"
     nonisolated static let heatOkText = "The phone temperature is fine."
+    nonisolated static let meshUnavailableText = "LiDAR gives no live mesh in this room, so the blue lines can't show. The scan still records depth for the 3D."
 
     @discardableResult
     func update(_ reason: LidarSkipReason?, at time: TimeInterval) -> Bool {
@@ -432,6 +434,11 @@ final class LidarRecordingStatus: ObservableObject {
         if holdNote != nil { holdNote = nil }
         if paceFast { paceFast = false }
         if paceRatio != nil { paceRatio = nil }
+        if meshUnavailable { meshUnavailable = false }
+    }
+
+    func setMeshUnavailable(_ unavailable: Bool) {
+        if meshUnavailable != unavailable { meshUnavailable = unavailable }
     }
 
     func setPaceRatio(_ ratio: Float?) {
