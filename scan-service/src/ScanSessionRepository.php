@@ -1286,6 +1286,33 @@ final class ScanSessionRepository
         });
     }
 
+    public function refitRoom(string $sessionId, string $roomId, callable $refit): ?array
+    {
+        return $this->withWriteLock(function () use ($sessionId, $roomId, $refit) {
+            $floorPlan = $this->findFloorPlan($sessionId);
+            if ($floorPlan === null) {
+                return null;
+            }
+            $index = self::roomIndex($floorPlan['rooms'], $roomId);
+            if ($index === null) {
+                return null;
+            }
+            foreach ($floorPlan['room_splits'] ?? [] as $split) {
+                if (($split['room_id'] ?? null) === $roomId || ($split['new_room_id'] ?? null) === $roomId) {
+                    return null;
+                }
+            }
+            $before = $floorPlan['rooms'][$index];
+            $after = $refit($before);
+            if (!is_array($after) || ($after['outline_m'] ?? null) === ($before['outline_m'] ?? null)) {
+                return null;
+            }
+            $floorPlan['rooms'][$index] = $after;
+            $this->saveFloorPlan($sessionId, $floorPlan);
+            return ['before' => $before, 'after' => $after];
+        });
+    }
+
     public function updateRoomFloor(string $sessionId, string $roomId, ?string $floor): array
     {
         return $this->withWriteLock(function () use ($sessionId, $roomId, $floor) {

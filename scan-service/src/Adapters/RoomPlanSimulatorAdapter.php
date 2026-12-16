@@ -561,6 +561,57 @@ final class RoomPlanSimulatorAdapter
         return is_finite($share) && $share >= 0.0 && $share <= 1.0 ? round($share, 3) : null;
     }
 
+    public static function refitOutline(array $room, array $originalCapture, array $fittedCapture, int $floorIndex): ?array
+    {
+        $original = self::outlineFromCapture($room, $originalCapture, $floorIndex);
+        $current = $room['outline_m'] ?? null;
+        if ($original === null || !is_array($current) || count($current) !== count($original['outline_m'])) {
+            return null;
+        }
+        foreach ($original['outline_m'] as $i => $point) {
+            if (!is_array($current[$i] ?? null) || abs((float) ($current[$i][0] ?? 0) - $point[0]) > 0.002 || abs((float) ($current[$i][1] ?? 0) - $point[1]) > 0.002) {
+                return null;
+            }
+        }
+        return self::outlineFromCapture($room, $fittedCapture, $floorIndex);
+    }
+
+    private static function outlineFromCapture(array $room, array $rawCapture, int $floorIndex): ?array
+    {
+        $corners = $rawCapture['floors'][$floorIndex]['polygonCorners'] ?? null;
+        if (!is_array($corners) || count($corners) < 3) {
+            return null;
+        }
+        foreach ($corners as $corner) {
+            if (!is_array($corner)) {
+                return null;
+            }
+        }
+        $scanned2d = array_map(static fn (array $p) => [(float) ($p[0] ?? 0), (float) ($p[2] ?? 0)], $corners);
+        $points2d = WallSnap::snap(
+            WallPockets::close($scanned2d, $rawCapture, "floors[$floorIndex]"),
+            $rawCapture,
+            "floors[$floorIndex]"
+        );
+        $area = self::polygonArea($points2d);
+        if ($area < self::MIN_POLYGON_AREA_M2) {
+            return null;
+        }
+        [$minX, $minZ] = self::minXZ($scanned2d);
+        [$width, $length] = self::boundingDimensions($points2d);
+        $room['outline_m'] = self::roomLocalOutline($points2d, $minX, $minZ);
+        $room['floor_area_m2'] = round($area, 2);
+        $room['perimeter_m'] = round(self::polygonPerimeter($points2d), 2);
+        $room['bounding_dimensions_m'] = ['width_m' => round($width, 2), 'length_m' => round($length, 2)];
+        $height = $room['height_m'] ?? null;
+        if (is_int($height) || is_float($height)) {
+            $room['volume_m3_indicative'] = round($area * (float) $height, 2);
+        }
+        $share = $room['headroom_1_5m_share'] ?? null;
+        $room['headroom_area_m2'] = self::headroomAreaM2($area, is_int($share) || is_float($share) ? (float) $share : null);
+        return $room;
+    }
+
     public static function headroomAreaM2(float $areaM2, ?float $share): ?float
     {
         if ($share === null || $share >= self::SLOPED_HEADROOM_SHARE) {

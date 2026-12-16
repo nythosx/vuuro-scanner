@@ -207,6 +207,13 @@ function skyboxStore(): \VuuroScan\Export\StandSkyboxStore
     return new \VuuroScan\Export\StandSkyboxStore(__DIR__ . '/../data/skybox');
 }
 
+function finishDepthFitInBackground(): void
+{
+    finishResponseEarly();
+    ignore_user_abort(true);
+    set_time_limit(120);
+}
+
 function finishResponseEarly(): bool
 {
     if (function_exists('frankenphp_finish_request')) {
@@ -245,6 +252,54 @@ function lidarHighlightList(string $sessionId): array
 function lidarCaptureStore(): \VuuroScan\Export\LidarCaptureStore
 {
     return new \VuuroScan\Export\LidarCaptureStore(__DIR__ . '/../data/lidar-capture');
+}
+
+function rawCaptureStore(): \VuuroScan\Export\RawCaptureStore
+{
+    return new \VuuroScan\Export\RawCaptureStore(__DIR__ . '/../data/raw-capture');
+}
+
+function saveRawCapture(string $sessionId, array $rooms, array $rawCapture): void
+{
+    $roomIds = array_values(array_filter(array_map(static fn (array $room) => $room['room_id'] ?? null, $rooms), 'is_string'));
+    if (!rawCaptureStore()->save($sessionId, $roomIds, $rawCapture)) {
+        error_log("VuuroScan wall fit: the RoomPlan capture for session $sessionId was not kept, its walls will not be fitted to the LiDAR depth.");
+    }
+}
+
+function refitRoomsFromDepth(ScanSessionRepository $repo, string $sessionId): void
+{
+    $zipPath = lidarCaptureStore()->zipPath($sessionId);
+    $entries = rawCaptureStore()->all($sessionId);
+    if ($zipPath === null || $entries === []) {
+        return;
+    }
+    $raws = array_map(static fn (array $entry) => $entry['raw_capture'], $entries);
+    try {
+        $results = \VuuroScan\Adapters\DepthWallFit::refine($raws, $zipPath);
+    } catch (\Throwable $e) {
+        error_log('VuuroScan wall fit ' . get_class($e) . ': ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
+        $repo->logAccess($sessionId, 'wall_fit', 'failed');
+        return;
+    }
+    foreach ($results as $key => $result) {
+        if ($result['skipped'] !== null) {
+            error_log("VuuroScan wall fit session $sessionId: skipped, {$result['skipped']}.");
+            $repo->logAccess($sessionId, 'wall_fit', 'skipped');
+            continue;
+        }
+        foreach ($result['walls'] as $wall) {
+            error_log(sprintf('VuuroScan wall fit session %s: wall %s %.3f m -> %.3f m (start %s; end %s)', $sessionId, (string) $wall['wall'], $wall['length_m'], $wall['fitted_length_m'], $wall['start'], $wall['end']));
+        }
+        if (!$result['changed']) {
+            $repo->logAccess($sessionId, 'wall_fit', 'unchanged');
+            continue;
+        }
+        foreach ($entries[$key]['room_ids'] as $floorIndex => $roomId) {
+            $change = $repo->refitRoom($sessionId, (string) $roomId, static fn (array $room) => RoomPlanSimulatorAdapter::refitOutline($room, $entries[$key]['raw_capture'], $result['raw_capture'], (int) $floorIndex));
+            $repo->logAccess($sessionId, 'wall_fit', $change === null ? 'unchanged' : sprintf('%s %.2f m2 -> %.2f m2', (string) $roomId, $change['before']['floor_area_m2'], $change['after']['floor_area_m2']));
+        }
+    }
 }
 
 function lidarCaptureInfo(string $sessionId): ?array
@@ -460,6 +515,7 @@ function deleteSessionPhotoDir(string $sessionId): void
     skyboxStore()->deleteSession($sessionId);
     lidarModelStore()->deleteSession($sessionId);
     lidarCaptureStore()->deleteSession($sessionId);
+    rawCaptureStore()->deleteSession($sessionId);
     $photoDir = __DIR__ . '/../data/photos/' . $sessionId;
     if (!is_dir($photoDir)) {
         return;
@@ -1761,11 +1817,16 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/capture$#', $path
         }
         throw $e;
     }
+    saveRawCapture($session['id'], $capturedFloorPlan['rooms'], $body['raw_capture']);
     $floorPlan = attachTourMetadata($floorPlan, $session, presented_token(), $settings);
     if ($holdsIdempotencyClaim) {
         $repo->completeIdempotencyKey($session['id'], $idempotencyKey, $floorPlan);
     }
     respond(200, $floorPlan);
+    if (lidarCaptureStore()->zipPath($session['id']) !== null) {
+        finishDepthFitInBackground();
+        refitRoomsFromDepth($repo, $session['id']);
+    }
     return;
 }
 
@@ -1819,6 +1880,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/rooms$#', $path, 
 
     $adapter = new RoomPlanSimulatorAdapter();
     $rooms = [];
+    $keptRaw = [];
     $captureProvider = 'roomplan';
     $capturedAt = gmdate('c');
     $sessionDefault = trim((string) ($session['default_floor'] ?? ''));
@@ -1866,6 +1928,7 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/rooms$#', $path, 
             return;
         }
         $rooms = array_merge($rooms, $adapted['rooms']);
+        $keptRaw[] = [$adapted['rooms'], $capture['raw_capture']];
         $captureProvider = $adapted['capture_provider'];
         $capturedAt = $adapted['captured_at'];
     }
@@ -1887,7 +1950,14 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/rooms$#', $path, 
         return;
     }
 
+    foreach ($keptRaw as [$keptRooms, $keptCapture]) {
+        saveRawCapture($session['id'], $keptRooms, $keptCapture);
+    }
     respond(200, attachTourMetadata($floorPlan, $session, presented_token(), $settings));
+    if (lidarCaptureStore()->zipPath($session['id']) !== null) {
+        finishDepthFitInBackground();
+        refitRoomsFromDepth($repo, $session['id']);
+    }
     return;
 }
 
@@ -3131,6 +3201,8 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-capture/com
         $repo->logAccess($session['id'], 'auto_build', autoBuildSpawn(__DIR__ . '/../data', autoBuildOrigin()) ? 'started' : 'not_started');
     }
     respond(201, ['lidar_capture' => lidarCaptureInfo($session['id'])]);
+    finishDepthFitInBackground();
+    refitRoomsFromDepth($repo, $session['id']);
     return;
 }
 

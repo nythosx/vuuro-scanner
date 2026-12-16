@@ -45,6 +45,7 @@ scan-service-net:
     - php tests/lidar_model_store_test.php
     - php tests/lidar_model_ktx2_test.php
     - php tests/lidar_capture_store_test.php
+    - php tests/depth_wall_fit_test.php
     - php tests/auto_build_test.php
     - php tests/tour_walk_test.php
     - php net/run_all.php
