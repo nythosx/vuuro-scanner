@@ -5,6 +5,7 @@ struct HomeView: View {
     let onStartMulti: () -> Void
     let onOpenSettings: () -> Void
     let onOpenHistory: () -> Void
+    let onOpenScan: (ScanHistoryEntry) -> Void
     let onOpenTerms: () -> Void
     let onResumePendingUpload: () -> Void
     var onResumeWalkthrough: (WalkthroughState) -> Void = { _ in }
@@ -132,15 +133,44 @@ struct HomeView: View {
                         .padding(.bottom, 12)
                     }
 
-                    VuuroSectionLabel(text: "Recent activity")
+                    HStack(alignment: .lastTextBaseline, spacing: 8) {
+                        Text("Recent activity")
+                            .font(.system(size: 12, weight: .bold))
+                            .tracking(0.6)
+                            .textCase(.uppercase)
+                            .foregroundStyle(VuuroColor.textSecondary)
+                        Spacer(minLength: 0)
+                        if recentScan != nil {
+                            Button(action: onOpenHistory) {
+                                HStack(spacing: 4) {
+                                    Text("View all")
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                .foregroundStyle(VuuroColor.accent)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("home.viewAll")
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, 8)
 
                     if let recentScan {
+                        let pills = RoomSummary.pills(for: recentScan.cachedRoomSummary)
                         VuuroRecentScanCard(
                             name: displayName(for: recentScan),
                             meta: metaLine(for: recentScan),
-                            badge: "Local",
-                            badgeStyle: .neutral,
-                            onTap: onOpenHistory
+                            badge: "Ready",
+                            badgeStyle: .good,
+                            secondBadge: "Local",
+                            pills: pills.labels,
+                            morePills: pills.more,
+                            showsChevron: true,
+                            onTap: { onOpenScan(recentScan) }
                         )
                         .accessibilityIdentifier("home.recentScan")
                     } else {
@@ -202,6 +232,10 @@ struct HomeView: View {
     }
 
     private func metaLine(for entry: ScanHistoryEntry) -> String {
-        "\(entry.purpose.displayName) · \(Self.metaDateFormatter().string(from: entry.lastActivityAt))"
+        let base = "\(entry.purpose.displayName) · \(Self.metaDateFormatter().string(from: entry.lastActivityAt))"
+        if let floor = entry.floor, !floor.isEmpty {
+            return "\(floor) · \(base)"
+        }
+        return base
     }
 }

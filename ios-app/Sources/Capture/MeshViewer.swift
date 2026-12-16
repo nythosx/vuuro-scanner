@@ -888,7 +888,7 @@ struct MeshViewer: View {
                 exportError = "The 3D model could not be saved as USDZ."
                 return
             }
-            if !ShareSheetPresenter.present(items: [url]) {
+            if !ShareSheetPresenter.present(items: [url], failureToast: false) {
                 exportError = "The share sheet could not open."
             }
         }

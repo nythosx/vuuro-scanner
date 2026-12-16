@@ -85,6 +85,7 @@ final class CaptureCoordinator: NSObject, ObservableObject {
 
     @Published private(set) var liveStats: CaptureLiveStats = .empty
     @Published private(set) var completionStatus: RoomCompletionStatus = .scanning
+    @Published private(set) var lookCheck = LookUpDownCheck()
 
     private var completionEstimator = RoomCompletionEstimator()
 
@@ -236,6 +237,7 @@ final class CaptureCoordinator: NSObject, ObservableObject {
         isApproachingSizeLimit = false
         liveStats = .empty
         completionStatus = .scanning
+        lookCheck = LookUpDownCheck()
         completionEstimator = RoomCompletionEstimator()
         liveUpdateThrottle.resetRoomTypeAnswered()
         startWalkPathTracking()
@@ -323,12 +325,25 @@ final class CaptureCoordinator: NSObject, ObservableObject {
                     let t = transform.columns.3
                     self.capturedRoomWalkPath.append([Double(t.x), Double(t.y), Double(t.z)])
                 }
+                if let frame = self.arSession.currentFrame, case .normal = frame.camera.trackingState {
+                    var check = self.lookCheck
+                    let pitch = LookUpDownCheck.pitchDegrees(frame.camera.transform)
+                    if let done = check.add(pitchDegrees: pitch, seconds: Double(Self.walkPathSampleIntervalNanoseconds) / 1_000_000_000) {
+                        DiagnosticsLog.shared.record("Room 1: \(done.rawValue) looked at during the scan, \(check.logLine())", category: .state)
+                    }
+                    if check != self.lookCheck {
+                        self.lookCheck = check
+                    }
+                }
                 try? await Task.sleep(nanoseconds: Self.walkPathSampleIntervalNanoseconds)
             }
         }
     }
 
     private func stopWalkPathTracking() {
+        if walkPathTask != nil {
+            DiagnosticsLog.shared.record("Look up and down at room end: \(lookCheck.logLine())", category: .state)
+        }
         walkPathTask?.cancel()
         walkPathTask = nil
         DiagnosticsLog.shared.record("Walk path tracking stopped, \(capturedRoomWalkPath.count) point(s) recorded", category: .info)
@@ -337,7 +352,8 @@ final class CaptureCoordinator: NSObject, ObservableObject {
     nonisolated static func computeStats(_ room: CapturedRoom) -> CaptureLiveStats {
         let walls = room.walls.count
         let floorsArea = computeLiveAreaFromFloors(room)
-        let area = wallLoopArea(wallSegments(room)) ?? (floorsArea > 0 ? floorsArea : computeLiveAreaFromWalls(room))
+        let segments = wallSegments(room)
+        let area = wallLoopArea(segments) ?? (floorsArea > 0 ? floorsArea : wallHullArea(segments))
         let height = room.walls.map { Double($0.dimensions.y) }.max()
         return CaptureLiveStats(walls: walls, areaM2: area, heightM: height, doors: room.doors.count, windows: room.windows.count, openings: room.openings.count)
     }
@@ -414,7 +430,10 @@ final class CaptureCoordinator: NSObject, ObservableObject {
 
         var total = 0.0
         for floor in room.floors {
-            guard floor.polygonCorners.count >= 3 else { return 0 }
+            guard floor.polygonCorners.count >= 3 else {
+                total += max(Double(floor.dimensions.x), 0) * max(Double(floor.dimensions.y), 0)
+                continue
+            }
             let worldCorners = floor.polygonCorners.map { corner -> (x: Double, z: Double) in
                 let world = floor.transform * simd_float4(corner, 1)
                 return (Double(world.x), Double(world.z))
@@ -430,22 +449,8 @@ final class CaptureCoordinator: NSObject, ObservableObject {
         return total
     }
 
-    nonisolated private static func computeLiveAreaFromWalls(_ room: CapturedRoom) -> Double {
-        guard !room.walls.isEmpty else { return 0 }
-
-        var points: [SIMD2<Double>] = []
-        points.reserveCapacity(room.walls.count * 4)
-
-        for wall in room.walls {
-            for corner in wall.polygonCorners {
-                let world = wall.transform * simd_float4(corner, 1)
-                let x = Double(world.x)
-                let z = Double(world.z)
-                guard x.isFinite, z.isFinite else { continue }
-                points.append(SIMD2<Double>(x, z))
-            }
-        }
-
+    nonisolated static func wallHullArea(_ segments: [(SIMD2<Double>, SIMD2<Double>)]) -> Double {
+        let points = segments.flatMap { [$0.0, $0.1] }
         guard points.count >= 3 else { return 0 }
 
         let hull = convexHull(points)

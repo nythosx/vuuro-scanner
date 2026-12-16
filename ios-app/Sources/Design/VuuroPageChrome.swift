@@ -87,11 +87,16 @@ struct VuuroRecentScanCard: View {
     let meta: String
     let badge: String
     var badgeStyle: VuuroBadgeStyle = .good
+    var secondBadge: String? = nil
+    var secondBadgeStyle: VuuroBadgeStyle = .neutral
+    var pills: [String] = []
+    var morePills: Int = 0
+    var showsChevron = false
     let onTap: () -> Void
 
     var body: some View {
         Button(action: onTap) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name)
                         .font(.system(size: 16, weight: .bold))
@@ -102,9 +107,30 @@ struct VuuroRecentScanCard: View {
                         .font(.system(size: 13))
                         .foregroundStyle(VuuroColor.textSecondary)
                         .multilineTextAlignment(.leading)
+                    if !pills.isEmpty || morePills > 0 {
+                        HStack(spacing: 6) {
+                            ForEach(pills, id: \.self) { pill in
+                                pillText(pill)
+                            }
+                            if morePills > 0 {
+                                pillText("+\(morePills)")
+                            }
+                        }
+                        .padding(.top, 8)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                VuuroBadge(badge, style: badgeStyle)
+                VStack(alignment: .trailing, spacing: 6) {
+                    VuuroBadge(badge, style: badgeStyle)
+                    if let secondBadge {
+                        VuuroBadge(secondBadge, style: secondBadgeStyle)
+                    }
+                }
+                if showsChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(VuuroColor.textTertiary)
+                }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -112,6 +138,16 @@ struct VuuroRecentScanCard: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 20)
+    }
+
+    private func pillText(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(VuuroColor.neutralText)
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(VuuroColor.bgInset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

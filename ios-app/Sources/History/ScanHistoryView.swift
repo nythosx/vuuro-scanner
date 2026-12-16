@@ -5,6 +5,7 @@ struct ScanHistoryView: View {
     var onAttachToSession: ((ScanHistoryEntry, FloorPlan) -> Void)?
     var onStartScan: (() -> Void)?
     var onAddRoomsToHome: ((ScanIdentity) -> Void)?
+    var openEntry: ScanHistoryEntry?
 
     @State private var entries: [ScanHistoryEntry] = []
     @State private var isLoadingEntries = true
@@ -13,6 +14,10 @@ struct ScanHistoryView: View {
     @State private var selectedFilter: HistoryFilter = .all
 
     @State private var selectedEntryForReport: ScanHistoryEntry?
+    @State private var didOpenEntry = false
+    @State private var reportOpenedFromHome = false
+    @State private var continuingFromReport = false
+    @State private var reportShown = false
     @State private var pendingDeleteEntry: ScanHistoryEntry?
     @State private var pendingServerDeleteEntry: ScanHistoryEntry?
     @State private var renameEntry: ScanHistoryEntry?
@@ -121,19 +126,25 @@ struct ScanHistoryView: View {
         .onAppear {
             CrashWatch.shared.screen("History")
             reloadEntries()
+            openEntryFromHome()
         }
-        .onDisappear { cleanUpTempFiles() }
-        .sheet(item: $selectedEntryForReport, onDismiss: { CrashWatch.shared.screen("History") }) { entry in
+        .onDisappear {
+            reportOpenedFromHome = false
+            cleanUpTempFiles()
+        }
+        .sheet(item: $selectedEntryForReport, onDismiss: reportClosed) { entry in
             NavigationStack {
                 ScanResultsReportView(
                     entry: entry,
                     onDelete: { reloadEntries() },
                     onContinueScan: { floor in
+                        continuingFromReport = true
                         selectedEntryForReport = nil
                         Task { await resumeToAddRooms(entry, floor: floor) }
                     }
                 )
             }
+            .onAppear { reportShown = true }
         }
         .sheet(item: $selectedHome) { homeKey in
             NavigationStack {
@@ -541,13 +552,67 @@ struct ScanHistoryView: View {
     }
 
     private func shareAccessCode(for entry: ScanHistoryEntry) {
-        guard let code = ScanShareCode.encode(entry) else { return }
+        guard let code = ScanShareCode.encode(entry) else {
+            DiagnosticsLog.shared.record("Share access for \(entry.sessionId.prefix(8)) not opened: the access code could not be made", category: .error)
+            VuuroToast.shared.show(vuuroLocalized("The access code could not be made for this scan."))
+            return
+        }
         let source = ShareCodeItemSource(
             code: code,
             subject: "Vuuro Scan access: \(entry.propertyId) / \(entry.unitId)",
             messageBody: "In Vuuro Scan, open History → Actions → \"Add a shared scan\" and paste this message or the code below to get full access to this scan: view, export, add rooms or floors to continue the walk, and delete. Only share it with someone you trust."
         )
         ShareSheetPresenter.present(items: [source])
+    }
+
+    private func openEntryFromHome() {
+        guard let openEntry, !didOpenEntry else { return }
+        didOpenEntry = true
+        reportOpenedFromHome = true
+        DiagnosticsLog.shared.record("Home opened the scan report of \(openEntry.sessionId.prefix(8)) from Recent activity", category: .info)
+        reportShown = false
+        selectedEntryForReport = openEntry
+        Task { await checkReportOpened(openEntry) }
+    }
+
+    @MainActor
+    private func checkReportOpened(_ entry: ScanHistoryEntry) async {
+        for attempt in 1...2 {
+            do {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+            } catch {
+                return
+            }
+            guard reportOpenedFromHome, !reportShown else { return }
+            if attempt == 1 {
+                DiagnosticsLog.shared.record("The scan report from Recent activity did not open, trying once more", category: .error)
+                selectedEntryForReport = nil
+                do {
+                    try await Task.sleep(nanoseconds: 300_000_000)
+                } catch {
+                    return
+                }
+                guard reportOpenedFromHome, !reportShown else { return }
+                selectedEntryForReport = entry
+            } else {
+                DiagnosticsLog.shared.record("The scan report from Recent activity did not open after a second try, History is shown instead", category: .error)
+                reportOpenedFromHome = false
+                selectedEntryForReport = nil
+                VuuroToast.shared.show(vuuroLocalized("Could not open this scan. Tap it in the list below."))
+            }
+        }
+    }
+
+    private func reportClosed() {
+        CrashWatch.shared.screen("History")
+        let backToHome = reportOpenedFromHome && !continuingFromReport
+        reportOpenedFromHome = false
+        continuingFromReport = false
+        reportShown = false
+        if backToHome {
+            cleanUpTempFiles()
+            dismiss()
+        }
     }
 
     private func reloadEntries() {
@@ -748,7 +813,13 @@ struct ScanHistoryView: View {
         }
 
         let url = pdf ? perEntryPDFURLs[entry.sessionId] : perEntryImageURLs[entry.sessionId]
-        guard let url else { return }
+        guard let url else {
+            DiagnosticsLog.shared.record("Share \(pdf ? "PDF" : "image") for \(entry.sessionId.prefix(8)) not opened: the file was not downloaded", category: .error)
+            if appError == nil {
+                VuuroToast.shared.show(vuuroLocalized(pdf ? "The PDF could not be prepared. Try again." : "The image could not be prepared. Try again."))
+            }
+            return
+        }
         ShareSheetPresenter.present(items: [url])
     }
 

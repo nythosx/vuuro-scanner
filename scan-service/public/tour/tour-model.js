@@ -690,6 +690,14 @@ function finiteTriple(value) {
   return Array.isArray(value) && value.length === 3 && value.every(function (v) { return typeof v === 'number' && isFinite(v); });
 }
 
+function ceilingColourOf(extras) {
+  var rgb = extras && extras.ceiling_colour;
+  if (!Array.isArray(rgb) || rgb.length !== 3 || !rgb.every(function (v) { return typeof v === 'number' && isFinite(v) && v >= 0 && v <= 1; })) {
+    return null;
+  }
+  return new THREE.Color().setStyle('rgb(' + rgb.map(function (v) { return Math.round(v * 255); }).join(',') + ')');
+}
+
 function startViewOf(extras) {
   var start = extras && extras.start_view;
   if (!start || !finiteTriple(start.position) || !finiteTriple(start.target)) {
@@ -812,6 +820,11 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
   if (this.ceilingCap) {
     this.ceilingCap.visible = false;
     this.scene.add(this.ceilingCap);
+    var capColour = ceilingColourOf(gltf.scene.userData);
+    if (capColour) {
+      this.ceilingCap.userData.tint = new THREE.MeshBasicMaterial({ color: capColour, side: THREE.DoubleSide });
+      this.ceilingCap.material = this.ceilingCap.userData.tint;
+    }
   }
   this.clay = new THREE.MeshLambertMaterial({ color: 0xd1d1d1, side: THREE.DoubleSide });
   this.wire = new THREE.MeshBasicMaterial({ color: 0x7373ff, wireframe: true });
@@ -835,7 +848,7 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
   }
   this.parts.forEach(function (part) {
     patchHide(part.photo, self.hideUniforms);
-    if (part.classId === CEILING_CLASS && part.photo.color) {
+    if (part.classId === CEILING_CLASS && part.photo.color && !part.photo.map) {
       part.photo.color.setHex(CEILING_TINT);
     }
   });

@@ -186,7 +186,13 @@ struct ScanResultsReportView: View {
             Button("Add a new floor…") {
                 continueNewFloorName = ""
                 Task {
-                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    do {
+                        try await Task.sleep(nanoseconds: 350_000_000)
+                    } catch {
+                        DiagnosticsLog.shared.record("Add a new floor was cancelled before the floor name question opened", category: .info)
+                        return
+                    }
+                    DiagnosticsLog.shared.record("Add a new floor tapped, asking for the floor name", category: .info)
                     showContinueNewFloor = true
                 }
             }
@@ -203,7 +209,12 @@ struct ScanResultsReportView: View {
                 .autocorrectionDisabled()
             Button("Continue") {
                 let trimmed = FloorValidation.sanitized(continueNewFloorName)
-                guard !trimmed.isEmpty else { return }
+                guard !trimmed.isEmpty else {
+                    DiagnosticsLog.shared.record("Add a new floor: Continue tapped without a floor name, nothing started", category: .info)
+                    VuuroToast.shared.show(vuuroLocalized("Type a floor name to add rooms on a new floor."))
+                    return
+                }
+                DiagnosticsLog.shared.record("Add a new floor: continuing on \(trimmed)", category: .info)
                 onContinueScan?(trimmed)
             }
             .accessibilityIdentifier("report.continueNewFloorContinue")
@@ -1450,7 +1461,13 @@ struct ScanResultsReportView: View {
         if pdfURL == nil {
             await fetchPDF()
         }
-        guard let pdfURL else { return }
+        guard let pdfURL else {
+            DiagnosticsLog.shared.record("Share PDF not opened: the PDF was not downloaded", category: .error)
+            if appError == nil {
+                VuuroToast.shared.show(vuuroLocalized("The PDF could not be prepared. Try again."))
+            }
+            return
+        }
         ShareSheetPresenter.present(items: [pdfURL])
     }
 
@@ -1459,7 +1476,14 @@ struct ScanResultsReportView: View {
         if pdfURL == nil {
             await fetchPDF()
         }
-        guard pdfURL != nil else { return }
+        guard pdfURL != nil else {
+            DiagnosticsLog.shared.record("Open PDF not shown: the PDF was not downloaded", category: .error)
+            if appError == nil {
+                VuuroToast.shared.show(vuuroLocalized("The PDF could not be prepared. Try again."))
+            }
+            return
+        }
+        DiagnosticsLog.shared.record("Open PDF shown", category: .info)
         showPDFPreview = true
     }
 

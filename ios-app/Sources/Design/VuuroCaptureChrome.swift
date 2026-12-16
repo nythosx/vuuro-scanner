@@ -147,6 +147,75 @@ struct VuuroCompletionPill: View {
     }
 }
 
+struct VuuroLookChecklist: View {
+    let check: LookUpDownCheck
+    let wallsDone: Bool
+    let room: Int
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let side = check.prompt(wallsDone: wallsDone) {
+                HStack(spacing: 7) {
+                    Image(systemName: side == .ceiling ? "arrow.up" : "arrow.down")
+                        .font(.system(size: 13, weight: .bold))
+                    Text(promptText(side))
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(VuuroColor.accent, in: Capsule())
+                .accessibilityIdentifier("capture.lookPrompt")
+                .transition(.opacity)
+            }
+            HStack(spacing: 8) {
+                chip(vuuroLocalized("Ceiling"), done: check.ceilingDone, id: "capture.lookCeiling")
+                chip(vuuroLocalized("Floor"), done: check.floorDone, id: "capture.lookFloor")
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: check.prompt(wallsDone: wallsDone))
+        .onChange(of: check.prompt(wallsDone: wallsDone)) { _, side in
+            guard let side else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            DiagnosticsLog.shared.record("Look \(side == .ceiling ? "up" : "down") prompt shown in room \(room): \(check.logLine())", category: .state)
+        }
+        .onChange(of: check.ceilingDone) { _, done in
+            guard done else { return }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+        .onChange(of: check.floorDone) { _, done in
+            guard done else { return }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+    }
+
+    private func promptText(_ side: LookUpDownCheck.Side) -> String {
+        switch side {
+        case .ceiling: return vuuroLocalized("Point the phone up at the ceiling")
+        case .floor: return vuuroLocalized("Point the phone down at the floor")
+        }
+    }
+
+    private func chip(_ title: String, done: Bool, id: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(done ? VuuroColor.lime : .white.opacity(0.7))
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.black.opacity(0.55), in: Capsule())
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(id)
+        .accessibilityValue(done ? vuuroLocalized("Done") : vuuroLocalized("Not yet"))
+    }
+}
+
 
 struct VuuroLiveStat: View {
     let value: String

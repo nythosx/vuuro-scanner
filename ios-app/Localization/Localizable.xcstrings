@@ -10266,6 +10266,166 @@
                     }
                 }
             }
+        },
+        "Ceiling": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ceiling"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Plafond"
+                    }
+                }
+            }
+        },
+        "Floor": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Floor"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Vloer"
+                    }
+                }
+            }
+        },
+        "Not yet": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Not yet"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Nog niet"
+                    }
+                }
+            }
+        },
+        "Point the phone up at the ceiling": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Point the phone up at the ceiling"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Richt de telefoon omhoog naar het plafond"
+                    }
+                }
+            }
+        },
+        "Point the phone down at the floor": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Point the phone down at the floor"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Richt de telefoon omlaag naar de vloer"
+                    }
+                }
+            }
+        },
+        "Sweep from the floor to the ceiling along each wall, and look at the line where the wall meets the ceiling. Then point the phone straight up at the ceiling and straight down at the floor until Ceiling and Floor under the scan status get a check. Tops of walls, ceilings and floors are the parts most often missed.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Sweep from the floor to the ceiling along each wall, and look at the line where the wall meets the ceiling. Then point the phone straight up at the ceiling and straight down at the floor until Ceiling and Floor under the scan status get a check. Tops of walls, ceilings and floors are the parts most often missed."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Beweeg langs elke muur van de vloer naar het plafond en kijk naar de lijn waar de muur het plafond raakt. Richt de telefoon daarna recht omhoog naar het plafond en recht omlaag naar de vloer, tot Plafond en Vloer onder de scanstatus een vinkje krijgen. Bovenkanten van muren, plafonds en vloeren worden het vaakst gemist."
+                    }
+                }
+            }
+        },
+        "A wall, cabinet or shelf seen from one angle only has gaps behind and beside it, and comes out blurry in the 3D tour. Walk around tall furniture and scan it from top to bottom, then look at it again from a different spot.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "A wall, cabinet or shelf seen from one angle only has gaps behind and beside it, and comes out blurry in the 3D tour. Walk around tall furniture and scan it from top to bottom, then look at it again from a different spot."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Een muur, kast of plank die maar vanuit één hoek is gezien, heeft gaten erachter en ernaast en wordt wazig in de 3D-tour. Loop om hoge meubels heen en scan ze van boven naar beneden. Bekijk ze daarna opnieuw vanaf een andere plek."
+                    }
+                }
+            }
+        },
+        "Furniture seen from one side only. Walk around cabinets and tall furniture and scan them from top to bottom": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Furniture seen from one side only. Walk around cabinets and tall furniture and scan them from top to bottom"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Meubels maar van één kant gezien. Loop om kasten en hoge meubels heen en scan ze van boven naar beneden"
+                    }
+                }
+            }
+        },
+        "Ceiling: point the phone straight up and sweep it across the ceiling": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ceiling: point the phone straight up and sweep it across the ceiling"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Plafond: richt de telefoon recht omhoog en beweeg hem over het plafond"
+                    }
+                }
+            }
+        },
+        "Floor: point the phone straight down and sweep it across the floor": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Floor: point the phone straight down and sweep it across the floor"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Vloer: richt de telefoon recht omlaag en beweeg hem over de vloer"
+                    }
+                }
+            }
         }
     },
     "version": "1.0"

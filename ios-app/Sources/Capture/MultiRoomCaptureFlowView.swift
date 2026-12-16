@@ -916,7 +916,7 @@ struct MultiRoomCaptureFlowView: View {
 
     private func requestSaveCurrentRoom() {
         if askIfSmallRoom(finishing: false, photos: false) { return }
-        let report = coordinator.lidarRecorder.coverage.gapReport()
+        let report = coordinator.lidarRecorder.coverage.gapReport().adding(look: coordinator.lookCheck)
         if !report.isEmpty, !gapPromptShown {
             gapPromptShown = true
             gapTitle = report.title(vuuroLocalized)
@@ -956,7 +956,7 @@ struct MultiRoomCaptureFlowView: View {
         if let missing = coordinator.liveStats.missingOpenings {
             base += " " + missing.finishNote
         }
-        let report = coordinator.lidarRecorder.coverage.gapReport()
+        let report = coordinator.lidarRecorder.coverage.gapReport().adding(look: coordinator.lookCheck)
         if !report.isEmpty {
             base += "\n\n" + report.message(vuuroLocalized)
         }
@@ -1091,6 +1091,10 @@ struct MultiRoomCaptureFlowView: View {
             Spacer().frame(height: 8)
 
             VuuroCompletionPill(status: coordinator.completionStatus)
+
+            Spacer().frame(height: 8)
+
+            VuuroLookChecklist(check: coordinator.lookCheck, wallsDone: coordinator.completionStatus.stage != .keepScanning, room: coordinator.capturedRooms.count + 1)
 
             if let guess = coordinator.liveRoomTypeGuess, !coordinator.hasAnsweredRoomType {
                 Spacer().frame(height: 20)

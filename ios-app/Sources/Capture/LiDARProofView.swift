@@ -499,7 +499,7 @@ struct LiDARProofView: View {
             isExporting = false
             switch result {
             case .success(let zipURL):
-                if !ShareSheetPresenter.present(items: [zipURL]) {
+                if !ShareSheetPresenter.present(items: [zipURL], failureToast: false) {
                     exportError = "Could not open the share sheet."
                 }
             case .failure(let error):

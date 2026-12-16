@@ -86,7 +86,7 @@ final class VuuroScanUITests: XCTestCase {
         tap(app, "capture.fakeScan")
         finishToResult(app)
         tap(app, "result.saveAndReturnHome")
-        tap(app, "home.recentScan")
+        tap(app, "home.viewAll")
         let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "history.card.")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: timeout), "history card never appeared")
         card.tap()
@@ -288,7 +288,7 @@ final class VuuroScanUITests: XCTestCase {
         tap(app, "capture.fakeScan")
         finishToResult(app)
         tap(app, "result.saveAndReturnHome")
-        tap(app, "home.recentScan")
+        tap(app, "home.viewAll")
 
         let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "history.card.")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: timeout), "history card never appeared")
@@ -304,7 +304,7 @@ final class VuuroScanUITests: XCTestCase {
         tap(app, "capture.fakeScan")
         finishToResult(app)
         tap(app, "result.saveAndReturnHome")
-        tap(app, "home.recentScan")
+        tap(app, "home.viewAll")
 
         let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "history.card.")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: timeout), "history card never appeared")
@@ -332,7 +332,7 @@ final class VuuroScanUITests: XCTestCase {
         tap(app, "capture.fakeScan")
         finishToResult(app)
         tap(app, "result.saveAndReturnHome")
-        tap(app, "home.recentScan")
+        tap(app, "home.viewAll")
 
         let viewMode = element(app, "history.viewMode")
         XCTAssertTrue(viewMode.waitForExistence(timeout: timeout), "history.viewMode never appeared")
@@ -361,7 +361,7 @@ final class VuuroScanUITests: XCTestCase {
         tap(app, "capture.fakeScan")
         finishToResult(app)
         tap(app, "result.saveAndReturnHome")
-        tap(app, "home.recentScan")
+        tap(app, "home.viewAll")
         let viewMode = element(app, "history.viewMode")
         XCTAssertTrue(viewMode.waitForExistence(timeout: timeout))
         viewMode.buttons["Homes"].tap()
@@ -375,7 +375,7 @@ final class VuuroScanUITests: XCTestCase {
         tap(app, "capture.fakeScan")
         finishToResult(app)
         tap(app, "result.saveAndReturnHome")
-        tap(app, "home.recentScan")
+        tap(app, "home.viewAll")
 
         let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "history.card.")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: timeout), "history card never appeared")

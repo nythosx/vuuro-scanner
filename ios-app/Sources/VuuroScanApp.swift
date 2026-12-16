@@ -140,6 +140,7 @@ struct ScanFlowView: View {
     @State private var openSetupAfterInstructions = false
     @State private var showSettings = false
     @State private var showHistory = false
+    @State private var historyOpenEntry: ScanHistoryEntry?
     @State private var showTerms = false
     @AppStorage(AppLanguageSettings.storageKey) private var appLanguageRaw: String = AppLanguage.system.rawValue
 
@@ -179,12 +180,23 @@ struct ScanFlowView: View {
                         beginStart(.multi)
                     },
                     onOpenSettings: { showSettings = true },
-                    onOpenHistory: { showHistory = true },
+                    onOpenHistory: {
+                        historyOpenEntry = nil
+                        showHistory = true
+                    },
+                    onOpenScan: { entry in
+                        historyOpenEntry = entry
+                        showHistory = true
+                    },
                     onOpenTerms: { showTerms = true },
                     onResumePendingUpload: {
-                        if let pending = PendingUploadStore.load() {
-                            stage = .resumingUpload(pending)
+                        guard let pending = PendingUploadStore.load() else {
+                            DiagnosticsLog.shared.record("Unfinished upload tapped on Home, but no saved upload was found", category: .error)
+                            VuuroToast.shared.show(vuuroLocalized("The unfinished upload is no longer on this phone. Check History for the scan."))
+                            return
                         }
+                        DiagnosticsLog.shared.record("Unfinished upload tapped on Home, resuming \(pending.captures.count) room(s)", category: .info)
+                        stage = .resumingUpload(pending)
                     },
                     onResumeWalkthrough: { state in
                         guard !LidarHeatPlan.refusesNewScan() else { return }
@@ -398,7 +410,8 @@ struct ScanFlowView: View {
                     guard !LidarHeatPlan.refusesNewScan() else { return }
                     showHistory = false
                     stage = .multiRoomCapturing(identity: identity, session: nil, attempt: UUID())
-                }
+                },
+                openEntry: historyOpenEntry
             )
         }
         .navigationDestination(isPresented: $showTerms) {
@@ -653,7 +666,7 @@ private struct RoomCaptureFlowStep: View {
     }
 
     private func requestFinishSingleRoom() {
-        let report = coordinator.lidarRecorder.coverage.gapReport()
+        let report = coordinator.lidarRecorder.coverage.gapReport().adding(look: coordinator.lookCheck)
         if !report.isEmpty, !gapPromptShown {
             gapPromptShown = true
             gapTitle = report.title(vuuroLocalized)
@@ -832,6 +845,10 @@ private struct RoomCaptureFlowStep: View {
             Spacer().frame(height: 14)
 
             VuuroCompletionPill(status: coordinator.completionStatus)
+
+            Spacer().frame(height: 8)
+
+            VuuroLookChecklist(check: coordinator.lookCheck, wallsDone: coordinator.completionStatus.stage != .keepScanning, room: 1)
 
             if let guess = coordinator.liveRoomTypeGuess, !coordinator.hasAnsweredRoomType {
                 Spacer().frame(height: 20)

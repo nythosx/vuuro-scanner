@@ -39,6 +39,19 @@ final class LiveAreaAndHeadroomTests: XCTestCase {
         XCTAssertFalse(CaptureCoordinator.selfCrossing([SIMD2(0, 0), SIMD2(4, 0), SIMD2(4, 4), SIMD2(0, 4)]))
     }
 
+    func testOpenWallsStillGiveAnAreaFromTheirEnds() {
+        let walls: [(SIMD2<Double>, SIMD2<Double>)] = [
+            (SIMD2(0, 0), SIMD2(4, 0)),
+            (SIMD2(4, 0), SIMD2(4, 3)),
+            (SIMD2(4, 3), SIMD2(1, 3))
+        ]
+        XCTAssertEqual(CaptureCoordinator.wallHullArea(walls), 10.5, accuracy: 0.001)
+    }
+
+    func testNoWallsGiveNoHullArea() {
+        XCTAssertEqual(CaptureCoordinator.wallHullArea([]), 0)
+    }
+
     func testAnExtraWallAfterTheLoopClosesIsIgnored() throws {
         var walls = segments([SIMD2(0, 0), SIMD2(5, 0), SIMD2(5, 3), SIMD2(0, 3)])
         walls.append((SIMD2(0.1, 0.05), SIMD2(0.1, 1.2)))

@@ -3,7 +3,7 @@ import UIKit
 
 struct ScanGapReport: Equatable, Sendable {
     enum Kind: String, Sendable {
-        case floor, wall, wallTop, corner, ceiling, ceilingEdge, oneAngle, dark
+        case floor, wall, wallTop, corner, ceiling, ceilingEdge, oneAngle, furnitureOneSide, lookUp, lookDown, dark
     }
 
     struct Gap: Equatable, Sendable {
@@ -16,6 +16,7 @@ struct ScanGapReport: Equatable, Sendable {
     static let ceilingEdgeMinPercentMissing = 20.0
     static let oneAngleMinCells = 8
     static let oneAngleMinFraction = 0.3
+    static let furnitureOneSideMinCells = 3
 
     let gaps: [Gap]
     let tall: Bool
@@ -27,7 +28,7 @@ struct ScanGapReport: Equatable, Sendable {
         gaps.contains { gap in
             switch gap.kind {
             case .floor, .wall, .wallTop: return true
-            case .corner, .ceiling, .ceilingEdge, .oneAngle, .dark: return false
+            case .corner, .ceiling, .ceilingEdge, .oneAngle, .furnitureOneSide, .lookUp, .lookDown, .dark: return false
             }
         }
     }
@@ -67,9 +68,25 @@ struct ScanGapReport: Equatable, Sendable {
         if snapshot.oneSided.count >= Self.oneAngleMinCells, oneAngleShare >= Self.oneAngleMinFraction {
             gaps.append(Gap(kind: .oneAngle, amount: Double(snapshot.oneSided.count)))
         }
+        let furnitureOneSided = snapshot.oneSided.intersection(snapshot.furniture).count
+        if furnitureOneSided >= Self.furnitureOneSideMinCells {
+            gaps.append(Gap(kind: .furnitureOneSide, amount: Double(furnitureOneSided)))
+        }
         self.gaps = gaps
         tall = snapshot.tallWalls
         floorPercent = snapshot.measuredFloorPercent ?? snapshot.floorPercent
+    }
+
+    func adding(look: LookUpDownCheck) -> ScanGapReport {
+        var added = gaps
+        if !look.ceilingDone {
+            added.removeAll { $0.kind == .ceiling }
+            added.append(Gap(kind: .lookUp, amount: look.ceilingSeconds))
+        }
+        if !look.floorDone {
+            added.append(Gap(kind: .lookDown, amount: look.floorSeconds))
+        }
+        return ScanGapReport(gaps: added, tall: tall, floorPercent: floorPercent)
     }
 
     func title(_ localize: (String) -> String) -> String {
@@ -107,6 +124,12 @@ struct ScanGapReport: Equatable, Sendable {
                 return String(format: localize("Where walls meet the ceiling: %lld%% not seen"), Int(gap.amount.rounded()))
             case .oneAngle:
                 return String(format: localize("Seen from one angle only: %lld spots. Look at them from another side"), Int(gap.amount))
+            case .furnitureOneSide:
+                return localize("Furniture seen from one side only. Walk around cabinets and tall furniture and scan them from top to bottom")
+            case .lookUp:
+                return localize("Ceiling: point the phone straight up and sweep it across the ceiling")
+            case .lookDown:
+                return localize("Floor: point the phone straight down and sweep it across the floor")
             }
         }
     }

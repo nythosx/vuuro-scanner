@@ -285,5 +285,67 @@ class TextureCaptureTests(unittest.TestCase):
                     self.assertTrue(apart)
 
 
+
+
+class SeamBlendTest(unittest.TestCase):
+    def chains(self, length=6):
+        nodes = 2 * length
+        rows, cols = [], []
+        for side in range(2):
+            for i in range(length - 1):
+                a, b = side * length + i, side * length + i + 1
+                rows += [a, b]
+                cols += [b, a]
+        adjacency = tc.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(nodes, nodes))
+        vertex = np.r_[np.arange(length), np.arange(length - 1, 2 * length - 1)]
+        return adjacency, vertex
+
+    def test_two_photos_meet_halfway_at_the_seam_and_the_change_fades_inward(self):
+        adjacency, vertex = self.chains(12)
+        level = np.r_[np.zeros((12, 3)), np.full((12, 3), 0.4)]
+        blend = tc.seam_blend(level, vertex, adjacency, np.ones(24, dtype=bool))
+        self.assertAlmostEqual(blend[11, 0], 0.2, places=6)
+        self.assertAlmostEqual(blend[12, 0], -0.2, places=6)
+        self.assertTrue(np.all(np.diff(blend[:12, 0]) > 0))
+        self.assertLess(abs(blend[0, 0]), 0.05)
+        self.assertLess(abs(blend[23, 0]), 0.05)
+
+    def test_a_seam_with_matching_colours_is_left_alone(self):
+        adjacency, vertex = self.chains()
+        level = np.full((12, 3), 0.3)
+        self.assertTrue(np.allclose(tc.seam_blend(level, vertex, adjacency, np.ones(12, dtype=bool)), 0))
+
+    def test_a_washed_out_side_is_not_used_at_the_seam(self):
+        adjacency, vertex = self.chains()
+        level = np.r_[np.zeros((6, 3)), np.full((6, 3), 0.4)]
+        good = np.ones(12, dtype=bool)
+        good[6] = False
+        self.assertTrue(np.allclose(tc.seam_blend(level, vertex, adjacency, good), 0))
+
+
+
+class GainMapTest(unittest.TestCase):
+    def test_the_gain_follows_the_corners_across_the_pixels(self):
+        points = np.array([[0.0, 0.0], [40.0, 0.0], [0.0, 40.0], [40.0, 40.0]])
+        offsets = np.array([[0.0] * 3, [0.4] * 3, [0.0] * 3, [0.4] * 3])
+        gain = tc.gain_map(points, offsets, 41, 41)
+        self.assertEqual(gain.shape, (41, 41, 3))
+        self.assertLess(abs(gain[20, 2, 0]), 0.05)
+        self.assertLess(abs(gain[20, 38, 0] - 0.4), 0.05)
+        self.assertLess(abs(gain[20, 20, 0] - 0.2), 0.05)
+
+    def test_one_gain_everywhere_when_the_corners_agree(self):
+        points = np.array([[0.0, 0.0], [9.0, 0.0], [0.0, 9.0]])
+        gain = tc.gain_map(points, np.full((3, 3), 0.25), 10, 10)
+        self.assertTrue(np.allclose(gain, 0.25))
+
+    def test_pixels_outside_every_triangle_take_the_nearest_gain(self):
+        points = np.array([[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]])
+        offsets = np.array([[0.0] * 3, [0.3] * 3, [0.0] * 3])
+        gain = tc.gain_map(points, offsets, 30, 30)
+        self.assertTrue(np.isfinite(gain).all())
+        self.assertLess(abs(gain[2, 29, 0] - 0.3), 0.05)
+
+
 if __name__ == "__main__":
     unittest.main()

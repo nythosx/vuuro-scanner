@@ -32,6 +32,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     @Published private(set) var capturedRooms: [CapturedRoom] = []
     @Published private(set) var roomTypeConfirmations: [RoomTypeConfirmation?] = []
     @Published private(set) var completionStatus: RoomCompletionStatus = .scanning
+    @Published private(set) var lookCheck = LookUpDownCheck()
 
     private var completionEstimator = RoomCompletionEstimator()
 
@@ -306,6 +307,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         isApproachingSizeLimit = false
         liveStats = .empty
         completionStatus = .scanning
+        lookCheck = LookUpDownCheck()
         completionEstimator = RoomCompletionEstimator()
         liveUpdateThrottle.resetRoomTypeAnswered()
         startWalkPathTracking()
@@ -466,12 +468,25 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
                     let t = transform.columns.3
                     self.currentRoomWalkPath.append([Double(t.x), Double(t.y), Double(t.z)])
                 }
+                if let frame = self.arSession.currentFrame, case .normal = frame.camera.trackingState {
+                    var check = self.lookCheck
+                    let pitch = LookUpDownCheck.pitchDegrees(frame.camera.transform)
+                    if let done = check.add(pitchDegrees: pitch, seconds: Double(Self.walkPathSampleIntervalNanoseconds) / 1_000_000_000) {
+                        DiagnosticsLog.shared.record("Room \(self.capturedRooms.count + 1): \(done.rawValue) looked at during the scan, \(check.logLine())", category: .state)
+                    }
+                    if check != self.lookCheck {
+                        self.lookCheck = check
+                    }
+                }
                 try? await Task.sleep(nanoseconds: Self.walkPathSampleIntervalNanoseconds)
             }
         }
     }
 
     private func stopWalkPathTracking() {
+        if walkPathTask != nil {
+            DiagnosticsLog.shared.record("Look up and down at room end: \(lookCheck.logLine())", category: .state)
+        }
         walkPathTask?.cancel()
         walkPathTask = nil
         DiagnosticsLog.shared.record("Walk path tracking stopped, \(currentRoomWalkPath.count) point(s) recorded for this room", category: .info)
