@@ -1,6 +1,7 @@
 var ROOM_AREA_SLACK_M2 = 0.15;
 var ROOM_AREA_SLACK_SHARE = 0.03;
 var ROOM_POCKET_SHARE = 0.1;
+var ROOM_WALL_SNAP_SHARE = 0.1;
 var SWAP_SCORE_SLACK = 0.05;
 var SWAP_MIN_GAIN_M = 0.5;
 var SWAP_ROUNDS = 8;
@@ -30,7 +31,7 @@ function pairScore(mark, room) {
     return null;
   }
   var slack = Math.max(ROOM_AREA_SLACK_M2, mark.area_m2 * ROOM_AREA_SLACK_SHARE);
-  if (area > mark.area_m2 + slack || area < mark.area_m2 * (1 - ROOM_POCKET_SHARE) - slack) {
+  if (area > mark.area_m2 * (1 + ROOM_WALL_SNAP_SHARE) + slack || area < mark.area_m2 * (1 - ROOM_POCKET_SHARE - ROOM_WALL_SNAP_SHARE) - slack) {
     return null;
   }
   var score = Math.abs(area - mark.area_m2) / mark.area_m2;

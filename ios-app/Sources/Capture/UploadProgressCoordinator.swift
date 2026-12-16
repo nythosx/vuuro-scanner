@@ -62,6 +62,15 @@ final class UploadProgressCoordinator: ObservableObject {
         currentIndex = 0
     }
 
+    nonisolated static func shownAreaM2(for export: RoomPlanCaptureExport, in rooms: [FloorPlan.Room]?) -> Double {
+        let suffixes = export.floors.map { "-" + $0.identifier }
+        let matched = (rooms ?? []).filter { room in
+            suffixes.contains { room.roomId.hasSuffix($0) }
+        }
+        guard !matched.isEmpty else { return export.floorAreaM2 }
+        return matched.reduce(0.0) { $0 + $1.floorAreaM2 }
+    }
+
     nonisolated static func floorAreaM2(of room: CapturedRoom) -> Double {
         room.floors.reduce(0.0) { sum, floor in
             let corners = floor.polygonCorners.map { corner -> simd_float4 in

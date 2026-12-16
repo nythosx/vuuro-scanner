@@ -47,8 +47,8 @@ final class RoomPlanSimulatorAdapter
             }
 
             $scanned2d = array_map(static fn (array $p) => [(float) ($p[0] ?? 0), (float) ($p[2] ?? 0)], $corners);
-            $points2d = WallPockets::close(
-                $scanned2d,
+            $points2d = WallSnap::snap(
+                WallPockets::close($scanned2d, $rawCapture, "floors[$index]"),
                 $rawCapture,
                 "floors[$index]"
             );

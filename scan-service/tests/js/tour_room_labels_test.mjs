@@ -61,6 +61,13 @@ var pocket = [{ label: 'Hall', floor_area_m2: 9.2, outline_m: square(3, 3.07), s
 var pocketPairs = matchRoomMarks([{ center: [1, 0, 1], area_m2: 10, width_m: 3, length_m: 3.33 }], pocket);
 check('a room whose pocket was closed on the server still matches its mark', pocketPairs.length === 1, JSON.stringify(pocketPairs));
 
+var snappedSmaller = [{ label: 'Bedroom', floor_area_m2: 8.3, outline_m: square(2.8, 2.96), structure_origin_m: [0, 0] }];
+check('a room whose floor moved in onto its walls after a pocket was closed still matches its mark', matchRoomMarks([{ center: [1, 0, 1], area_m2: 10, width_m: 3, length_m: 3.33 }], snappedSmaller).length === 1);
+var snappedLarger = [{ label: 'Bedroom', floor_area_m2: 10.8, outline_m: square(3.1, 3.48), structure_origin_m: [0, 0] }];
+check('a room whose floor moved out onto its walls still matches its mark', matchRoomMarks([{ center: [1, 0, 1], area_m2: 10, width_m: 3, length_m: 3.33 }], snappedLarger).length === 1);
+var otherRoom = [{ label: 'Living room', floor_area_m2: 12, outline_m: square(3, 4), structure_origin_m: [0, 0] }, { label: 'Toilet', floor_area_m2: 7, outline_m: square(2.5, 2.8), structure_origin_m: [0, 0] }];
+check('rooms 20% larger or 30% smaller than the mark still do not take its name', matchRoomMarks([{ center: [1, 0, 1], area_m2: 10, width_m: 3, length_m: 3.33 }], otherRoom).length === 0);
+
 var noGroup = [room('Bedroom 1', 3, 3, [0, 0], ''), room('Bedroom 2', 3, 3, [10, 0], ''), room('Living room', 4, 5, [0, 5], '')];
 var noGroupLabels = labelsOf(matchRoomMarks(marks, noGroup), noGroup);
 check('rooms without a plan group are not compared by distance', noGroupLabels[0] === 'Bedroom 1' && noGroupLabels[1] === 'Bedroom 2', JSON.stringify(noGroupLabels));

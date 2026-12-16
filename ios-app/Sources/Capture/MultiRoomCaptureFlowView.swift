@@ -1616,7 +1616,7 @@ struct MultiRoomCaptureFlowView: View {
                 )
             }
             for index in tagged.indices {
-                uploadProgress.markDone(index: index, areaM2: tagged[index].floorAreaM2)
+                uploadProgress.markDone(index: index, areaM2: UploadProgressCoordinator.shownAreaM2(for: tagged[index], in: floorPlan.rooms))
             }
             ScanHistoryStore.shared.updateRoomSummary(
                 sessionId: early.session.id,
@@ -1641,7 +1641,7 @@ struct MultiRoomCaptureFlowView: View {
             DiagnosticsLog.shared.record("Finish could not replace the rooms sent early: \(error.localizedDescription)", category: .error)
             if EarlyPlanUpload.sameRooms(early.uploadedAreas, tagged.map(\.floorAreaM2)), roomReplacements.isEmpty, let floorPlan = early.floorPlan {
                 for index in tagged.indices {
-                    uploadProgress.markDone(index: index, areaM2: tagged[index].floorAreaM2)
+                    uploadProgress.markDone(index: index, areaM2: UploadProgressCoordinator.shownAreaM2(for: tagged[index], in: floorPlan.rooms))
                 }
                 WalkthroughStore.clear()
                 return (early.session, floorPlan)
@@ -1788,7 +1788,7 @@ struct MultiRoomCaptureFlowView: View {
                 floors: fusedFloors
             )
             for index in labels.indices {
-                uploadProgress.markDone(index: index, areaM2: exports[index].floorAreaM2)
+                uploadProgress.markDone(index: index, areaM2: UploadProgressCoordinator.shownAreaM2(for: exports[index], in: floorPlan.rooms))
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
             WalkthroughStore.clear()
@@ -1944,7 +1944,7 @@ struct MultiRoomCaptureFlowView: View {
                 if result.addedAsNew {
                     VuuroToast.shared.show(vuuroLocalized(RescanResume.addedAsNewNotice))
                 }
-                uploadProgress.markDone(index: index, areaM2: exports.indices.contains(index) ? exports[index].floorAreaM2 : nil)
+                uploadProgress.markDone(index: index, areaM2: exports.indices.contains(index) ? UploadProgressCoordinator.shownAreaM2(for: exports[index], in: floorPlan?.rooms) : nil)
             } catch is CancellationError {
                 onError(AppError(site: .uploadCancelled, underlying: nil), session)
                 return nil
