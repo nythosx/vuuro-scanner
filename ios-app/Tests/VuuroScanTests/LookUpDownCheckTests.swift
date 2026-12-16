@@ -32,6 +32,21 @@ final class LookUpDownCheckTests: XCTestCase {
         XCTAssertEqual(check.prompt(wallsDone: true), .ceiling)
     }
 
+    func testMacksSixteenDecemberTiltOf38DegreesCountsForTheCeiling() {
+        var check = LookUpDownCheck()
+        XCTAssertNil(check.add(pitchDegrees: 38, seconds: 1))
+        XCTAssertEqual(check.add(pitchDegrees: 38, seconds: 0.5), .ceiling)
+        XCTAssertEqual(check.prompt(wallsDone: true), .floor)
+    }
+
+    func testTheFloorStillNeedsMoreThanTheUsualDownwardTilt() {
+        var check = LookUpDownCheck()
+        for _ in 0..<20 {
+            check.add(pitchDegrees: -38, seconds: 0.5)
+        }
+        XCTAssertFalse(check.floorDone)
+    }
+
     func testHoldingUpThenDownTicksBothInOrder() {
         var check = LookUpDownCheck()
         XCTAssertNil(check.add(pitchDegrees: 60, seconds: 0.5))

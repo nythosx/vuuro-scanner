@@ -441,6 +441,8 @@ final class LidarCaptureRecorder {
     private let appObservers = LidarAppObservers()
     static let maxAppEvents = 100
     private var lateConfigChecked = false
+    private var augmentDueAt: TimeInterval?
+    static let augmentDelayS: TimeInterval = 0.5
     private var configAfterDueAt: TimeInterval?
     private var configAfterFirstReadAt: TimeInterval?
     static let configAfterDelayS: TimeInterval = 1
@@ -522,8 +524,14 @@ final class LidarCaptureRecorder {
     let coverage = ScanCoverageTracker()
     let status = LidarRecordingStatus()
 
-    func prepareSession(_ session: ARSession) {
+    func prepareSession(_ session: ARSession, deferred: Bool = true) {
         ensureDirectory()
+        if deferred, session.configuration is ARWorldTrackingConfiguration {
+            augmentDueAt = ProcessInfo.processInfo.systemUptime + Self.augmentDelayS
+            DiagnosticsLog.shared.record(String(format: "LiDAR recorder: RoomPlan started, depth and mesh are added in %.1f s", Self.augmentDelayS), category: .state)
+            return
+        }
+        augmentDueAt = nil
         let current = session.configuration as? ARWorldTrackingConfiguration
         var notes: [String] = []
         if let current {
@@ -603,6 +611,7 @@ final class LidarCaptureRecorder {
         roomStartedUptime = ProcessInfo.processInfo.systemUptime
         meshKicked = false
         meshKickedAt = 0
+        augmentDueAt = nil
         roomHighResFailures = 0
         roomHighResSkips = [:]
         highResOn = HighResPhotoSettings.isEnabled
@@ -802,6 +811,10 @@ final class LidarCaptureRecorder {
         guard let session, let directory, manifest != nil else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
         gaps.tick(at: uptime)
+        if let due = augmentDueAt, uptime >= due {
+            augmentDueAt = nil
+            prepareSession(session, deferred: false)
+        }
         guard let frame = session.currentFrame else {
             gaps.skipped(.noFrame)
             showPause(.noFrame, at: uptime)
@@ -823,11 +836,11 @@ final class LidarCaptureRecorder {
             nextConfigCheckAt = uptime + Self.configCheckIntervalS
             restoreLostOptions(session, at: uptime)
         }
-        if !lateConfigChecked, manifest?.roomPlanConfig == nil, let configuration = session.configuration {
+        if !lateConfigChecked, augmentDueAt == nil, manifest?.roomPlanConfig == nil, let configuration = session.configuration {
             lateConfigChecked = true
             let elapsed = startedAt.map { Date().timeIntervalSince($0) } ?? 0
             manifest?.configNotes.append(String(format: "RoomPlan configuration appeared during the scan at %.1f s: %@", elapsed, String(describing: type(of: configuration))))
-            prepareSession(session)
+            prepareSession(session, deferred: false)
         }
         let meshAnchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
         lastFrameMeshPieces = meshAnchors.count
@@ -955,8 +968,8 @@ final class LidarCaptureRecorder {
                let again = current.copy() as? ARWorldTrackingConfiguration {
                 meshKicked = true
                 meshKickedAt = uptime
-                session.run(again)
-                recordAppEvent(String(format: "Mesh is on but ARKit gave no mesh after %.0f s, the same settings were run again", uptime - roomStartedUptime))
+                session.run(again, options: [.resetSceneReconstruction])
+                recordAppEvent(String(format: "Mesh is on but ARKit gave no mesh after %.0f s, the same settings were run again with the mesh restarted", uptime - roomStartedUptime))
             }
             return
         }

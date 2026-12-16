@@ -297,6 +297,22 @@ final class VuuroScanUITests: XCTestCase {
         XCTAssertTrue(element(app, "report.close").waitForExistence(timeout: timeout), "report did not open")
     }
 
+    func testLatestScanFromHomeClosesStraightBackToHome() {
+        let app = makeApp()
+        app.launch()
+        startScan(app, entry: "home.scanSingleRoom", property: "prop-ui-home-report", unit: "unit-1")
+        tap(app, "capture.fakeScan")
+        finishToResult(app)
+        tap(app, "result.saveAndReturnHome")
+        tap(app, "home.recentScan")
+
+        XCTAssertTrue(element(app, "report.close").waitForExistence(timeout: timeout), "report did not open from Home")
+        tap(app, "report.close")
+
+        XCTAssertTrue(element(app, "home.recentScan").waitForExistence(timeout: timeout), "Back from the report did not return to Home")
+        XCTAssertFalse(element(app, "history.coverForHome").exists, "History stayed open after the report closed")
+    }
+
     func testSavedReportObjectEditStartsSaveBar() {
         let app = makeApp()
         app.launch()

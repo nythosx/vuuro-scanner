@@ -7,7 +7,8 @@ struct LookUpDownCheck: Equatable {
         case floor
     }
 
-    static let tiltDegrees = 45.0
+    static let ceilingDegrees = 30.0
+    static let floorDegrees = 45.0
     static let holdSeconds = 1.5
 
     private(set) var ceilingSeconds = 0.0
@@ -24,12 +25,12 @@ struct LookUpDownCheck: Equatable {
     @discardableResult
     mutating func add(pitchDegrees: Double, seconds: Double) -> Side? {
         guard seconds > 0, pitchDegrees.isFinite else { return nil }
-        if pitchDegrees >= Self.tiltDegrees {
+        if pitchDegrees >= Self.ceilingDegrees {
             let wasDone = ceilingDone
             ceilingSeconds += seconds
             return !wasDone && ceilingDone ? .ceiling : nil
         }
-        if pitchDegrees <= -Self.tiltDegrees {
+        if pitchDegrees <= -Self.floorDegrees {
             let wasDone = floorDone
             floorSeconds += seconds
             return !wasDone && floorDone ? .floor : nil
@@ -46,7 +47,7 @@ struct LookUpDownCheck: Equatable {
 
     func logLine() -> String {
         String(format: "ceiling %@ (%.1f s past %.0f° up), floor %@ (%.1f s past %.0f° down)",
-               ceilingDone ? "done" : "not done", ceilingSeconds, Self.tiltDegrees,
-               floorDone ? "done" : "not done", floorSeconds, Self.tiltDegrees)
+               ceilingDone ? "done" : "not done", ceilingSeconds, Self.ceilingDegrees,
+               floorDone ? "done" : "not done", floorSeconds, Self.floorDegrees)
     }
 }

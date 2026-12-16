@@ -347,5 +347,29 @@ class GainMapTest(unittest.TestCase):
         self.assertLess(abs(gain[2, 29, 0] - 0.3), 0.05)
 
 
+class PlainFloorTest(unittest.TestCase):
+    def test_floor_levels_come_from_the_floor_boxes(self):
+        boxes = [{"kind": "floor", "corners": [[0, -1.5, 0], [1, -1.5, 0], [1, -1.5, 1]]}, {"kind": "wall", "corners": [[0, 0, 0]] * 3}, {"kind": "floor", "corners": []}]
+        self.assertEqual(tc.floor_levels(boxes).tolist(), [-1.5])
+        self.assertEqual(len(tc.floor_levels([])), 0)
+
+    def test_only_flat_faces_at_floor_height_count_as_floor(self):
+        centroids = np.array([[0, -1.5, 0], [0, -1.47, 0], [0, -0.8, 0], [0, -1.5, 0]], dtype=float)
+        normals = np.array([[0, 1, 0], [0, 1, 0], [0, 1, 0], [1, 0, 0]], dtype=float)
+        level_of = tc.floor_level_of(centroids, normals, np.array([-1.5]))
+        self.assertEqual(level_of.tolist(), [0, 0, -1, -1])
+        self.assertEqual(tc.floor_level_of(centroids, normals, np.array([])).tolist(), [-1] * 4)
+
+    def test_each_floor_gets_the_median_of_its_photographed_faces(self):
+        level_of = np.array([0, 0, 0, 0, 1, 1, -1])
+        seen = np.array([True, True, True, False, True, False, True])
+        colours = np.array([[0.5] * 3, [0.6] * 3, [0.9] * 3, [0.0] * 3, [0.3] * 3, [1.0] * 3, [0.1] * 3])
+        medians = tc.plain_floor_colours(level_of, seen, colours)
+        self.assertEqual(sorted(medians), [0, 1])
+        self.assertAlmostEqual(float(medians[0][0]), 0.6)
+        self.assertAlmostEqual(float(medians[1][0]), 0.3)
+        self.assertEqual(tc.plain_floor_colours(np.array([0, 0]), np.array([False, False]), np.zeros((2, 3))), {})
+
+
 if __name__ == "__main__":
     unittest.main()

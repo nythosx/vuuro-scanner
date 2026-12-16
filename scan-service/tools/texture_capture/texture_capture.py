@@ -47,6 +47,8 @@ TEXTURE_LONG_SIDE = 4096
 REFERENCE_WIDTH = 1920
 HIDDEN_CLASSES = (3, 9)
 CEILING_SHADE = 0.82
+FLOOR_NY = 0.9
+FLOOR_BAND = 0.06
 SMALL_PIECE_FACES = 50
 SEAM_WEIGHT = 1.0
 SMOOTH_WEIGHT = 1.0
@@ -701,6 +703,35 @@ def small_piece_keep(count, src, dst, minimum=SMALL_PIECE_FACES):
     return sizes[parent] >= minimum
 
 
+def floor_levels(boxes):
+    levels = []
+    for box in boxes or []:
+        corners = box.get("corners") or []
+        if box.get("kind") == "floor" and len(corners) >= 3:
+            levels.append(float(np.median(np.asarray(corners, dtype=np.float64)[:, 1])))
+    return np.array(sorted(set(round(level, 3) for level in levels)))
+
+
+def floor_level_of(centroids, normals, levels, band=FLOOR_BAND):
+    level_of = np.full(len(centroids), -1)
+    if len(levels) == 0:
+        return level_of
+    gap = np.abs(centroids[:, 1][:, None] - levels[None, :])
+    nearest = gap.argmin(axis=1)
+    flat = (normals[:, 1] > FLOOR_NY) & (gap[np.arange(len(centroids)), nearest] < band)
+    level_of[flat] = nearest[flat]
+    return level_of
+
+
+def plain_floor_colours(level_of, seen, colours):
+    medians = {}
+    for level in np.unique(level_of[level_of >= 0]):
+        mask = (level_of == level) & seen
+        if mask.any():
+            medians[int(level)] = np.median(colours[mask], axis=0)
+    return medians
+
+
 def neighbour_colours(centroids, known, colours, cell=0.25, rings=4):
     result = np.zeros((len(centroids), 3))
     result[known] = colours[known]
@@ -1201,6 +1232,8 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
     uv_of = np.zeros((len(faces), 6))
     uv_of[labelled] = atlas_uvs
     hidden = np.zeros(len(faces), dtype=bool) if clean else np.isin(classes, HIDDEN_CLASSES)
+    floor_level = floor_level_of(face_centroids, normals, floor_levels(boxes))
+    floor_medians = plain_floor_colours(floor_level, labels >= 0, np.clip(shown, 0, 1))
     for page in range(-1, len(pages)):
         members = np.nonzero((page_of == page) & ~hidden & ~held)[0]
         if members.size == 0:
@@ -1212,6 +1245,11 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
             colours = mesh_cleanup.corner_colours(corners[members], normals[members], face_centroids[known], normals[known], np.clip(shown[known], 0, 1)) ** 2.2
         else:
             colours = np.repeat(plain[members][:, None, :] ** 2.2, 3, axis=1)
+        if page < 0 and floor_medians:
+            for level, median in floor_medians.items():
+                on_floor = floor_level[members] == level
+                colours[on_floor] = np.clip(median, 0, 1) ** 2.2
+            report["floor_faces_in_floor_colour"] = int(np.isin(floor_level[members], list(floor_medians)).sum())
         groups.append({"page": page, "faces": members, "uvs": uv_of[members] if page >= 0 else None, "colours": colours})
     photo_triangles = int((~held).sum())
     if held.any():

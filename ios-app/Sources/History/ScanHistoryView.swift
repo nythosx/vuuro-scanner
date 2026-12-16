@@ -18,6 +18,7 @@ struct ScanHistoryView: View {
     @State private var reportOpenedFromHome = false
     @State private var continuingFromReport = false
     @State private var reportShown = false
+    @State private var listShownAfterHome = false
     @State private var pendingDeleteEntry: ScanHistoryEntry?
     @State private var pendingServerDeleteEntry: ScanHistoryEntry?
     @State private var renameEntry: ScanHistoryEntry?
@@ -121,6 +122,13 @@ struct ScanHistoryView: View {
             .scrollIndicators(.hidden)
         }
         .background(VuuroColor.bgApp)
+        .overlay {
+            if openEntry != nil && !listShownAfterHome {
+                VuuroColor.bgApp
+                    .ignoresSafeArea()
+                    .accessibilityIdentifier("history.coverForHome")
+            }
+        }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(false)
         .onAppear {
@@ -597,6 +605,7 @@ struct ScanHistoryView: View {
             } else {
                 DiagnosticsLog.shared.record("The scan report from Recent activity did not open after a second try, History is shown instead", category: .error)
                 reportOpenedFromHome = false
+                listShownAfterHome = true
                 selectedEntryForReport = nil
                 VuuroToast.shared.show(vuuroLocalized("Could not open this scan. Tap it in the list below."))
             }
@@ -611,7 +620,13 @@ struct ScanHistoryView: View {
         reportShown = false
         if backToHome {
             cleanUpTempFiles()
-            dismiss()
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                dismiss()
+            }
+        } else {
+            listShownAfterHome = true
         }
     }
 
