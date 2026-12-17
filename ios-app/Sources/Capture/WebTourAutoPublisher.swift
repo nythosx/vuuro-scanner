@@ -332,7 +332,7 @@ final class WebTourAutoPublisher: ObservableObject {
             try await checkPhone(before: "writing the web file", capture: capture)
             show("Writing the web file", capture: capture)
             let encoded = try await Task.detached(priority: .utility) {
-                try LidarModelGlb.encode(parts: parts, sources: output.photoSources, startView: startView, rooms: rooms, removeFragments: true).get()
+                try LidarModelGlb.encode(parts: parts, sources: output.photoSources, startView: startView, rooms: rooms, ceilingColour: output.ceilingColour, removeFragments: true).get()
             }.value
             show("Sending to the web tour", capture: capture)
             let info = try await ScanServiceClient().uploadLidarModel(

@@ -211,11 +211,11 @@ enum LidarModelGlb {
         return result
     }
 
-    static func encode(parts: [Part], images: [CGImage?], startView: StartView? = nil, rooms: [RoomMark] = [], removeFragments: Bool = false) -> Result<Encoded, Error> {
-        encode(parts: parts, photoCount: images.count, size: { slot in images[slot].map { ($0.width, $0.height) } }, image: { images[$0] }, startView: startView, rooms: rooms, removeFragments: removeFragments)
+    static func encode(parts: [Part], images: [CGImage?], startView: StartView? = nil, rooms: [RoomMark] = [], ceilingColour: SIMD3<Float>? = nil, removeFragments: Bool = false) -> Result<Encoded, Error> {
+        encode(parts: parts, photoCount: images.count, size: { slot in images[slot].map { ($0.width, $0.height) } }, image: { images[$0] }, startView: startView, rooms: rooms, ceilingColour: ceilingColour, removeFragments: removeFragments)
     }
 
-    static func encode(parts: [Part], sources: [MeshPhotoTexturer.PhotoSource?], startView: StartView? = nil, rooms: [RoomMark] = [], removeFragments: Bool = false) -> Result<Encoded, Error> {
+    static func encode(parts: [Part], sources: [MeshPhotoTexturer.PhotoSource?], startView: StartView? = nil, rooms: [RoomMark] = [], ceilingColour: SIMD3<Float>? = nil, removeFragments: Bool = false) -> Result<Encoded, Error> {
         let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
         return encode(
             parts: parts,
@@ -224,11 +224,12 @@ enum LidarModelGlb {
             image: { slot in sources[slot].flatMap { MeshPhotoTexturer.decodePhoto($0, context: context) } },
             startView: startView,
             rooms: rooms,
+            ceilingColour: ceilingColour,
             removeFragments: removeFragments
         )
     }
 
-    private static func encode(parts: [Part], photoCount: Int, size: (Int) -> (width: Int, height: Int)?, image load: (Int) -> CGImage?, startView: StartView?, rooms: [RoomMark], removeFragments: Bool) -> Result<Encoded, Error> {
+    private static func encode(parts: [Part], photoCount: Int, size: (Int) -> (width: Int, height: Int)?, image load: (Int) -> CGImage?, startView: StartView?, rooms: [RoomMark], ceilingColour: SIMD3<Float>?, removeFragments: Bool) -> Result<Encoded, Error> {
         var builder = Builder()
         var materials: [[String: Any]] = []
         var materialIndex: [Int: Int] = [:]
@@ -387,7 +388,7 @@ enum LidarModelGlb {
             "asset": ["version": "2.0", "generator": "Vuuro Scan LiDAR"],
             "extensionsUsed": ["KHR_materials_unlit"],
             "scene": 0,
-            "scenes": [sceneEntry(startView: startView, rooms: rooms)],
+            "scenes": [sceneEntry(startView: startView, rooms: rooms, ceilingColour: ceilingColour)],
             "nodes": [["mesh": 0]],
             "meshes": [["primitives": primitives]],
             "materials": materials,
@@ -416,7 +417,7 @@ enum LidarModelGlb {
         return .success(Encoded(data: glb, triangles: triangles, photos: imageEntries.count))
     }
 
-    static func sceneEntry(startView: StartView?, rooms: [RoomMark]) -> [String: Any] {
+    static func sceneEntry(startView: StartView?, rooms: [RoomMark], ceilingColour: SIMD3<Float>? = nil) -> [String: Any] {
         var extras: [String: Any] = [:]
         if let startView, finite(startView.position), finite(startView.target), simd_distance(startView.position, startView.target) >= minimumStartDistanceM * 0.99 {
             extras["start_view"] = ["position": doubles(startView.position), "target": doubles(startView.target)]
@@ -426,6 +427,10 @@ enum LidarModelGlb {
             extras["rooms"] = marks.map { mark -> [String: Any] in
                 ["center": doubles(mark.center), "area_m2": Double(mark.areaM2), "width_m": Double(mark.widthM), "length_m": Double(mark.lengthM)]
             }
+        }
+        if let ceilingColour, finite(ceilingColour) {
+            let clamped = simd_clamp(ceilingColour, SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1))
+            extras["ceiling_colour"] = [clamped.x, clamped.y, clamped.z].map { (Double($0) * 1000).rounded() / 1000 }
         }
         var entry: [String: Any] = ["nodes": [0]]
         if !extras.isEmpty { entry["extras"] = extras }

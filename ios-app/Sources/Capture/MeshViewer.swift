@@ -926,6 +926,7 @@ struct MeshViewer: View {
         let parts = zip(built.parts, output.parts).map { LidarModelGlb.Part(output: $0.1, transform: $0.0.transform) }
         let imageBox = SendImages(output.images)
         let sources = output.photoSources
+        let ceilingColour = output.ceilingColour
         let capture = captureURL.lastPathComponent
         let pose = frameIndex == nil ? built.cameraNode.simdTransform : (orbitPose ?? built.cameraNode.simdTransform)
         let startView = LidarModelGlb.startView(cameraTransform: pose, lookingToward: SIMD3<Float>(Float(built.center.x), Float(built.center.y), Float(built.center.z)))
@@ -956,8 +957,8 @@ struct MeshViewer: View {
                 let held = imageBox.images
                 let encoded = await Task.detached(priority: .userInitiated) {
                     held.isEmpty
-                        ? LidarModelGlb.encode(parts: parts, sources: sources, startView: startView, rooms: rooms, removeFragments: true)
-                        : LidarModelGlb.encode(parts: parts, images: held, startView: startView, rooms: rooms, removeFragments: true)
+                        ? LidarModelGlb.encode(parts: parts, sources: sources, startView: startView, rooms: rooms, ceilingColour: ceilingColour, removeFragments: true)
+                        : LidarModelGlb.encode(parts: parts, images: held, startView: startView, rooms: rooms, ceilingColour: ceilingColour, removeFragments: true)
                 }.value
                 let model: LidarModelGlb.Encoded
                 switch encoded {

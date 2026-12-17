@@ -427,7 +427,7 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertEqual(blocked, 0)
     }
 
-    func testSeamDarkensTheBrighterPhotoToMeetTheOther() {
+    func testSeamMeetsInTheMiddleAndFadesIntoTheDarkerPhoto() {
         let (part, world) = fan()
         let valid = [true, true, true, true]
         let slots = [0, 1, 1, 1]
@@ -436,23 +436,32 @@ final class MeshPhotoTexturerTests: XCTestCase {
         let shades = MeshPhotoTexturer.seamShades(part, world: world, valid: valid, slots: slots, cameras: [camera(), camera()], samples: [bright, dark], gains: [1, 1])
         XCTAssertEqual(shades.count, 12)
         for corner in 0..<3 {
-            XCTAssertEqual(shades[corner], 120.0 / 180.0, accuracy: 0.01)
+            XCTAssertEqual(shades[corner], (120.0 / 180.0).squareRoot(), accuracy: 0.01)
         }
-        for corner in 3..<12 {
-            XCTAssertEqual(shades[corner], 1, accuracy: 0.001)
-        }
+        XCTAssertEqual(shades[3], (180.0 / 120.0).squareRoot(), accuracy: 0.01)
+        XCTAssertEqual(shades[4], (180.0 / 120.0).squareRoot(), accuracy: 0.01)
+        XCTAssertGreaterThan(shades[5], 1)
+        XCTAssertLessThan(shades[5], shades[3])
     }
 
-    func testSeamShadeNeverGoesBelowTheFloorAndFollowsTheGain() {
+    func testSeamLeavesOutBlownOutSamplesFollowsTheGainAndStaysWithinTheLimit() {
         let (part, world) = fan()
         let valid = [true, true, true, true]
         let slots = [0, 1, 1, 1]
-        let bright = MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [250, 250, 250, 250])
+        let blown = MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [250, 250, 250, 250])
         let dark = MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [50, 50, 50, 50])
-        let floor = MeshPhotoTexturer.seamShades(part, world: world, valid: valid, slots: slots, cameras: [camera(), camera()], samples: [bright, dark], gains: [1, 1])
-        XCTAssertEqual(floor[0], MeshPhotoTexturer.seamMinShade, accuracy: 0.001)
-        let evened = MeshPhotoTexturer.seamShades(part, world: world, valid: valid, slots: slots, cameras: [camera(), camera()], samples: [bright, dark], gains: [0.2, 1])
+        let skipped = MeshPhotoTexturer.seamShades(part, world: world, valid: valid, slots: slots, cameras: [camera(), camera()], samples: [blown, dark], gains: [1, 1])
+        XCTAssertEqual(skipped, [Float](repeating: 1, count: 12))
+        let light = MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [200, 200, 200, 200])
+        let half = MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [100, 100, 100, 100])
+        let evened = MeshPhotoTexturer.seamShades(part, world: world, valid: valid, slots: slots, cameras: [camera(), camera()], samples: [light, half], gains: [0.5, 1])
         XCTAssertEqual(evened[0], 1, accuracy: 0.001)
+        XCTAssertEqual(evened[3], 1, accuracy: 0.001)
+        let bright = MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [240, 240, 240, 240])
+        let deep = MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [20, 20, 20, 20])
+        let capped = MeshPhotoTexturer.seamShades(part, world: world, valid: valid, slots: slots, cameras: [camera(), camera()], samples: [bright, deep], gains: [1, 1])
+        XCTAssertEqual(capped[0], exp(-MeshPhotoTexturer.seamBlendLimit), accuracy: 0.001)
+        XCTAssertEqual(capped[3], exp(MeshPhotoTexturer.seamBlendLimit), accuracy: 0.001)
         let noSamples = MeshPhotoTexturer.seamShades(part, world: world, valid: valid, slots: slots, cameras: [camera(), camera()], samples: [nil, nil], gains: [1, 1])
         XCTAssertEqual(noSamples, [Float](repeating: 1, count: 12))
     }
@@ -465,11 +474,62 @@ final class MeshPhotoTexturerTests: XCTestCase {
         let neutral = MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [150, 150, 150, 150], rgb: Array([UInt8]([150, 150, 150]).repeated(4)))
         let tints = MeshPhotoTexturer.seamTints(part, world: world, valid: valid, slots: slots, cameras: [camera(), camera()], samples: [warm, neutral], gains: [1, 1])
         XCTAssertEqual(tints.count, 12)
-        XCTAssertEqual(tints[0].x, 0.75, accuracy: 0.01)
+        XCTAssertEqual(tints[0].x, (150.0 / 200.0).squareRoot(), accuracy: 0.01)
         XCTAssertEqual(tints[0].y, 1, accuracy: 0.01)
-        XCTAssertEqual(tints[0].z, 1, accuracy: 0.01)
-        XCTAssertEqual(tints[3].z, 100.0 / 150.0, accuracy: 0.01)
-        XCTAssertEqual(tints[3].x, 1, accuracy: 0.01)
+        XCTAssertEqual(tints[0].z, (150.0 / 100.0).squareRoot(), accuracy: 0.01)
+        XCTAssertEqual(tints[3].x, (200.0 / 150.0).squareRoot(), accuracy: 0.01)
+        XCTAssertEqual(tints[3].z, (100.0 / 150.0).squareRoot(), accuracy: 0.01)
+    }
+
+    func testLiftMovesIntoThePhotoGainWithinItsHeadroom() {
+        var tints: [[SIMD3<Float>]] = [[
+            SIMD3(1.3, 0.6, 1), SIMD3(1, 1, 1), SIMD3(1, 1, 1),
+            SIMD3(0.9, 0.9, 0.9), SIMD3(0.8, 0.8, 0.8), SIMD3(0.9, 0.9, 0.9)
+        ]]
+        let lift = MeshPhotoTexturer.foldLift(tints: &tints, slots: [[0, 1]], headroom: [1.2, 2])
+        XCTAssertEqual(lift[0], 1.2, accuracy: 0.001)
+        XCTAssertEqual(lift[1], 1, accuracy: 0.001)
+        XCTAssertEqual(tints[0][0].x, 1, accuracy: 0.001)
+        XCTAssertEqual(tints[0][0].y, 0.5, accuracy: 0.001)
+        XCTAssertEqual(tints[0][1].x, 1 / 1.2, accuracy: 0.001)
+        XCTAssertEqual(tints[0][4].x, 0.8, accuracy: 0.001)
+    }
+
+    func testLiftHeadroomKeepsTheBrightestPartOfThePhotoFromBurning() {
+        let grey = MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [128, 128, 128, 128], rgb: Array([UInt8]([128, 128, 128]).repeated(4)))
+        XCTAssertEqual(MeshPhotoTexturer.liftHeadroom(grey, gain: 1), exp(MeshPhotoTexturer.seamBlendLimit), accuracy: 0.001)
+        let white = MeshPhotoTexturer.Luminance(width: 2, height: 2, values: [245, 245, 245, 245], rgb: Array([UInt8]([245, 245, 245]).repeated(4)))
+        XCTAssertEqual(MeshPhotoTexturer.liftHeadroom(white, gain: 1), 0.98 / (245.0 / 255.0), accuracy: 0.001)
+        XCTAssertEqual(MeshPhotoTexturer.liftHeadroom(white, gain: 2), 1, accuracy: 0.001)
+        XCTAssertEqual(MeshPhotoTexturer.liftHeadroom(nil, gain: 1), 1)
+    }
+
+    func testFloorWithNoPhotoTakesTheMedianColourOfTheSeenFloor() {
+        let count = MeshPhotoTexturer.minFloorFacesForMedian + 1
+        var vertices: [Float] = []
+        var faces: [UInt32] = []
+        for index in 0..<count {
+            let x = Float(index) * 0.02 - 0.2
+            vertices.append(contentsOf: [x, 0, -2, x + 0.01, 0, -2, x, 0.01, -2])
+            faces.append(contentsOf: [UInt32(index * 3), UInt32(index * 3 + 1), UInt32(index * 3 + 2)])
+        }
+        let part = MeshPhotoTexturer.PartInput(
+            vertices: vertices.withUnsafeMutableBytes { Data($0) },
+            vertexCount: count * 3,
+            faces: faces.withUnsafeMutableBytes { Data($0) },
+            faceCount: count,
+            classes: Data(repeating: MeshPhotoTexturer.floorClass, count: count),
+            transform: matrix_identity_float4x4
+        )
+        let world = stride(from: 0, to: vertices.count, by: 3).map { SIMD3<Float>(vertices[$0], vertices[$0 + 1], vertices[$0 + 2]) }
+        var slots = [Int](repeating: 0, count: count)
+        slots[count - 1] = -1
+        var tints = [SIMD3<Float>](repeating: SIMD3<Float>(repeating: 1), count: count * 3)
+        let filled = MeshPhotoTexturer.fillColours(part, world: world, valid: [Bool](repeating: true, count: count), slots: slots, cameras: [camera()], samples: [solidRed()], tints: &tints)
+        XCTAssertEqual(filled, 1)
+        XCTAssertEqual(tints[(count - 1) * 3].x, 1, accuracy: 0.001)
+        XCTAssertEqual(tints[(count - 1) * 3].y, 0, accuracy: 0.001)
+        XCTAssertNil(MeshPhotoTexturer.floorMedian([SIMD3<Float>](repeating: .one, count: MeshPhotoTexturer.minFloorFacesForMedian - 1)))
     }
 }
 

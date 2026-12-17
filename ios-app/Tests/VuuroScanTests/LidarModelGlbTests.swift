@@ -250,6 +250,16 @@ final class LidarModelGlbTests: XCTestCase {
         XCTAssertEqual(rooms.first?["center"] as? [Double], [1, 0, 1])
     }
 
+    func testCeilingColourIsWrittenForTheWebCeilingCap() throws {
+        let encoded = try LidarModelGlb.encode(parts: [part(shift: .zero)], images: [image()], ceilingColour: SIMD3<Float>(0.8, 0.75, 1.4)).get()
+        let (json, _) = try parse(encoded.data)
+        let scene = try XCTUnwrap((json["scenes"] as? [[String: Any]])?.first)
+        let extras = try XCTUnwrap(scene["extras"] as? [String: Any])
+        XCTAssertEqual(extras["ceiling_colour"] as? [Double], [0.8, 0.75, 1])
+        XCTAssertNil(LidarModelGlb.sceneEntry(startView: nil, rooms: [], ceilingColour: SIMD3<Float>(.nan, 0, 0))["extras"])
+        XCTAssertNil(LidarModelGlb.sceneEntry(startView: nil, rooms: [])["extras"])
+    }
+
     func testWithoutStartViewOrRoomsTheSceneHasNoExtras() throws {
         let encoded = try LidarModelGlb.encode(parts: [part(shift: .zero)], images: [image()]).get()
         let (json, _) = try parse(encoded.data)

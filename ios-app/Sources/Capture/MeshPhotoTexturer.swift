@@ -56,6 +56,7 @@ enum MeshPhotoTexturer {
         var facesLoose = 0
         var facesColoured = 0
         var facesThin = 0
+        var ceilingColour: SIMD3<Float>? = nil
     }
 
     struct PartState {
@@ -168,7 +169,16 @@ enum MeshPhotoTexturer {
     static let smoothRounds = 4
     static let smoothSlack: Float = 1.2
     static let seamRounds = 30
-    static let seamMinShade: Float = 0.6
+    static let seamBlendLimit: Float = 0.6
+    static let seamBlendScreen: Float = 0.1
+    static let seamDarkLevel: Float = 0.03
+    static let seamSoftRadius = 1
+    static let liftPercentile: Float = 0.995
+    static let liftCeiling: Float = 0.98
+    static let minFloorFacesForMedian = 20
+    static let floorClass: UInt8 = 2
+    static let ceilingClass: UInt8 = 3
+    static let ceilingColourSamples = 2000
     static let hiddenClasses: Set<UInt8> = [3, 9]
     static let blownOutLevel: UInt8 = 250
     static let tooDarkLevel: UInt8 = 6
@@ -315,7 +325,13 @@ enum MeshPhotoTexturer {
         let samples = kept.map { index in candidates[index].imageURL.flatMap(loadLuminance) }
         let pairs = gainPairs(kept: kept, visible: visible, words: words, centroids: centroids, cameras: cameras, samples: samples)
         if stopped() { return .failure(CancellationError()) }
-        let gains = levelGains(pairs: pairs, count: kept.count)
+        var gains = levelGains(pairs: pairs, count: kept.count)
+        let ceilingColour = ceilingMedian(parts: parts, world: world, states: states, cameras: keptCameras, samples: samples, gains: gains)
+        if let ceilingColour {
+            DiagnosticsLog.shared.record(String(format: "Photo model: ceiling colour for the web ceiling cap %.2f %.2f %.2f", ceilingColour.x, ceilingColour.y, ceilingColour.z), category: .state)
+        } else {
+            DiagnosticsLog.shared.record("Photo model: no ceiling seen in a photo, the web ceiling cap keeps its plain colour", category: .state)
+        }
         monitor.report(0.9)
         monitor.endStage("brightness")
         corners = []
@@ -325,12 +341,27 @@ enum MeshPhotoTexturer {
 
         var outputs: [PartOutput] = []
         monitor.beginStage()
+        var partTints: [[SIMD3<Float>]] = []
+        for (part, input) in parts.enumerated() {
+            if stopped() { return .failure(CancellationError()) }
+            partTints.append(seamTints(input, world: world[part], valid: states[part].valid, slots: states[part].slots, cameras: keptCameras, samples: samples, gains: gains, isCancelled: stopped))
+        }
+        let headroom = kept.indices.map { liftHeadroom(samples[$0], gain: gains[$0]) }
+        let lift = foldLift(tints: &partTints, slots: states.map(\.slots), headroom: headroom)
+        for slot in gains.indices where slot < lift.count {
+            gains[slot] *= lift[slot]
+        }
+        let lifted = lift.filter { $0 > 1.01 }.count
+        let heldBack = lift.indices.filter { lift[$0] > 1.01 && lift[$0] >= headroom[$0] - 0.001 && headroom[$0] < exp(seamBlendLimit) - 0.001 }.count
+        DiagnosticsLog.shared.record(String(format: "Photo model colours: seams meet in the middle, %d of %d photos brightened where they meet a brighter photo (most %.2fx), %d held back so their bright parts do not burn", lifted, lift.count, lift.max() ?? 1, heldBack), category: .state)
+        var floorTotal = 0
         for (part, input) in parts.enumerated() {
             if stopped() { return .failure(CancellationError()) }
             let state = states[part]
-            var tints = seamTints(input, world: world[part], valid: state.valid, slots: state.slots, cameras: keptCameras, samples: samples, gains: gains, isCancelled: stopped)
+            var tints = partTints[part]
+            partTints[part] = []
             if holeFix.fillsColour {
-                colouredTotal += fillColours(input, world: world[part], valid: state.valid, slots: state.slots, cameras: keptCameras, samples: samples, tints: &tints, isCancelled: stopped)
+                colouredTotal += fillColours(input, world: world[part], valid: state.valid, slots: state.slots, cameras: keptCameras, samples: samples, tints: &tints, isCancelled: stopped, floorFilled: { floorTotal += $0 })
             }
             let local = localFloats(input)
             var positionsBy: [Int: [Float]] = [:]
@@ -368,6 +399,10 @@ enum MeshPhotoTexturer {
             monitor.tick(of: parts.count, from: 0.9, to: 0.92)
         }
         states = []
+        partTints = []
+        if holeFix.fillsColour {
+            DiagnosticsLog.shared.record("Photo model: \(floorTotal) floor faces with no photo took the colour of the seen floor", category: .state)
+        }
         monitor.endStage("seams")
 
         if streaming {
@@ -379,7 +414,7 @@ enum MeshPhotoTexturer {
                 return .failure(PlainError(message: "None of the chosen frame photos could be opened for the texture."))
             }
             let inTexture = slotsInUse.filter { sources.indices.contains($0) && sources[$0] != nil }.count
-            return .success(Output(parts: outputs, images: [], photoSources: sources, photosUnreadable: sources.count - readable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: textureSize, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers))
+            return .success(Output(parts: outputs, images: [], photoSources: sources, photosUnreadable: sources.count - readable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: textureSize, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers, ceilingColour: ceilingColour))
         }
         var images: [CGImage?] = []
         let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
@@ -405,7 +440,7 @@ enum MeshPhotoTexturer {
         let diskSources: [PhotoSource?] = kept.enumerated().map { slot, index in
             candidates[index].imageURL.map { PhotoSource(url: $0, gain: gains[slot]) }
         }
-        return .success(Output(parts: outputs, images: images, photoSources: diskSources, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: images.compactMap { image in image.map { max($0.width, $0.height) } }.max() ?? 0, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers))
+        return .success(Output(parts: outputs, images: images, photoSources: diskSources, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: images.compactMap { image in image.map { max($0.width, $0.height) } }.max() ?? 0, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers, ceilingColour: ceilingColour))
     }
 
     static func meshLimit(faces: Int) -> Int {
@@ -743,7 +778,7 @@ enum MeshPhotoTexturer {
         return total
     }
 
-    static func fillColours(_ input: PartInput, world: [SIMD3<Float>], valid: [Bool], slots: [Int], cameras: [Camera], samples: [Luminance?], tints: inout [SIMD3<Float>], isCancelled: () -> Bool = { false }) -> Int {
+    static func fillColours(_ input: PartInput, world: [SIMD3<Float>], valid: [Bool], slots: [Int], cameras: [Camera], samples: [Luminance?], tints: inout [SIMD3<Float>], isCancelled: () -> Bool = { false }, floorFilled: (Int) -> Void = { _ in }) -> Int {
         guard tints.count >= input.faceCount * 3 else { return 0 }
         let facesOf = facesByVertex(input, vertexCount: world.count, valid: valid)
         var colours = [SIMD3<Float>?](repeating: nil, count: input.faceCount)
@@ -754,6 +789,17 @@ enum MeshPhotoTexturer {
         }
         var open = (0..<input.faceCount).filter { valid[$0] && slots[$0] < 0 }
         var total = 0
+        let floorSeen = (0..<input.faceCount).compactMap { face -> SIMD3<Float>? in
+            rawClass(input, face) == floorClass ? colours[face] : nil
+        }
+        if let floor = floorMedian(floorSeen) {
+            let bare = open.filter { rawClass(input, $0) == floorClass }
+            for face in bare { colours[face] = floor }
+            total += bare.count
+            floorFilled(bare.count)
+            let done = Set(bare)
+            open.removeAll { done.contains($0) }
+        }
         for _ in 0..<looseFillRings where !open.isEmpty {
             if isCancelled() { break }
             var found: [(face: Int, value: SIMD3<Float>)] = []
@@ -815,21 +861,21 @@ enum MeshPhotoTexturer {
         for node in nodeVertex.indices {
             nodesAt[nodeVertex[node], default: []].append(node)
         }
-        var value = [SIMD3<Float>](repeating: SIMD3<Float>(repeating: 1), count: nodeVertex.count)
+        var value = [SIMD3<Float>](repeating: .zero, count: nodeVertex.count)
         var fixed = [Bool](repeating: false, count: nodeVertex.count)
-        let lowest = SIMD3<Float>(repeating: 0.03)
+        let limit = SIMD3<Float>(repeating: seamBlendLimit)
         for (vertex, nodes) in nodesAt where nodes.count > 1 {
             var levels: [(node: Int, level: SIMD3<Float>)] = []
             for node in nodes {
                 let slot = nodeSlot[node]
-                guard slot < samples.count, let sample = samples[slot], let raw = colour(world[vertex], cameras[slot], sample) else { continue }
-                let level = raw * (slot < gains.count ? gains[slot] : 1)
-                if all(level .> lowest) { levels.append((node: node, level: level)) }
+                guard slot < samples.count, let sample = samples[slot], let raw = softColour(world[vertex], cameras[slot], sample) else { continue }
+                guard raw.min() > seamDarkLevel, raw.max() < gainSampleCeiling else { continue }
+                levels.append((node: node, level: logs(raw * (slot < gains.count ? gains[slot] : 1))))
             }
             guard levels.count > 1 else { continue }
-            let target = levels.dropFirst().reduce(levels[0].level) { simd_min($0, $1.level) }
+            let target = levels.reduce(SIMD3<Float>(repeating: 0)) { $0 + $1.level } / Float(levels.count)
             for item in levels {
-                value[item.node] = simd_clamp(target / item.level, SIMD3<Float>(repeating: seamMinShade), SIMD3<Float>(repeating: 1))
+                value[item.node] = simd_clamp(target - item.level, -limit, limit)
                 fixed[item.node] = true
             }
         }
@@ -850,14 +896,106 @@ enum MeshPhotoTexturer {
                 for neighbour in neighbours[node] {
                     sum += value[Int(neighbour)]
                 }
-                next[node] = sum / Float(neighbours[node].count)
+                next[node] = sum / (Float(neighbours[node].count) + seamBlendScreen)
             }
             value = next
         }
         for corner in cornerNode.indices where cornerNode[corner] >= 0 {
-            shades[corner] = value[cornerNode[corner]]
+            shades[corner] = exps(value[cornerNode[corner]])
         }
         return shades
+    }
+
+    static func logs(_ value: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3<Float>(log(value.x), log(value.y), log(value.z))
+    }
+
+    static func exps(_ value: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3<Float>(exp(value.x), exp(value.y), exp(value.z))
+    }
+
+    static func liftHeadroom(_ sample: Luminance?, gain: Float) -> Float {
+        guard let rgb = sample?.rgb, rgb.count >= 3 else { return 1 }
+        let pixels = rgb.count / 3
+        var counts = [Int](repeating: 0, count: 256)
+        for index in 0..<pixels {
+            counts[Int(max(rgb[index * 3], rgb[index * 3 + 1], rgb[index * 3 + 2]))] += 1
+        }
+        let wanted = min(pixels - 1, Int(Float(pixels) * liftPercentile))
+        var seen = 0
+        var level = 255
+        for value in 0..<256 {
+            seen += counts[value]
+            if seen > wanted {
+                level = value
+                break
+            }
+        }
+        let top = Float(level) / 255 * gain
+        return min(max(1, liftCeiling / max(top, 0.01)), exp(seamBlendLimit))
+    }
+
+    static func ceilingMedian(parts: [PartInput], world: [[SIMD3<Float>]], states: [PartState], cameras: [Camera], samples: [Luminance?], gains: [Float]) -> SIMD3<Float>? {
+        var total = 0
+        for (part, input) in parts.enumerated() where part < states.count && part < world.count {
+            for face in 0..<input.faceCount where states[part].valid[face] && states[part].slots[face] >= 0 && rawClass(input, face) == ceilingClass {
+                total += 1
+            }
+        }
+        guard total > 0 else { return nil }
+        let step = max(1, total / ceilingColourSamples)
+        var seen: [SIMD3<Float>] = []
+        var index = 0
+        for (part, input) in parts.enumerated() where part < states.count && part < world.count {
+            let state = states[part]
+            for face in 0..<input.faceCount where state.valid[face] && state.slots[face] >= 0 && rawClass(input, face) == ceilingClass {
+                index += 1
+                guard (index - 1) % step == 0 else { continue }
+                let slot = state.slots[face]
+                guard slot < cameras.count, slot < samples.count, let sample = samples[slot] else { continue }
+                let (a, b, c) = facePoints(input, world: world[part], face: face)
+                guard let value = colour((a + b + c) / 3, cameras[slot], sample) else { continue }
+                seen.append(simd_clamp(value * (slot < gains.count ? gains[slot] : 1), SIMD3<Float>(repeating: 0), SIMD3<Float>(repeating: 1)))
+            }
+        }
+        guard !seen.isEmpty else { return nil }
+        func middle(_ values: [Float]) -> Float {
+            let sorted = values.sorted()
+            return sorted[sorted.count / 2]
+        }
+        return SIMD3<Float>(middle(seen.map(\.x)), middle(seen.map(\.y)), middle(seen.map(\.z)))
+    }
+
+    static func foldLift(tints: inout [[SIMD3<Float>]], slots: [[Int]], headroom: [Float]) -> [Float] {
+        var lift = [Float](repeating: 1, count: headroom.count)
+        for (part, partSlots) in slots.enumerated() where part < tints.count {
+            for (face, slot) in partSlots.enumerated() where slot >= 0 && slot < lift.count && face * 3 + 2 < tints[part].count {
+                for corner in 0..<3 {
+                    lift[slot] = max(lift[slot], tints[part][face * 3 + corner].max())
+                }
+            }
+        }
+        for slot in lift.indices {
+            lift[slot] = min(lift[slot], max(headroom[slot], 1))
+        }
+        let one = SIMD3<Float>(repeating: 1)
+        for (part, partSlots) in slots.enumerated() where part < tints.count {
+            for (face, slot) in partSlots.enumerated() where slot >= 0 && slot < lift.count && face * 3 + 2 < tints[part].count {
+                for corner in 0..<3 {
+                    tints[part][face * 3 + corner] = simd_min(tints[part][face * 3 + corner] / lift[slot], one)
+                }
+            }
+        }
+        return lift
+    }
+
+    static func floorMedian(_ colours: [SIMD3<Float>]) -> SIMD3<Float>? {
+        guard colours.count >= minFloorFacesForMedian else { return nil }
+        func middle(_ values: [Float]) -> Float {
+            let sorted = values.sorted()
+            return sorted[sorted.count / 2]
+        }
+        return SIMD3<Float>(middle(colours.map(\.x)), middle(colours.map(\.y)), middle(colours.map(\.z)))
     }
 
     static func camera(_ frame: MeshFrame) -> Camera {
@@ -974,6 +1112,27 @@ enum MeshPhotoTexturer {
         return SIMD3<Float>(repeating: Float(sample.values[index]) / 255)
     }
 
+    static func softColour(_ point: SIMD3<Float>, _ camera: Camera, _ sample: Luminance) -> SIMD3<Float>? {
+        guard let pixel = project(point, camera) else { return nil }
+        let x = min(Int(pixel.x * Float(sample.width) / camera.width), sample.width - 1)
+        let y = min(Int(pixel.y * Float(sample.height) / camera.height), sample.height - 1)
+        let rgb = sample.rgb.flatMap { $0.count == sample.width * sample.height * 3 ? $0 : nil }
+        var sum = SIMD3<Float>(repeating: 0)
+        var count: Float = 0
+        for row in max(0, y - seamSoftRadius)...min(sample.height - 1, y + seamSoftRadius) {
+            for column in max(0, x - seamSoftRadius)...min(sample.width - 1, x + seamSoftRadius) {
+                let index = row * sample.width + column
+                if let rgb {
+                    sum += SIMD3<Float>(Float(rgb[index * 3]), Float(rgb[index * 3 + 1]), Float(rgb[index * 3 + 2]))
+                } else {
+                    sum += SIMD3<Float>(repeating: Float(sample.values[index]))
+                }
+                count += 1
+            }
+        }
+        return sum / (count * 255)
+    }
+
     private static func loadLuminance(_ url: URL) -> Luminance? {
         guard let image = thumbnail(url, size: gainSampleSize) else { return nil }
         let width = image.width
@@ -1026,6 +1185,11 @@ enum MeshPhotoTexturer {
     private static func faceIndex(_ input: PartInput, _ face: Int, _ corner: Int) -> UInt32 {
         let offset = (face * 3 + corner) * 4
         return input.faces.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+    }
+
+    static func rawClass(_ input: PartInput, _ face: Int) -> UInt8 {
+        guard let classes = input.classes, face < classes.count else { return 0 }
+        return classes[classes.startIndex + face]
     }
 
     private static func faceClass(_ input: PartInput, _ face: Int) -> UInt8 {
