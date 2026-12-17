@@ -114,8 +114,23 @@ struct LidarMotionSpeed {
         return (min(1.5, ratio) * paceSteps).rounded() / paceSteps
     }
 
-    static func paceTooFast(blurPx: Float, showing: Bool) -> Bool {
-        showing ? blurPx > paceOkPx : blurPx > paceFastPx
+    static let paceFastMPerS: Float = 0.12
+    static let paceOkMPerS: Float = 0.08
+    static let walkSmoothing: Float = 0.15
+
+    static func smoothedWalk(previous: Float, mPerS: Float) -> Float {
+        let speed = mPerS.isFinite ? min(max(0, mPerS), steadyLinearMPerS * 4) : previous
+        return previous + (speed - previous) * walkSmoothing
+    }
+
+    static func paceTooFast(blurPx: Float, walkMPerS: Float = 0, showing: Bool) -> Bool {
+        showing ? blurPx > paceOkPx || walkMPerS > paceOkMPerS : blurPx > paceFastPx || walkMPerS > paceFastMPerS
+    }
+
+    static let blurryHoldNoteS: TimeInterval = 2.5
+
+    static func warnsAfterHold(holdEnd: String?, blurPx: Float) -> Bool {
+        holdEnd == "moved_far" && blurPx > holdBlurPx
     }
 
     static let blurryPx: Float = 3

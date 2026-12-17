@@ -353,7 +353,7 @@ enum MeshPhotoTexturer {
         }
         let lifted = lift.filter { $0 > 1.01 }.count
         let heldBack = lift.indices.filter { lift[$0] > 1.01 && lift[$0] >= headroom[$0] - 0.001 && headroom[$0] < exp(seamBlendLimit) - 0.001 }.count
-        DiagnosticsLog.shared.record(String(format: "Photo model colours: seams meet in the middle, %d of %d photos brightened where they meet a brighter photo (most %.2fx), %d held back so their bright parts do not burn", lifted, lift.count, lift.max() ?? 1, heldBack), category: .state)
+        DiagnosticsLog.shared.record(String(format: "Photo model colours: seams meet in the middle, %ld of %ld photos brightened where they meet a brighter photo (most %.2fx), %ld held back so their bright parts do not burn", lifted, lift.count, lift.max() ?? 1, heldBack), category: .state)
         var floorTotal = 0
         for (part, input) in parts.enumerated() {
             if stopped() { return .failure(CancellationError()) }

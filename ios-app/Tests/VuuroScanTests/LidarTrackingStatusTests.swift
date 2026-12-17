@@ -219,6 +219,31 @@ final class LidarTrackingStatusTests: XCTestCase {
         XCTAssertFalse(LidarMotionSpeed.paceTooFast(blurPx: 3.5, showing: true))
     }
 
+    func testMacksSixteenDecemberWalkingPaceShowsThePaceCue() {
+        XCTAssertTrue(LidarMotionSpeed.paceTooFast(blurPx: 2, walkMPerS: 0.13, showing: false))
+        XCTAssertFalse(LidarMotionSpeed.paceTooFast(blurPx: 2, walkMPerS: 0.06, showing: false))
+        XCTAssertFalse(LidarMotionSpeed.paceTooFast(blurPx: 2, walkMPerS: 0.1, showing: false))
+        XCTAssertTrue(LidarMotionSpeed.paceTooFast(blurPx: 2, walkMPerS: 0.1, showing: true))
+        XCTAssertFalse(LidarMotionSpeed.paceTooFast(blurPx: 2, walkMPerS: 0.07, showing: true))
+    }
+
+    func testWalkingSpeedIsSmoothedAndIgnoresBadValues() {
+        XCTAssertEqual(LidarMotionSpeed.smoothedWalk(previous: 0, mPerS: 1), 0.15, accuracy: 0.001)
+        XCTAssertEqual(LidarMotionSpeed.smoothedWalk(previous: 0.1, mPerS: .nan), 0.1, accuracy: 0.001)
+        XCTAssertEqual(LidarMotionSpeed.smoothedWalk(previous: 0, mPerS: 100), LidarMotionSpeed.steadyLinearMPerS * 4 * LidarMotionSpeed.walkSmoothing, accuracy: 0.001)
+        var walk: Float = 0
+        for _ in 0..<30 { walk = LidarMotionSpeed.smoothedWalk(previous: walk, mPerS: 0.13) }
+        XCTAssertTrue(LidarMotionSpeed.paceTooFast(blurPx: 0, walkMPerS: walk, showing: false))
+    }
+
+    func testAHoldThatEndsWithTheMoveAwayAndABlurryPhotoWarns() {
+        XCTAssertTrue(LidarMotionSpeed.warnsAfterHold(holdEnd: "moved_far", blurPx: 7))
+        XCTAssertFalse(LidarMotionSpeed.warnsAfterHold(holdEnd: "moved_far", blurPx: 5))
+        XCTAssertFalse(LidarMotionSpeed.warnsAfterHold(holdEnd: "steady", blurPx: 9))
+        XCTAssertFalse(LidarMotionSpeed.warnsAfterHold(holdEnd: "timed_out", blurPx: 9))
+        XCTAssertFalse(LidarMotionSpeed.warnsAfterHold(holdEnd: nil, blurPx: 9))
+    }
+
     func testWarnsOnlyWhenMoreThanHalfTheFramesAreLeftOut() {
         XCTAssertTrue(LidarPoseReset.mostlyLeftOut(dropped: 190, total: 200))
         XCTAssertTrue(LidarPoseReset.mostlyLeftOut(dropped: 101, total: 200))

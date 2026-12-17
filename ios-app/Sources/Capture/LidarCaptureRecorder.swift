@@ -516,6 +516,9 @@ final class LidarCaptureRecorder {
     private var roomCpuPeak: Double = 0
     private var lastPaceHapticAt: TimeInterval = -.infinity
     private var paceBlur: Float = 0
+    private var paceWalk: Float = 0
+    private var blurryHoldNoteUntil: TimeInterval = -.infinity
+    private var roomBlurryHoldWarnings = 0
     private let paceHaptic = UIImpactFeedbackGenerator(style: .light)
     private var roomHeldKeyframes = 0
     private var roomHeldStillBlurry = 0
@@ -588,6 +591,9 @@ final class LidarCaptureRecorder {
         poseFilter.reset()
         motion.reset()
         paceBlur = 0
+        paceWalk = 0
+        blurryHoldNoteUntil = -.infinity
+        roomBlurryHoldWarnings = 0
         roomBlurs = []
         slowDownShown = 0
         stairsHint.reset()
@@ -1121,9 +1127,10 @@ final class LidarCaptureRecorder {
     private func updatePace(_ frame: ARFrame) {
         let blur = LidarMotionSpeed.blurPixels(angularDegPerS: motion.angularDegPerS, linearMPerS: motion.linearMPerS, exposureS: frame.camera.exposureDuration, focalPx: frame.camera.intrinsics[0][0], distanceM: LidarMotionSpeed.assumedDistanceM)
         paceBlur = LidarMotionSpeed.smoothedPace(previous: paceBlur, blurPx: blur)
+        paceWalk = LidarMotionSpeed.smoothedWalk(previous: paceWalk, mPerS: motion.linearMPerS)
         status.setPaceRatio(LidarMotionSpeed.paceRatio(blurPx: paceBlur))
         let showing = status.paceFast
-        let fast = LidarMotionSpeed.paceTooFast(blurPx: paceBlur, showing: showing)
+        let fast = LidarMotionSpeed.paceTooFast(blurPx: paceBlur, walkMPerS: paceWalk, showing: showing)
         guard fast != showing else { return }
         status.setPaceFast(fast)
         guard fast else { return }
@@ -1151,7 +1158,7 @@ final class LidarCaptureRecorder {
 
     private func updateHoldNote(heldForS: TimeInterval, at now: TimeInterval) {
         let showing = status.holdNote != nil
-        let show = showing ? heldForS > 0 : LidarMotionSpeed.showsHoldNote(heldForS: heldForS, sinceHiddenS: now - holdNoteHiddenAt)
+        let show = showing ? heldForS > 0 || now < blurryHoldNoteUntil : LidarMotionSpeed.showsHoldNote(heldForS: heldForS, sinceHiddenS: now - holdNoteHiddenAt)
         guard show != showing else { return }
         status.setHoldNote(show ? vuuroLocalized(LidarRecordingStatus.holdStillText) : nil)
         if show {
@@ -1159,6 +1166,20 @@ final class LidarCaptureRecorder {
         } else {
             holdNoteHiddenAt = now
         }
+    }
+
+    private func warnBlurryHold(blurPx: Float, at now: TimeInterval) {
+        blurryHoldNoteUntil = now + LidarMotionSpeed.blurryHoldNoteS
+        roomBlurryHoldWarnings += 1
+        if status.holdNote == nil {
+            status.setHoldNote(vuuroLocalized(LidarRecordingStatus.holdStillText))
+            roomHoldNoteShown += 1
+        }
+        if now - lastPaceHapticAt >= Self.paceHapticMinIntervalS {
+            lastPaceHapticAt = now
+            paceHaptic.impactOccurred()
+        }
+        DiagnosticsLog.shared.record(String(format: "Hold still note and vibration: the phone moved on before a sharp photo (%.1f px blur), %ld time(s) in this room", blurPx, roomBlurryHoldWarnings), category: .state)
     }
 
     private func updateSlowDownCue() {
@@ -1175,6 +1196,9 @@ final class LidarCaptureRecorder {
     private func sampleKeyframe(_ frame: ARFrame, at now: TimeInterval, directory: URL, mark: GapMark) -> LidarSkipReason? {
         if status.stairsNote != nil {
             updateStairsNote(found: false)
+        }
+        if status.holdNote != nil, heldSince == nil, now >= blurryHoldNoteUntil {
+            updateHoldNote(heldForS: 0, at: now)
         }
         if status.blurNote != nil, LidarMotionSpeed.clearsSlowDownCue(steady: motion.steady, secondsSinceLastKeyframe: now - lastKeyframeAt) {
             status.setBlurNote(nil)
@@ -1246,6 +1270,9 @@ final class LidarCaptureRecorder {
             if chosen.blurPx > LidarMotionSpeed.gateBlurPx { roomHeldStillBlurry += 1 }
             if held != nil { roomHeldBestKept += 1 }
             if let holdEnd { roomHoldEnds[holdEnd, default: 0] += 1 }
+            if LidarMotionSpeed.warnsAfterHold(holdEnd: holdEnd, blurPx: chosen.blurPx) {
+                warnBlurryHold(blurPx: chosen.blurPx, at: now)
+            }
             keyframeHeld = false
         }
         bestHeld = nil
