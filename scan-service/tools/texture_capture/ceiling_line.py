@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 from scipy import ndimage
 
@@ -11,6 +13,9 @@ WALL_NY = 0.5
 SMOOTH = 3
 HIGH_MARGIN = 0.15
 BEYOND_MARGIN = 0.02
+CELL_SPREAD = 0.3
+LOW_DROP = 0.5
+LOW_WINDOW = 2 * REACH + 1
 
 
 def ceiling_field(points):
@@ -19,9 +24,21 @@ def ceiling_field(points):
     x0, z0 = float(points[:, 0].min()), float(points[:, 2].min())
     ix = ((points[:, 0] - x0) / CELL).astype(np.int64)
     iz = ((points[:, 2] - z0) / CELL).astype(np.int64)
-    grid = np.full((ix.max() + 1, iz.max() + 1), np.inf)
-    np.minimum.at(grid, (ix, iz), points[:, 1])
+    shape = (ix.max() + 1, iz.max() + 1)
+    top = np.full(shape, -np.inf)
+    np.maximum.at(top, (ix, iz), points[:, 1])
+    keep = points[:, 1] >= top[ix, iz] - CELL_SPREAD
+    grid = np.full(shape, np.inf)
+    np.minimum.at(grid, (ix[keep], iz[keep]), points[keep, 1])
     valid = np.isfinite(grid)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        around = ndimage.generic_filter(np.where(valid, grid, np.nan), np.nanmedian, size=LOW_WINDOW, mode="constant", cval=np.nan)
+    low = valid & np.isfinite(around) & (grid < around - LOW_DROP)
+    grid[low] = np.inf
+    valid = np.isfinite(grid)
+    if not valid.any():
+        return None
     distance, (near_x, near_z) = ndimage.distance_transform_edt(~valid, return_indices=True)
     filled = np.where(distance <= REACH, grid[near_x, near_z], np.nan)
     smooth = ndimage.median_filter(np.where(np.isnan(filled), -1e9, filled), size=SMOOTH)

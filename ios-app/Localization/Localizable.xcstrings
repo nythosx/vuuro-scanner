@@ -4721,6 +4721,54 @@
                 }
             }
         },
+        "Same floor": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Same floor"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Zelfde verdieping"
+                    }
+                }
+            }
+        },
+        "You went up to another floor. Type its name, for example 1st floor, so these rooms go on their own plan.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "You went up to another floor. Type its name, for example 1st floor, so these rooms go on their own plan."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Je bent naar een andere verdieping gegaan. Typ de naam, bijvoorbeeld 1e verdieping, zodat deze ruimtes op een eigen plattegrond komen."
+                    }
+                }
+            }
+        },
+        "You went down to another floor. Type its name, for example Ground floor, so these rooms go on their own plan.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "You went down to another floor. Type its name, for example Ground floor, so these rooms go on their own plan."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Je bent naar een lagere verdieping gegaan. Typ de naam, bijvoorbeeld Begane grond, zodat deze ruimtes op een eigen plattegrond komen."
+                    }
+                }
+            }
+        },
         "Couldn't save the floor change": {
             "localizations": {
                 "en": {

@@ -214,6 +214,20 @@ class FragmentTests(unittest.TestCase):
         keep = mc.spur_keep(len(faces), src, dst)
         self.assertTrue(keep[:len(body_f)].sum() > len(body_f) * 0.8)
 
+    def test_a_piece_cut_off_from_the_ceiling_is_held_and_a_loose_one_is_not(self):
+        wall_v, wall_f = grid(2, 1, np.array([0.0, 2.2, 0.0]), np.array([0.2, 0.0, 0.0]), np.array([0.0, 0.2, 0.0]))
+        loose_v, loose_f = grid(1, 1, np.array([3.0, 1.0, 0.0]), np.array([0.2, 0.0, 0.0]), np.array([0.0, 0.2, 0.0]))
+        vertices = np.vstack([wall_v, loose_v])
+        faces = np.vstack([wall_f, loose_f + len(wall_v)])
+        src, dst = tc.edge_neighbours(faces)
+        dropped = ~mc.piece_area_keep(vertices, faces, src, dst)
+        self.assertTrue(dropped.all())
+        ceiling_vertices = np.array([3, 4, 5])
+        held = mc.cut_off_pieces(faces, dropped, src, dst, ceiling_vertices)
+        self.assertTrue(held[:len(wall_f)].all())
+        self.assertFalse(held[len(wall_f):].any())
+        self.assertFalse(mc.cut_off_pieces(faces, np.zeros(len(faces), dtype=bool), src, dst, ceiling_vertices).any())
+
     def test_outward_wall_face_is_found_and_the_inward_one_kept(self):
         box = {"kind": "floor", "corners": [[0, 0, 0], [4, 0, 0], [4, 0, 4], [0, 0, 4]]}
         vertices = np.array([[0.05, 0, 1], [0.05, 0, 2], [0.05, 1, 1], [0.05, 1, 2]], dtype=np.float64)

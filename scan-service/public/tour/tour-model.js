@@ -336,19 +336,17 @@ function buildCeilingCap(parts) {
   fieldTexture.needsUpdate = true;
 
   var vertexHeight = function (vi, vj) {
-    var sum = 0;
-    var n = 0;
+    var top = -Infinity;
     for (var dj = -1; dj <= 0; dj++) {
       for (var di = -1; di <= 0; di++) {
         var ci = vi + di;
         var cj = vj + dj;
         if (ci >= 0 && cj >= 0 && ci < w && cj < h && inside[cj * w + ci] && isFinite(height[cj * w + ci])) {
-          sum += height[cj * w + ci];
-          n++;
+          top = Math.max(top, height[cj * w + ci]);
         }
       }
     }
-    return n ? sum / n + CAP_BEHIND_M : NaN;
+    return isFinite(top) ? top + CAP_BEHIND_M : NaN;
   };
   var positions = [];
   for (var j = 0; j < h; j++) {

@@ -151,6 +151,19 @@ def piece_area_keep(vertices, faces, src, dst, minimum=PIECE_MIN_AREA):
     return total[label] >= minimum
 
 
+def cut_off_pieces(faces, dropped, src, dst, anchors):
+    count = len(faces)
+    if count == 0 or not dropped.any() or len(anchors) == 0:
+        return np.zeros(count, dtype=bool)
+    live = dropped[src] & dropped[dst]
+    graph = coo_matrix((np.ones(int(live.sum())), (src[live], dst[live])), shape=(count, count))
+    _, label = connected_components(graph, directed=False)
+    touching = dropped & np.isin(faces, anchors).any(axis=1)
+    held = np.zeros(int(label.max()) + 1, dtype=bool)
+    held[label[touching]] = True
+    return dropped & held[label]
+
+
 def spur_keep(count, src, dst, rounds=SPUR_ROUNDS, minimum=SPUR_MIN_NEIGHBOURS):
     keep = np.ones(count, dtype=bool)
     for _ in range(rounds):

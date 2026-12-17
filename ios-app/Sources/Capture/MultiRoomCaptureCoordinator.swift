@@ -33,6 +33,8 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     @Published private(set) var roomTypeConfirmations: [RoomTypeConfirmation?] = []
     @Published private(set) var completionStatus: RoomCompletionStatus = .scanning
     @Published private(set) var lookCheck = LookUpDownCheck()
+    @Published private(set) var floorChange: FloorChangeCheck.Direction?
+    private var floorChangeCheck = FloorChangeCheck()
 
     private var completionEstimator = RoomCompletionEstimator()
 
@@ -112,6 +114,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         walkPathTask?.cancel()
         mergeTask?.cancel()
         heartbeatTask?.cancel()
+        cameraFindTask?.cancel()
     }
 
     let arSession = ARSession()
@@ -129,6 +132,23 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     private var cameraWatchdog: Task<Void, Never>?
     @Published private(set) var cameraFeedMissing = false
 
+    enum CameraPause: Equatable {
+        case running
+        case saving
+        case paused
+        case finding
+        case found
+        case lost
+    }
+
+    @Published private(set) var cameraPause: CameraPause = .running
+    @Published private(set) var pauseWarning: PauseReturnCheck.Warning?
+    private var pausedMap: ARWorldMap?
+    private var pausedLight: Double?
+    private var pausedPosition: SIMD3<Float>?
+    nonisolated(unsafe) private var cameraFindTask: Task<Void, Never>?
+    static let cameraFindSeconds: Double = 45
+
     lazy var captureView: RoomCaptureView = {
         let view = RoomCaptureView(frame: .zero, arSession: arSession)
         view.delegate = viewDelegate
@@ -144,6 +164,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     func tearDownIfDetached() {
         guard captureView.window == nil else { return }
         cameraWatchdog?.cancel()
+        cameraFindTask?.cancel()
         pendingRun = false
         stopWalkPathTracking()
         lidarRecorder.stop()
@@ -177,6 +198,11 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     }
 
     func saveWorldMap(sessionId: String, groupId: String) async {
+        if let pausedMap {
+            DiagnosticsLog.shared.record("World map saved from the pause, the camera was off", category: .state)
+            _ = WorldMapStore.shared.save(pausedMap, sessionId: sessionId, groupId: groupId)
+            return
+        }
         guard arSession.currentFrame != nil else {
             DiagnosticsLog.shared.record("World map save skipped: no current AR frame", category: .info)
             return
@@ -188,20 +214,112 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
             return
         }
         do {
-            let session = arSession
-            let map: ARWorldMap = try await withCheckedThrowingContinuation { continuation in
-                session.getCurrentWorldMap { map, error in
-                    if let map {
-                        continuation.resume(returning: map)
-                    } else {
-                        continuation.resume(throwing: error ?? PlainError(message: "ARKit returned no world map"))
-                    }
-                }
-            }
+            let map = try await currentWorldMap()
             _ = WorldMapStore.shared.save(map, sessionId: sessionId, groupId: groupId)
         } catch {
             DiagnosticsLog.shared.record("World map save failed: \(error.localizedDescription)", category: .error)
         }
+    }
+
+    private func currentWorldMap() async throws -> ARWorldMap {
+        let session = arSession
+        return try await withCheckedThrowingContinuation { continuation in
+            session.getCurrentWorldMap { map, error in
+                if let map {
+                    continuation.resume(returning: map)
+                } else {
+                    continuation.resume(throwing: error ?? PlainError(message: "ARKit returned no world map"))
+                }
+            }
+        }
+    }
+
+    func pauseCamera(keepFor scan: (sessionId: String, groupId: String)?) async {
+        guard cameraPause == .running else { return }
+        let status = arSession.currentFrame?.worldMappingStatus
+        guard status == .mapped || status == .extending else {
+            DiagnosticsLog.shared.record("Camera kept on during the pause: mapping status is \(status.map { String(describing: $0) } ?? "no current frame"), so the place could not be found again after", category: .state)
+            return
+        }
+        cameraPause = .saving
+        let frame = arSession.currentFrame
+        pausedLight = frame?.lightEstimate.map { Double($0.ambientIntensity) }
+        pausedPosition = frame.map { SIMD3<Float>($0.camera.transform.columns.3.x, $0.camera.transform.columns.3.y, $0.camera.transform.columns.3.z) }
+        do {
+            let map = try await currentWorldMap()
+            pausedMap = map
+            if let scan {
+                switch WorldMapStore.shared.save(map, sessionId: scan.sessionId, groupId: scan.groupId) {
+                case .success:
+                    DiagnosticsLog.shared.record("Pause map also saved on the phone for scan \(scan.sessionId), so Continue scan can find the place if the app is closed", category: .state)
+                case .failure(let error):
+                    DiagnosticsLog.shared.record("Pause map could not be saved on the phone: \(error.localizedDescription)", category: .error)
+                }
+            } else {
+                DiagnosticsLog.shared.record("Pause map kept in memory only: the scan is not on the server yet", category: .state)
+            }
+            arSession.pause()
+            UIApplication.shared.isIdleTimerDisabled = false
+            cameraPause = .paused
+            DiagnosticsLog.shared.record("Camera off for the pause, map kept with \(map.anchors.count) anchor(s) and \(map.rawFeaturePoints.points.count) feature point(s), light \(pausedLight.map { String(format: "%.0f", $0) } ?? "unknown") lm", category: .state)
+        } catch {
+            DiagnosticsLog.shared.record("Camera kept on during the pause: the map could not be saved, \(error.localizedDescription)", category: .error)
+            cameraPause = .running
+        }
+    }
+
+    func resumeCamera() {
+        guard let map = pausedMap, cameraPause == .paused || cameraPause == .lost else { return }
+        cameraPause = .finding
+        pauseWarning = nil
+        let lightAtPause = pausedLight
+        let step = Double(Self.relocalizationPollIntervalNanoseconds) / 1_000_000_000
+        let lastFrameAt = arSession.currentFrame?.timestamp ?? 0
+        UIApplication.shared.isIdleTimerDisabled = true
+        let configuration = ARWorldTrackingConfiguration()
+        configuration.initialWorldMap = map
+        arSession.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+        DiagnosticsLog.shared.record("Camera back on after the pause, looking for the place in the kept map", category: .state)
+        cameraFindTask?.cancel()
+        let start = Date()
+        cameraFindTask = Task { [weak self] in
+            var returnCheck = PauseReturnCheck(pausedLight: lightAtPause)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: Self.relocalizationPollIntervalNanoseconds)
+                guard !Task.isCancelled, let self else { return }
+                let elapsed = Date().timeIntervalSince(start)
+                let frame = self.arSession.currentFrame.flatMap { $0.timestamp > lastFrameAt ? $0 : nil }
+                if let frame, case .normal = frame.camera.trackingState {
+                    let column = frame.camera.transform.columns.3
+                    let distance = self.pausedPosition.map { simd_distance($0, SIMD3<Float>(column.x, column.y, column.z)) }
+                    DiagnosticsLog.shared.record("Place found after the pause in \(String(format: "%.1f", elapsed)) s, \(distance.map { String(format: "%.1f", $0) } ?? "unknown") m from where the pause started, light \(frame.lightEstimate.map { String(format: "%.0f", $0.ambientIntensity) } ?? "unknown") lm", category: .state)
+                    self.pauseWarning = nil
+                    self.pausedMap = nil
+                    self.cameraPause = .found
+                    return
+                }
+                let light = frame?.lightEstimate.map { Double($0.ambientIntensity) }
+                let warning = returnCheck.add(light: light, step: step, elapsed: elapsed)
+                if warning != self.pauseWarning {
+                    if let warning {
+                        DiagnosticsLog.shared.record("Pause warning shown: \(warning.rawValue), \(String(format: "%.1f", elapsed)) s after the camera came back, light \(light.map { String(format: "%.0f", $0) } ?? "unknown") lm, at the pause \(self.pausedLight.map { String(format: "%.0f", $0) } ?? "unknown") lm", category: .state)
+                    }
+                    self.pauseWarning = warning
+                }
+                if elapsed >= Self.cameraFindSeconds {
+                    DiagnosticsLog.shared.record("Place not found \(Int(Self.cameraFindSeconds)) s after the pause, last warning \(self.pauseWarning?.rawValue ?? "none")", category: .error)
+                    self.arSession.pause()
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    self.cameraPause = .lost
+                    return
+                }
+            }
+        }
+    }
+
+    func cameraFoundHandled() {
+        guard cameraPause == .found else { return }
+        cameraPause = .running
     }
 
     private func startCameraWatchdog() {
@@ -308,6 +426,8 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         liveStats = .empty
         completionStatus = .scanning
         lookCheck = LookUpDownCheck()
+        floorChangeCheck = FloorChangeCheck()
+        floorChange = nil
         completionEstimator = RoomCompletionEstimator()
         liveUpdateThrottle.resetRoomTypeAnswered()
         startWalkPathTracking()
@@ -396,6 +516,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
             let message = CaptureErrorText.message(for: error, partialAvailable: hasUsableGeometry, isUnitScan: true)
             state = .failed(message, partialRoomAvailable: hasUsableGeometry)
         } else if CapturedRoomExporter.export(room).hasUsableFloorOutline {
+            DiagnosticsLog.shared.record("Room \(capturedRooms.count + 1) saved on floor \(currentFloor), RoomPlan story \(room.story), floor at \(String(format: "%.2f", Self.floorLevel(of: room) ?? .nan)) m", category: .state)
             roomFloors.append(currentFloor)
             capturedRooms.append(room)
             roomTypeConfirmations.append(roomTypeConfirmationForExport)
@@ -477,6 +598,12 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
                     if check != self.lookCheck {
                         self.lookCheck = check
                     }
+                    let cameraY = frame.camera.transform.columns.3.y
+                    let level = self.floorLevelOfLastRoomOnCurrentFloor()
+                    if let change = self.floorChangeCheck.add(cameraY: cameraY, floorLevel: level, seconds: Double(Self.walkPathSampleIntervalNanoseconds) / 1_000_000_000) {
+                        DiagnosticsLog.shared.record("Room \(self.capturedRooms.count + 1): phone \(change.rawValue) a floor, camera at \(String(format: "%.2f", cameraY)) m, last room floor at \(String(format: "%.2f", level ?? .nan)) m on floor \(self.currentFloor)", category: .state)
+                        self.floorChange = change
+                    }
                 }
                 try? await Task.sleep(nanoseconds: Self.walkPathSampleIntervalNanoseconds)
             }
@@ -549,6 +676,22 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
             }
         }
         return result
+    }
+
+    func dismissFloorChange() {
+        floorChange = nil
+    }
+
+    private func floorLevelOfLastRoomOnCurrentFloor() -> Float? {
+        let wanted = currentFloor.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = capturedRooms.indices.last(where: { self.floor(forRoomAt: $0).trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(wanted) == .orderedSame }) else { return nil }
+        return Self.floorLevel(of: capturedRooms[index])
+    }
+
+    private static func floorLevel(of room: CapturedRoom) -> Float? {
+        FloorChangeCheck.floorLevel(cornerHeights: room.floors.flatMap { surface in
+            surface.polygonCorners.map { corner in (surface.transform * simd_float4(corner, 1)).y }
+        })
     }
 
     func floor(forRoomAt index: Int) -> String {

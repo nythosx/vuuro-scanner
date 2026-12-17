@@ -911,6 +911,8 @@ private struct RoomCaptureFlowStep: View {
             .accessibilityIdentifier("capture.roomType.customName")
             Button("Other") {
                 coordinator.rejectRoomTypeGuess(correctedTo: "other")
+                customRoomName = ""
+                showRoomNamePrompt = true
             }
             .accessibilityIdentifier("capture.roomType.other")
             Button("Not sure", role: .cancel) {

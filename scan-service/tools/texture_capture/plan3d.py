@@ -657,7 +657,22 @@ def object_frame(box, frames):
     right = np.array([front[2], 0.0, -front[0]])
     along_front_is_depth = abs(float(front @ uz)) > 0.5
     w, d = (width, depth) if along_front_is_depth else (depth, width)
+    if str(box.get("category", "")) == "bed":
+        right, front, w, d = bed_frame(centre, right, front, w, d, frames)
     return centre, right, front, w, height, d
+
+
+def bed_frame(centre, right, front, w, d, frames):
+    axis, short = (front, w) if d >= w else (right, d)
+    length = max(w, d)
+    point = np.array([centre[0], centre[2]])
+
+    def gap(sign):
+        near = nearest_edge(point - sign * axis[[0, 2]] * length / 2, frames)
+        return near[0] if near is not None else np.inf
+
+    front = axis if gap(1) <= gap(-1) else -axis
+    return np.array([front[2], 0.0, -front[0]]), front, short, length
 
 
 def sofa(W, H, D, m=None):

@@ -239,6 +239,9 @@ final class WebTourAutoPublisher: ObservableObject {
                 self?.show("Sending the capture for the 3D build \(Int((fraction * 100).rounded()))%", capture: capture)
             }
             status = Status(capture: capture, phase: .sent(Self.captureSentNote(bytes: info.bytes, frames: info.frames)))
+            Task { @MainActor in
+                await PlanAfterCapture.watch(sessionId: scan.sessionId, accessToken: scan.token)
+            }
             return .success("sent the capture, \(info.bytes) bytes and \(info.frames) photos, for scan \(scan.sessionId)")
         } catch {
             return .failure(error)

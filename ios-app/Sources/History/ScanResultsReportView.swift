@@ -1,4 +1,5 @@
 import ARKit
+import Combine
 import QuickLook
 import SwiftUI
 import UIKit
@@ -172,6 +173,10 @@ struct ScanResultsReportView: View {
         .background(VuuroColor.bgApp)
         .toolbar(.hidden, for: .navigationBar)
         .task { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: .scanPlanRefitted)) { note in
+            guard let plan = PlanAfterCapture.newerPlan(in: note, sessionId: entry.sessionId, shown: floorPlan) else { return }
+            applyAttachmentChange(plan)
+        }
         .onAppear {
             CrashWatch.shared.screen("Scan report")
             refreshLidarCaptures()

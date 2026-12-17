@@ -74,6 +74,48 @@ class CeilingLineTests(unittest.TestCase):
         self.assertFalse(mask[len(cf)])
         self.assertTrue(mask[len(cf) + 1])
 
+    def shelf_under_the_ceiling(self, with_ceiling_above):
+        cv, cf = ceiling_faces(2.4)
+        if not with_ceiling_above:
+            centre = cv[cf].mean(axis=1)
+            cf = cf[~((centre[:, 0] > 0.8) & (centre[:, 0] < 1.6) & (centre[:, 2] > 1.4) & (centre[:, 2] < 2.2))]
+        xs = np.arange(0.8, 1.61, 0.1)
+        zs = np.arange(1.4, 2.21, 0.1)
+        sv = np.array([[x, 1.2, z] for x in xs for z in zs])
+        width = len(zs)
+        sf = []
+        for i in range(len(xs) - 1):
+            for j in range(width - 1):
+                a = i * width + j
+                sf.extend([[a, a + 1, a + width], [a + 1, a + width + 1, a + width]])
+        wv, wf = wall(2.3, x0=0.8, x1=1.6, z=2.0)
+        vertices = np.concatenate([cv, sv, wv])
+        shelf = np.array(sf) + len(cv)
+        wall_faces = wf + len(cv) + len(sv)
+        faces = np.concatenate([cf, shelf, wall_faces])
+        ceiling = np.concatenate([cf, shelf])
+        mask = ceiling_line.above_ceiling_faces(vertices, faces, ceiling)
+        return mask[len(cf) + len(shelf):], vertices[wall_faces].mean(axis=1)
+
+    def test_a_shelf_under_the_ceiling_does_not_hide_the_wall_above_it(self):
+        for with_ceiling_above in (True, False):
+            hidden, centres = self.shelf_under_the_ceiling(with_ceiling_above)
+            self.assertFalse(hidden[(centres[:, 1] > 1.3) & (centres[:, 1] < 2.0)].any(), with_ceiling_above)
+
+    def test_a_sloped_ceiling_keeps_its_low_side(self):
+        xs = np.arange(0.0, 4.01, 0.1)
+        vertices, faces = [], []
+        for i in range(len(xs) - 1):
+            for j in range(len(xs) - 1):
+                base = len(vertices)
+                quad = [[xs[i], xs[j]], [xs[i], xs[j + 1]], [xs[i + 1], xs[j]], [xs[i + 1], xs[j + 1]]]
+                vertices.extend([[x, 1.2 + 0.3 * z, z] for x, z in quad])
+                faces.extend([[base, base + 1, base + 2], [base + 3, base + 2, base + 1]])
+        cv, cf = np.array(vertices), np.array(faces)
+        height = ceiling_line.ceiling_field(cv[np.unique(cf)])
+        z = np.array([0.15, 1.05, 2.05, 3.85])
+        self.assertTrue(np.allclose(height(np.full(4, 2.0), z), 1.2 + 0.3 * z, atol=0.08))
+
 
 if __name__ == "__main__":
     unittest.main()

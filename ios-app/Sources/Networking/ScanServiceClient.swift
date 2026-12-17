@@ -1192,11 +1192,17 @@ struct ScanServiceClient {
         let parts = path.split(separator: "/")
         guard let index = parts.firstIndex(of: "scan-sessions"), parts.count > index + 1 else { return }
         let sessionId = String(parts[index + 1])
+        let rest = parts.dropFirst(index + 2).joined(separator: "/")
+        guard !Self.leavesPlanAlone(rest) else { return }
         await FloorPlanImageCache.shared.invalidate(sessionId: sessionId)
         if method == "POST", parts.count == index + 3, parts[index + 2] == "capture" || parts[index + 2] == "rooms" {
             ScanHistoryStore.shared.markCaptured(sessionId: sessionId)
         }
     }
+    static func leavesPlanAlone(_ pathAfterSession: String) -> Bool {
+        pathAfterSession == "lidar-capture/chunks"
+    }
+
     private func unreachableError(_ request: URLRequest, underlying: Error) -> Error {
         let attempted = request.url?.absoluteString ?? baseURL.absoluteString
         return PlainError(message: "Couldn't reach the Scan Service at \(attempted): \(underlying.localizedDescription)")

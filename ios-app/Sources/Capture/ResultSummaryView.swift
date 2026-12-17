@@ -1,4 +1,5 @@
 import ARKit
+import Combine
 import QuickLook
 import SwiftUI
 import UIKit
@@ -209,6 +210,10 @@ struct ResultSummaryView: View {
         }
         .background(VuuroColor.bgApp)
         .task { await loadImage() }
+        .onReceive(NotificationCenter.default.publisher(for: .scanPlanRefitted)) { note in
+            guard let plan = PlanAfterCapture.newerPlan(in: note, sessionId: session.id, shown: currentFloorPlan) else { return }
+            applyAttachmentChange(plan)
+        }
         .onAppear(perform: refreshLidarCaptures)
         .onAppear {
             if ExportStyleSettings.takePlanMovedNotice() {

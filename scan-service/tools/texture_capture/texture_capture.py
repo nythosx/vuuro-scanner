@@ -1142,8 +1142,11 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst)
         spurs = mesh_cleanup.spur_keep(len(faces), src, dst)
         loose = pieces & spurs
-        report["fragment_faces_left_out"] = int((~pieces).sum())
-        report["spur_faces_left_out"] = int((pieces & ~spurs).sum())
+        cut_off = mesh_cleanup.cut_off_pieces(faces, ~loose, src, dst, np.unique(ceiling_faces))
+        held_parts.append((faces[cut_off], classes[cut_off], slots[cut_off], costs[cut_off], behind[cut_off]))
+        report["cut_off_faces_kept_for_toggle"] = int(cut_off.sum())
+        report["fragment_faces_left_out"] = int((~pieces & ~cut_off).sum())
+        report["spur_faces_left_out"] = int((pieces & ~spurs & ~cut_off).sum())
         faces, classes, corners, normals, active, slots, costs, behind = faces[loose], classes[loose], corners[loose], normals[loose], active[loose], slots[loose], costs[loose], behind[loose]
         src, dst = edge_neighbours(faces)
         pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst)

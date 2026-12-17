@@ -17,6 +17,8 @@ struct MultiRoomCaptureFlowView: View {
     @State private var uploadTask: Task<Void, Never>?
     @State private var didRequestStopRoom = false
     @State private var waitingToCool = false
+    @State private var pauseAfterRoom = false
+    @State private var pausedByUser = false
     @State private var phoneHot = false
     @State private var isFinishingUnit = false
     @State private var isDegenerateCapture = false
@@ -68,6 +70,7 @@ struct MultiRoomCaptureFlowView: View {
     @State private var customRoomName = ""
     @State private var capturedFloor: String = ""
     @State private var floorBeforePrompt: String = ""
+    @State private var floorPromptAfterClimb: FloorChangeCheck.Direction?
     @State private var resumeOffer: WalkthroughState?
     @State private var showResumePrompt = false
     @State private var otherWalkthrough: WalkthroughState?
@@ -198,6 +201,18 @@ struct MultiRoomCaptureFlowView: View {
                 .onChange(of: coordinator.relocalizationState) { _, _ in
                     handleRelocalizationState()
                 }
+                .onChange(of: coordinator.cameraPause) { _, pause in
+                    guard pause == .found else { return }
+                    coordinator.cameraFoundHandled()
+                    guard waitingToCool else { return }
+                    waitingToCool = false
+                    pausedByUser = false
+                    startNextRoom()
+                }
+                .onChange(of: coordinator.floorChange) { _, change in
+                    guard change != nil, coordinator.state == .scanning, !anyPromptShowing else { return }
+                    openFloorChangePrompt()
+                }
                 .overlay {
                     if continueState.showsRelocalizeOverlay {
                         RelocalizeCountdownView(
@@ -279,6 +294,7 @@ struct MultiRoomCaptureFlowView: View {
                         resolutionOverlay {
                             DegenerateCaptureView {
                                 isDegenerateCapture = false
+                                pauseAfterRoom = false
                                 if LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState) {
                                     DiagnosticsLog.shared.record("Rescan held: the phone is \(LidarHeatPlan.name(ProcessInfo.processInfo.thermalState.rawValue))", category: .state)
                                     phoneHot = true
@@ -323,13 +339,22 @@ struct MultiRoomCaptureFlowView: View {
                         resolutionOverlay {
                             CoolDownStepView(
                                 hot: phoneHot,
+                                pausedByUser: pausedByUser,
+                                camera: coordinator.cameraPause,
+                                warning: coordinator.pauseWarning,
                                 onNextRoom: {
+                                    if coordinator.cameraPause == .paused || coordinator.cameraPause == .lost {
+                                        coordinator.resumeCamera()
+                                        return
+                                    }
                                     waitingToCool = false
-                                    DiagnosticsLog.shared.record("Next room started after the phone cooled down", category: .state)
+                                    pausedByUser = false
+                                    DiagnosticsLog.shared.record("Next room started after the pause", category: .state)
                                     startNextRoom()
                                 },
                                 onFinishUnit: {
                                     waitingToCool = false
+                                    pausedByUser = false
                                     pendingFinishUnit = true
                                     continueAfterRoomResolved()
                                 }
@@ -591,6 +616,8 @@ struct MultiRoomCaptureFlowView: View {
                 .accessibilityIdentifier("multiCapture.roomType.customName")
                 Button("Other") {
                     coordinator.rejectRoomTypeGuess(correctedTo: "other")
+                    customRoomName = ""
+                    showRoomNamePrompt = true
                 }
                 .accessibilityIdentifier("multiCapture.roomType.other")
                 Button("Not sure", role: .cancel) {
@@ -637,16 +664,30 @@ struct MultiRoomCaptureFlowView: View {
                     .textInputAutocapitalization(.words)
                     .autocorrectionDisabled()
                 Button("Save") {
-                    guard FloorValidation.isValid(capturedFloor) else { return }
+                    let fromClimb = floorPromptAfterClimb != nil
+                    floorPromptAfterClimb = nil
+                    guard FloorValidation.isValid(capturedFloor) else {
+                        if fromClimb {
+                            capturedFloor = floorBeforePrompt
+                        }
+                        return
+                    }
+                    if fromClimb {
+                        DiagnosticsLog.shared.record("Floor changed after the phone moved to another floor: \(floorBeforePrompt) to \(capturedFloor)", category: .state)
+                    }
                     Task { await persistMultiFloor() }
                 }
                 .accessibilityIdentifier("multiCapture.floorSave")
-                Button("Cancel", role: .cancel) {
+                Button(vuuroLocalized(floorPromptAfterClimb == nil ? "Cancel" : "Same floor"), role: .cancel) {
+                    if floorPromptAfterClimb != nil {
+                        DiagnosticsLog.shared.record("Floor kept as \(floorBeforePrompt) after the phone moved \(floorPromptAfterClimb?.rawValue ?? "")", category: .state)
+                    }
+                    floorPromptAfterClimb = nil
                     capturedFloor = floorBeforePrompt
                 }
                 .accessibilityIdentifier("multiCapture.floorCancel")
             } message: {
-                Text("Applies to this room and to the next rooms you scan in this session, until you change it.")
+                Text(floorPromptMessage)
             }
             .sheet(item: $pendingRescan) { choice in
                 RescanChoiceSheet(
@@ -929,7 +970,37 @@ struct MultiRoomCaptureFlowView: View {
         nameThen(.save)
     }
 
+    private var anyPromptShowing: Bool {
+        showMultiFloorPrompt || showFinishConfirmation || showMissingOpeningsPrompt || showGapPrompt || showSmallRoomPrompt
+            || pendingRescan != nil || showDoorwayStep || showCapturedRoomsList || showDiscardConfirmation || showHowToScan
+            || showCorrectionDialog || showRoomNamePrompt || showResumePrompt || showOtherWalkthroughPrompt
+    }
+
+    private var floorPromptMessage: String {
+        switch floorPromptAfterClimb {
+        case .up:
+            return vuuroLocalized("You went up to another floor. Type its name, for example 1st floor, so these rooms go on their own plan.")
+        case .down:
+            return vuuroLocalized("You went down to another floor. Type its name, for example Ground floor, so these rooms go on their own plan.")
+        case nil:
+            return vuuroLocalized("Applies to this room and to the next rooms you scan in this session, until you change it.")
+        }
+    }
+
+    private func openFloorChangePrompt() {
+        floorPromptAfterClimb = coordinator.floorChange
+        coordinator.dismissFloorChange()
+        floorBeforePrompt = capturedFloor
+        capturedFloor = ""
+        showMultiFloorPrompt = true
+        DiagnosticsLog.shared.record("New floor question shown, phone moved \(floorPromptAfterClimb?.rawValue ?? "")", category: .state)
+    }
+
     private func saveCurrentRoom() {
+        if coordinator.floorChange != nil {
+            openFloorChangePrompt()
+            return
+        }
         if !FloorValidation.isValid(capturedFloor) {
             floorBeforePrompt = capturedFloor
             showMultiFloorPrompt = true
@@ -963,6 +1034,18 @@ struct MultiRoomCaptureFlowView: View {
         return base
     }
 
+    private func saveAndNext(pause: Bool) {
+        pauseAfterRoom = pause
+        DiagnosticsLog.shared.record("\(pause ? "Pause" : "Save & next") tapped: room \(coordinator.capturedRooms.count + 1), openings \(coordinator.liveStats.missingOpenings?.logName ?? "found")", category: .state)
+        if let missing = coordinator.liveStats.missingOpenings {
+            missingOpenings = missing
+            showMissingOpeningsPrompt = true
+            DiagnosticsLog.shared.record("Missing openings prompt shown: room \(coordinator.capturedRooms.count + 1), \(missing.logName)", category: .state)
+        } else {
+            requestSaveCurrentRoom()
+        }
+    }
+
     private var showsMultiCaptureChrome: Bool {
         coordinator.state == .scanning && !isDegenerateCapture && partialRoomFailureMessage == nil && !didRequestStopRoom
     }
@@ -972,14 +1055,7 @@ struct MultiRoomCaptureFlowView: View {
             VuuroLiveStatsRow(stats: coordinator.liveStats)
             HStack(spacing: 10) {
                 VuuroFinishRoomButton(label: "Save & next") {
-                    DiagnosticsLog.shared.record("Save & next tapped: room \(coordinator.capturedRooms.count + 1), openings \(coordinator.liveStats.missingOpenings?.logName ?? "found")", category: .state)
-                    if let missing = coordinator.liveStats.missingOpenings {
-                        missingOpenings = missing
-                        showMissingOpeningsPrompt = true
-                        DiagnosticsLog.shared.record("Missing openings prompt shown: room \(coordinator.capturedRooms.count + 1), \(missing.logName)", category: .state)
-                    } else {
-                        requestSaveCurrentRoom()
-                    }
+                    saveAndNext(pause: false)
                 }
                 .accessibilityIdentifier("multiCapture.saveAndNext")
 
@@ -1045,6 +1121,24 @@ struct MultiRoomCaptureFlowView: View {
                     .accessibilityIdentifier("multiCapture.markMoment")
                 }
                 Spacer()
+                Button {
+                    saveAndNext(pause: true)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "pause.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Pause")
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(Color.black.opacity(0.4), in: Capsule())
+                }
+                .accessibilityIdentifier("multiCapture.pause")
+                .buttonStyle(.plain)
                 Button {
                     floorBeforePrompt = capturedFloor
                     showMultiFloorPrompt = true
@@ -1370,10 +1464,14 @@ struct MultiRoomCaptureFlowView: View {
             } else {
                 uploadTask = Task { await beginFinishUnit() }
             }
-        } else if LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState) {
-            DiagnosticsLog.shared.record("Next room held: the phone is \(LidarHeatPlan.name(ProcessInfo.processInfo.thermalState.rawValue))", category: .state)
-            phoneHot = true
+        } else if pauseAfterRoom || LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState) {
+            DiagnosticsLog.shared.record("Next room held: \(pauseAfterRoom ? "paused by the user" : "the phone is hot"), phone \(LidarHeatPlan.name(ProcessInfo.processInfo.thermalState.rawValue))", category: .state)
+            pausedByUser = pauseAfterRoom
+            pauseAfterRoom = false
+            phoneHot = LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState)
             waitingToCool = true
+            let scan = (existingSession ?? preUploadedSession?.session ?? earlyPlan?.session).map { (sessionId: $0.id, groupId: captureGroupId) }
+            Task { await coordinator.pauseCamera(keepFor: scan) }
         } else {
             startNextRoom()
         }
@@ -2053,25 +2151,80 @@ struct PartialRoomChoiceView: View {
 
 struct CoolDownStepView: View {
     let hot: Bool
+    let pausedByUser: Bool
+    let camera: MultiRoomCaptureCoordinator.CameraPause
+    let warning: PauseReturnCheck.Warning?
     let onNextRoom: () -> Void
     let onFinishUnit: () -> Void
 
+    private var busy: Bool {
+        camera == .saving || camera == .finding || camera == .found
+    }
+
+    private var title: String {
+        pausedByUser && !hot ? vuuroLocalized("Paused") : vuuroLocalized("Let the phone cool down")
+    }
+
+    private var message: String {
+        switch camera {
+        case .saving:
+            return vuuroLocalized("Saving where you are, hold the phone still.")
+        case .finding, .found:
+            return vuuroLocalized("Point the phone slowly at the same spot you saw before the pause, until the app finds it. If it got darker, turn the lights on like before.")
+        case .lost:
+            return vuuroLocalized("The app could not find where you were. Go back to where you paused, turn the lights on like before, point at the same wall and try again, or finish the unit now.")
+        case .paused:
+            return hot
+                ? vuuroLocalized("The camera is off so the phone cools faster. Remember where you are standing now. Keep the app open, locking the screen is fine. Keep the lights as they are now. Once the phone has cooled down, come back here, point at the same wall and tap Scan next room. Your rooms so far are kept.")
+                : vuuroLocalized("The camera is off. Remember where you are standing now. Keep the app open, locking the screen is fine. Keep the lights as they are now. When you are ready, come back here, point at the same wall and tap Scan next room. Your rooms so far are kept.")
+        case .running where pausedByUser && !hot:
+            return vuuroLocalized("The camera stays on because the app has not seen enough of this place yet to find it again. Tap Scan next room when you are ready.")
+        case .running:
+            return hot
+                ? vuuroLocalized("The phone is hot. The next room can start once it has cooled down. Your rooms so far are kept.")
+                : vuuroLocalized("The phone has cooled down. You can scan the next room.")
+        }
+    }
+
+    private var warningText: String? {
+        guard camera == .finding || camera == .lost, let warning else { return nil }
+        switch warning {
+        case .darker:
+            return vuuroLocalized("It is darker than when you paused. Turn the lights on like before.")
+        case .brighter:
+            return vuuroLocalized("The light is much brighter than when you paused. Make it like before if you can.")
+        case .farAway:
+            return vuuroLocalized("Still looking. You may be too far from where you paused. Walk back to that spot and point at the same wall.")
+        }
+    }
+
     var body: some View {
         VStack(spacing: 16) {
-            Image(systemName: "thermometer.high")
+            Image(systemName: pausedByUser && !hot ? "pause.circle" : "thermometer.high")
                 .font(.largeTitle)
-            Text("Let the phone cool down")
+            Text(title)
                 .font(.headline)
-            Text(hot ? "The phone is hot. The next room can start once it has cooled down. Your rooms so far are kept." : "The phone has cooled down. You can scan the next room.")
+            Text(message)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button("Scan next room", action: onNextRoom)
+            if let warningText {
+                Label(warningText, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .multilineTextAlignment(.leading)
+                    .accessibilityIdentifier("coolDown.warning")
+            }
+            if busy {
+                ProgressView()
+            }
+            Button(vuuroLocalized(camera == .lost ? "Try again" : "Scan next room"), action: onNextRoom)
                 .accessibilityIdentifier("coolDown.nextRoom")
                 .buttonStyle(.borderedProminent)
-                .disabled(hot)
+                .disabled(hot || busy)
             Button("Finish the unit now", action: onFinishUnit)
                 .accessibilityIdentifier("coolDown.finishUnit")
+                .disabled(busy)
         }
         .padding()
     }

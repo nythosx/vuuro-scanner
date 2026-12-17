@@ -174,6 +174,18 @@ class PlanTests(unittest.TestCase):
         self.assertAlmostEqual(w, 2.0)
         self.assertAlmostEqual(d, 0.9)
 
+    def test_a_bed_along_a_wall_puts_its_head_at_the_nearest_short_end(self):
+        outline = plan3d.clean_outline(np.array([[0, 0], [5, 0], [5, 4], [0, 4]], dtype=float))
+        frames = plan3d.edge_frames(outline)
+        for yaw in (0.0, np.pi / 2, np.pi, -np.pi / 2):
+            box = {"kind": "object", "category": "bed", "transform": matrix([1.1, -0.6, 3.25], yaw=yaw), "dimensions": [2.0, 0.6, 1.4] if yaw in (0.0, np.pi) else [1.4, 0.6, 2.0]}
+            centre, _, front, w, _, d = plan3d.object_frame(box, frames)
+            self.assertAlmostEqual(w, 1.4)
+            self.assertAlmostEqual(d, 2.0)
+            head = centre - front * d / 2
+            self.assertLess(head[0], 0.2, yaw)
+            self.assertGreater(front[0], 0.9, yaw)
+
     def test_a_concave_floor_is_covered_by_its_triangles(self):
         outline = np.array([[0, 0], [4, 0], [4, 4], [2, 4], [2, 2], [0, 2]], dtype=float)
         triangles = plan3d.triangulate(outline)
