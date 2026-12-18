@@ -137,7 +137,8 @@ final class MeshHoleFillTests: XCTestCase {
         XCTAssertLessThan(built.holeFillFaces, 2 * 25 * 25)
         XCTAssertEqual(built.looseFacesRemoved, 0)
         XCTAssertEqual(built.parts.count, 2)
-        XCTAssertEqual(built.triangles, roomPlan.faces.count / 3 + built.holeFillFaces)
+        XCTAssertEqual(built.cleanup.spurs, 2)
+        XCTAssertEqual(built.triangles, roomPlan.faces.count / 3 + built.holeFillFaces - built.cleanup.spurs)
 
         try writeMesh(roomPlan, to: root.appendingPathComponent("mesh", isDirectory: true), source: DepthMeshFusion.identifier)
         let depthOnly = try MeshSceneBuilder.build(captureURL: root).get()
@@ -187,10 +188,11 @@ final class MeshHoleFillTests: XCTestCase {
         let merged = (vertices: room.vertices + away.vertices.map { $0 + SIMD3<Float>(4, 1, 4) }, faces: room.faces + away.faces.map { $0 + UInt32(room.vertices.count) })
         try writeMesh(merged, to: root.appendingPathComponent("mesh", isDirectory: true), source: nil)
         let built = try MeshSceneBuilder.build(captureURL: root).get()
-        XCTAssertEqual(built.triangles, room.faces.count / 3)
+        XCTAssertEqual(built.cleanup.spurs, 2)
+        XCTAssertEqual(built.triangles, room.faces.count / 3 - built.cleanup.spurs)
         XCTAssertEqual(built.looseFacesRemoved, away.faces.count / 3)
         XCTAssertEqual(built.loosePiecesRemoved, 1)
-        XCTAssertEqual(built.parts.first?.vertexCount, room.vertices.count)
+        XCTAssertEqual(built.parts.first?.vertexCount, room.vertices.count - 2)
         XCTAssertLessThan(built.boundsMax.x, 2.5)
     }
 

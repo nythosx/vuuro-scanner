@@ -916,6 +916,9 @@ function renderDetail(data, sessionId) {
     '<h2>3D scan from a PC</h2>' +
     '<div id="pcModel" class="pc-model">' + loadingHtml('Loading the 3D scan details…') + '</div>' +
 
+    '<h2>Test renders</h2>' +
+    '<div id="testRenders">' + loadingHtml('Loading the test renders…') + '</div>' +
+
     '<h2>Storage and delete</h2>' +
     '<div id="scanStorage">' + loadingHtml('Adding up the size of this scan…') + '</div>' +
 
@@ -947,6 +950,7 @@ function renderDetail(data, sessionId) {
   loadTourReadiness(sessionId);
   setupPcModel(sessionId);
   setupScanStorage(sessionId);
+  setupTestRenders(sessionId);
 
   container.querySelectorAll('[data-export]').forEach((btn) => {
     btn.addEventListener('click', () => downloadExport(sessionId, btn.getAttribute('data-export'), data));
@@ -2505,7 +2509,7 @@ function sizeText(bytes) {
 
 function storageKindsText(kinds) {
   const k = kinds || {};
-  return '3D models ' + sizeText(k.models) + ' · LiDAR captures ' + sizeText(k.captures) + ' · photos ' + sizeText(k.photos) + ' · tour photos ' + sizeText(k.tour_photos);
+  return '3D models ' + sizeText(k.models) + ' · LiDAR captures ' + sizeText(k.captures) + ' · photos ' + sizeText(k.photos) + ' · tour photos ' + sizeText(k.tour_photos) + (k.test_renders ? ' · test renders ' + sizeText(k.test_renders) : '');
 }
 
 function showStorage(options) {
@@ -2797,6 +2801,462 @@ async function setupScanStorage(sessionId) {
       else showSearch();
     });
   });
+}
+
+const TEST_RENDER_STATS = [
+  ['triangles', 'Triangles'],
+  ['photos_used', 'Photos chosen'],
+  ['photos_in_texture', 'Photos in the texture'],
+  ['atlas_pages', 'Texture pages'],
+  ['atlas_scale_percent', 'Photo size on the pages (%)'],
+  ['faces_in_photo_percent', 'Triangles seen in a photo (%)'],
+  ['faces_filled', 'Triangles filled from a less clear photo'],
+  ['faces_borrowed', 'Triangles that borrowed a neighbour photo'],
+  ['faces_coloured', 'Triangles coloured from around them'],
+  ['outlier_faces', 'Triangles that skipped a mismatched photo'],
+  ['plane_fill_faces', 'Flat gap fill triangles'],
+  ['hole_fill_faces', 'Depth hole fill triangles'],
+  ['below_floor_removed', 'Left out below the floor'],
+  ['outward_wall_removed', 'Left out walls facing out'],
+  ['fragments_removed', 'Left out small pieces'],
+  ['spurs_removed', 'Left out thin spurs'],
+  ['edge_points_smoothed', 'Edge points smoothed'],
+  ['flat_points', 'Points made flat'],
+  ['hole_fix', 'Photo hole fix'],
+  ['photo_limit', 'Photo limit'],
+  ['photos_lined_up', 'Photos lined up'],
+  ['faces_thin_left_out', 'Thin triangles left out'],
+  ['loose_faces_removed', 'Loose triangles removed'],
+  ['gain_lowest', 'Lowest photo brightness fix'],
+  ['gain_highest', 'Highest photo brightness fix'],
+  ['frames', 'Frames in the capture'],
+  ['photo_seconds', 'Photo model time (s)'],
+  ['cleanup_seconds', 'Mesh cleanup time (s)'],
+  ['plane_seconds', 'Flat gap fill time (s)'],
+  ['phone', 'Phone model'],
+  ['ios', 'iOS version'],
+  ['heat_at_send', 'Phone heat when sent'],
+  ['memory_free_mb_at_send', 'Free memory when sent (MB)'],
+];
+
+const testRenderState = { sessionId: null, renders: [], tourModel: null, viewer: null };
+
+function testRenderStat(render, key) {
+  const stats = render && render.stats ? render.stats : {};
+  if (key === 'triangles' && stats.triangles === undefined) return render.triangles;
+  return stats[key];
+}
+
+function testRenderName(render) {
+  if (render.render_id === 'tour') return 'Web tour model';
+  return render.label || ('Render ' + String(render.render_id).slice(0, 8));
+}
+
+async function setupTestRenders(sessionId) {
+  const container = $('#testRenders');
+  if (!container) return;
+  let data = null;
+  try {
+    data = await adminJson('GET', '/scan-sessions/' + encodeURIComponent(sessionId) + '/test-renders');
+  } catch (err) {
+    if (state.currentSessionId !== sessionId) return;
+    container.innerHTML = '<p class="muted">The test renders could not be read: ' + escapeHtml(err.message) + '</p>';
+    return;
+  }
+  if (state.currentSessionId !== sessionId) return;
+  testRenderState.sessionId = sessionId;
+  testRenderState.renders = Array.isArray(data.test_renders) ? data.test_renders : [];
+  testRenderState.tourModel = data.tour_model ? Object.assign({ render_id: 'tour' }, data.tour_model) : null;
+  const rows = testRenderState.renders.slice();
+  if (testRenderState.tourModel) rows.push(testRenderState.tourModel);
+  if (rows.length === 0) {
+    container.innerHTML = emptyHtml('No test renders yet. In the app, open this scan in 3D, choose Photo and tap Send as test render.');
+    return;
+  }
+  const body = rows.map((render) => {
+    const isTour = render.render_id === 'tour';
+    return '<tr>' +
+      '<td><input type="checkbox" class="test-render-pick" value="' + escapeHtml(render.render_id) + '" aria-label="Pick ' + escapeHtml(testRenderName(render)) + '"></td>' +
+      '<td>' + escapeHtml(testRenderName(render)) + (render.app_build ? '<br><span class="muted">' + escapeHtml(render.app_build) + '</span>' : '') + '</td>' +
+      '<td>' + escapeHtml(render.uploaded_at ? new Date(render.uploaded_at).toLocaleString() : '') + '</td>' +
+      '<td>' + escapeHtml(String(testRenderStat(render, 'triangles') ?? '')) + '</td>' +
+      '<td>' + escapeHtml(String(testRenderStat(render, 'photos_in_texture') ?? render.photos ?? '')) + '</td>' +
+      '<td>' + escapeHtml(String(testRenderStat(render, 'atlas_scale_percent') ?? '')) + '</td>' +
+      '<td>' + escapeHtml(sizeText(render.bytes || 0)) + '</td>' +
+      '<td><button type="button" class="link-btn" data-download-render="' + escapeHtml(render.render_id) + '">Download</button>' + (isTour ? '' : ' <button type="button" class="link-btn danger-btn" data-delete-render="' + escapeHtml(render.render_id) + '">Delete</button>') + '</td>' +
+      '</tr>';
+  }).join('');
+  container.innerHTML =
+    '<p class="muted">Renders the app built again from the same capture. Pick two to compare: the older one shows as A, the newer as B. The newest ' + escapeHtml(String(data.keep || 10)) + ' are kept.</p>' +
+    wrapTable('<table><thead><tr><th></th><th>Render</th><th>Sent</th><th>Triangles</th><th>Photos</th><th>Photo size %</th><th>Size</th><th></th></tr></thead><tbody>' + body + '</tbody></table>') +
+    '<div class="actions"><button type="button" id="testRenderCompareBtn" disabled>Compare the two picked</button></div>' +
+    '<p id="testRenderResult" class="build-row-result hidden"></p>';
+  const compare = container.querySelector('#testRenderCompareBtn');
+  const picks = () => Array.from(container.querySelectorAll('.test-render-pick:checked')).map((box) => box.value);
+  container.querySelectorAll('.test-render-pick').forEach((box) => {
+    box.addEventListener('change', () => {
+      const chosen = picks();
+      if (chosen.length > 2) box.checked = false;
+      compare.disabled = picks().length !== 2;
+    });
+  });
+  compare.addEventListener('click', () => {
+    const chosen = picks();
+    const all = testRenderState.renders.concat(testRenderState.tourModel ? [testRenderState.tourModel] : []);
+    const pair = chosen.map((id) => all.find((render) => render.render_id === id)).filter(Boolean);
+    pair.sort((x, y) => String(x.uploaded_at || '').localeCompare(String(y.uploaded_at || '')));
+    if (pair.length === 2) openTestRenderCompare(sessionId, pair);
+  });
+  container.querySelectorAll('[data-download-render]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const all = testRenderState.renders.concat(testRenderState.tourModel ? [testRenderState.tourModel] : []);
+      const render = all.find((item) => item.render_id === button.dataset.downloadRender);
+      if (render) downloadTestRenderModel(sessionId, render, button);
+    });
+  });
+  container.querySelectorAll('[data-delete-render]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      if (button.dataset.confirm !== 'yes') {
+        button.dataset.confirm = 'yes';
+        button.textContent = 'Tap again to delete';
+        return;
+      }
+      button.disabled = true;
+      try {
+        await adminJson('DELETE', '/scan-sessions/' + encodeURIComponent(sessionId) + '/test-renders/' + encodeURIComponent(button.dataset.deleteRender));
+        setupTestRenders(sessionId);
+      } catch (err) {
+        button.disabled = false;
+        sayIn(container.querySelector('#testRenderResult'), 'Could not delete: ' + err.message, true);
+      }
+    });
+  });
+}
+
+function testRenderModelPath(sessionId, render) {
+  const base = '/scan-sessions/' + encodeURIComponent(sessionId);
+  return render.render_id === 'tour' ? base + '/export/lidar-model.glb' : base + '/test-renders/' + encodeURIComponent(render.render_id) + '/model.glb';
+}
+
+function testRenderStatsHtml(pair) {
+  const known = new Map(TEST_RENDER_STATS);
+  const keys = TEST_RENDER_STATS.map(([key]) => key);
+  pair.forEach((render) => Object.keys(render.stats || {}).forEach((key) => { if (!keys.includes(key)) keys.push(key); }));
+  const rows = keys.map((key) => {
+    const a = testRenderStat(pair[0], key);
+    const b = testRenderStat(pair[1], key);
+    if (a === undefined && b === undefined) return '';
+    let change = '';
+    if (typeof a === 'number' && typeof b === 'number' && a !== b) {
+      const delta = Math.round((b - a) * 100) / 100;
+      change = (delta > 0 ? '+' : '') + delta + (a !== 0 ? ' (' + (delta > 0 ? '+' : '') + Math.round((b - a) / Math.abs(a) * 100) + '%)' : '');
+    } else if (a !== b) {
+      change = 'changed';
+    }
+    return '<tr' + (a !== b ? ' class="stat-differs"' : '') + '><td>' + escapeHtml(known.get(key) || (key.startsWith('seconds_') ? 'Time: ' + key.slice(8).replace(/_/g, ' ') + ' (s)' : key)) + '</td><td>' + escapeHtml(String(a ?? '–')) + '</td><td>' + escapeHtml(String(b ?? '–')) + '</td><td>' + escapeHtml(change) + '</td></tr>';
+  }).join('');
+  return '<table><thead><tr><th></th><th>A: ' + escapeHtml(testRenderName(pair[0])) + '</th><th>B: ' + escapeHtml(testRenderName(pair[1])) + '</th><th>B against A</th></tr></thead><tbody>' + rows + '</tbody></table>';
+}
+
+function closeTestRenderCompare() {
+  const viewer = testRenderState.viewer;
+  testRenderState.viewer = null;
+  if (viewer) viewer.dispose();
+  const overlay = $('#testRenderOverlay');
+  if (overlay) overlay.remove();
+  document.removeEventListener('keydown', testRenderKeydown);
+}
+
+function testRenderKeydown(event) {
+  if (event.key === 'Escape') closeTestRenderCompare();
+  else if (testRenderState.viewer && (event.key === ' ' || event.key === 'f') && event.target === document.body) {
+    event.preventDefault();
+    testRenderState.viewer.flip();
+  }
+}
+
+function downloadTestRenderStats(sessionId, pair) {
+  const text = JSON.stringify({ session_id: sessionId, a: pair[0], b: pair[1] }, null, 2);
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'test-render-compare-' + sessionId.slice(0, 8) + '.json';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function downloadTestRenderModel(sessionId, render, button) {
+  button.disabled = true;
+  try {
+    const blob = await (await api(testRenderModelPath(sessionId, render), { timeoutMs: 180000 })).blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = (render.render_id === 'tour' ? 'tour-model-' : 'test-render-' + String(render.render_id).slice(0, 8) + '-') + sessionId.slice(0, 8) + '.glb';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    showToast('Download failed: ' + err.message);
+  }
+  button.disabled = false;
+}
+
+async function openTestRenderCompare(sessionId, pair) {
+  closeTestRenderCompare();
+  const sameCapture = !pair[0].capture || !pair[1].capture || pair[0].capture === pair[1].capture;
+  const overlay = document.createElement('div');
+  overlay.id = 'testRenderOverlay';
+  overlay.className = 'render-compare';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-label', 'Compare test renders');
+  overlay.innerHTML =
+    '<div class="render-compare-bar">' +
+      '<strong>A: ' + escapeHtml(testRenderName(pair[0])) + ' · B: ' + escapeHtml(testRenderName(pair[1])) + '</strong>' +
+      '<div class="render-modes" role="group" aria-label="How to compare">' +
+        '<button type="button" data-mode="swipe" aria-pressed="true">Swipe</button>' +
+        '<button type="button" data-mode="side" aria-pressed="false">Side by side</button>' +
+        '<button type="button" data-mode="flip" aria-pressed="false">Flip A/B</button>' +
+      '</div>' +
+      '<button type="button" id="renderTopView">Top view</button>' +
+      '<button type="button" id="renderResetView">Reset view</button>' +
+      '<button type="button" id="renderStatsJson">Download numbers</button>' +
+      '<button type="button" id="testRenderClose">Close</button>' +
+    '</div>' +
+    (sameCapture ? '' : '<p class="render-warning">These two renders come from different captures, so the difference is not only the build.</p>') +
+    '<div class="render-stage" id="renderStage">' +
+      '<p class="muted render-status" id="renderStatus">Loading the two models…</p>' +
+      '<span class="render-tag render-tag-a" id="renderTagA">A</span>' +
+      '<span class="render-tag render-tag-b" id="renderTagB">B</span>' +
+      '<div class="render-divider" id="renderDivider" role="slider" aria-label="Swipe between A and B" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" tabindex="0"></div>' +
+    '</div>' +
+    '<p class="muted render-hint">Drag to turn, scroll or pinch to zoom, right-drag to move. In Swipe, drag the line. In Flip, press Space or tap Flip A/B.</p>' +
+    '<div class="render-compare-stats table-wrap">' + testRenderStatsHtml(pair) + '</div>' +
+    '<div class="actions">' + pair.map((render, index) => '<button type="button" data-model-download="' + index + '">Download ' + (index === 0 ? 'A' : 'B') + ' model</button>' +
+      (render.log_lines > 0 ? '<button type="button" data-log-view="' + index + '">App log ' + (index === 0 ? 'A' : 'B') + ' (' + escapeHtml(String(render.log_lines)) + ' lines)</button>' : '')).join('') + '</div>' +
+    '<div id="renderLogBox" class="render-log" hidden><div class="render-log-bar"><strong id="renderLogTitle"></strong><input type="search" id="renderLogFilter" placeholder="Filter lines, for example Photo model or ERROR" aria-label="Filter the log"><button type="button" id="renderLogDownload">Download log</button></div><pre id="renderLogText"></pre></div>';
+  document.body.appendChild(overlay);
+  overlay.querySelector('#testRenderClose').addEventListener('click', closeTestRenderCompare);
+  overlay.querySelector('#renderStatsJson').addEventListener('click', () => downloadTestRenderStats(sessionId, pair));
+  overlay.querySelectorAll('[data-model-download]').forEach((button) => {
+    button.addEventListener('click', () => downloadTestRenderModel(sessionId, pair[Number(button.dataset.modelDownload)], button));
+  });
+  document.addEventListener('keydown', testRenderKeydown);
+  const logBox = overlay.querySelector('#renderLogBox');
+  const logText = overlay.querySelector('#renderLogText');
+  const logFilter = overlay.querySelector('#renderLogFilter');
+  let logLines = [];
+  let logName = '';
+  const showLog = () => {
+    const needle = logFilter.value.trim().toLowerCase();
+    logText.textContent = (needle ? logLines.filter((line) => line.toLowerCase().includes(needle)) : logLines).join('\n');
+  };
+  logFilter.addEventListener('input', showLog);
+  overlay.querySelector('#renderLogDownload').addEventListener('click', () => {
+    const url = URL.createObjectURL(new Blob([logLines.join('\n')], { type: 'text/plain' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = logName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  overlay.querySelectorAll('[data-log-view]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const index = Number(button.dataset.logView);
+      const render = pair[index];
+      button.disabled = true;
+      try {
+        const response = await api('/scan-sessions/' + encodeURIComponent(sessionId) + '/test-renders/' + encodeURIComponent(render.render_id) + '/log.txt');
+        logLines = (await response.text()).split('\n');
+        logName = 'test-render-log-' + String(render.render_id).slice(0, 8) + '.txt';
+        overlay.querySelector('#renderLogTitle').textContent = 'App log ' + (index === 0 ? 'A' : 'B') + ': ' + testRenderName(render);
+        logBox.hidden = false;
+        showLog();
+        logBox.scrollIntoView({ block: 'nearest' });
+      } catch (err) {
+        showToast('The app log could not be read: ' + err.message);
+      }
+      button.disabled = false;
+    });
+  });
+  const status = overlay.querySelector('#renderStatus');
+  let three;
+  try {
+    const [core, gltf, orbit] = await Promise.all([
+      import('/tour/vendor/three/three.module.min.js'),
+      import('/tour/vendor/three/GLTFLoader.js'),
+      import('/tour/vendor/three/OrbitControls.js'),
+    ]);
+    three = { THREE: core, GLTFLoader: gltf.GLTFLoader, OrbitControls: orbit.OrbitControls };
+  } catch (err) {
+    status.textContent = 'The 3D viewer could not load: ' + err.message;
+    return;
+  }
+  const { THREE } = three;
+  const stage = overlay.querySelector('#renderStage');
+  const divider = overlay.querySelector('#renderDivider');
+  const tagA = overlay.querySelector('#renderTagA');
+  const tagB = overlay.querySelector('#renderTagB');
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.setScissorTest(true);
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.05, 200);
+  const controls = new three.OrbitControls(camera, renderer.domElement);
+  const scenes = pair.map(() => {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xeeeef2);
+    scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+    return scene;
+  });
+  const view = { mode: 'swipe', split: 0.5, showB: false, disposed: false, home: null };
+  const draw = () => {
+    if (view.disposed) return;
+    const width = Math.max(1, stage.clientWidth);
+    const height = Math.max(1, stage.clientHeight);
+    const pixelRatioWidth = width;
+    if (view.mode === 'side') {
+      const half = Math.floor(pixelRatioWidth / 2);
+      camera.aspect = half / height;
+      camera.updateProjectionMatrix();
+      renderer.setViewport(0, 0, half, height);
+      renderer.setScissor(0, 0, half, height);
+      renderer.render(scenes[0], camera);
+      renderer.setViewport(half, 0, width - half, height);
+      renderer.setScissor(half, 0, width - half, height);
+      renderer.render(scenes[1], camera);
+    } else if (view.mode === 'flip') {
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setViewport(0, 0, width, height);
+      renderer.setScissor(0, 0, width, height);
+      renderer.render(scenes[view.showB ? 1 : 0], camera);
+    } else {
+      const cut = Math.round(width * view.split);
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setViewport(0, 0, width, height);
+      renderer.setScissor(0, 0, cut, height);
+      renderer.render(scenes[0], camera);
+      renderer.setScissor(cut, 0, width - cut, height);
+      renderer.render(scenes[1], camera);
+    }
+  };
+  const layout = () => {
+    divider.hidden = view.mode !== 'swipe';
+    divider.style.left = (view.split * 100) + '%';
+    divider.setAttribute('aria-valuenow', String(Math.round(view.split * 100)));
+    tagA.hidden = view.mode === 'flip' && view.showB;
+    tagB.hidden = view.mode === 'flip' && !view.showB;
+    tagB.classList.toggle('render-tag-left', view.mode === 'flip');
+    tagB.style.left = view.mode === 'side' ? 'calc(50% + 8px)' : (view.mode === 'swipe' ? 'calc(' + (view.split * 100) + '% + 8px)' : '');
+    overlay.querySelectorAll('[data-mode]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.mode === view.mode)));
+    draw();
+  };
+  const resize = () => {
+    renderer.setSize(Math.max(1, stage.clientWidth), Math.max(1, stage.clientHeight), false);
+    draw();
+  };
+  controls.addEventListener('change', draw);
+  window.addEventListener('resize', resize);
+  overlay.querySelectorAll('[data-mode]').forEach((button) => {
+    button.addEventListener('click', () => {
+      if (button.dataset.mode === 'flip' && view.mode === 'flip') view.showB = !view.showB;
+      view.mode = button.dataset.mode;
+      layout();
+    });
+  });
+  const moveSplit = (clientX) => {
+    const box = stage.getBoundingClientRect();
+    view.split = Math.min(0.98, Math.max(0.02, (clientX - box.left) / Math.max(1, box.width)));
+    layout();
+  };
+  divider.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    divider.setPointerCapture(event.pointerId);
+    const move = (e) => moveSplit(e.clientX);
+    const up = () => {
+      divider.removeEventListener('pointermove', move);
+      divider.removeEventListener('pointerup', up);
+      divider.removeEventListener('pointercancel', up);
+    };
+    divider.addEventListener('pointermove', move);
+    divider.addEventListener('pointerup', up);
+    divider.addEventListener('pointercancel', up);
+  });
+  divider.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      view.split = Math.min(0.98, Math.max(0.02, view.split + (event.key === 'ArrowLeft' ? -0.05 : 0.05)));
+      layout();
+    }
+  });
+  testRenderState.viewer = {
+    flip() {
+      view.mode = 'flip';
+      view.showB = !view.showB;
+      layout();
+    },
+    dispose() {
+      view.disposed = true;
+      window.removeEventListener('resize', resize);
+      controls.dispose();
+      scenes.forEach((scene) => scene.traverse((node) => {
+        if (node.geometry) node.geometry.dispose();
+        const materials = Array.isArray(node.material) ? node.material : (node.material ? [node.material] : []);
+        materials.forEach((material) => {
+          if (material.map) material.map.dispose();
+          material.dispose();
+        });
+      }));
+      renderer.dispose();
+    },
+  };
+  const loader = new three.GLTFLoader();
+  const bounds = new THREE.Box3();
+  const problems = [];
+  await Promise.all(pair.map(async (render, index) => {
+    try {
+      const response = await api(testRenderModelPath(sessionId, render), { timeoutMs: 180000 });
+      const bytes = await response.arrayBuffer();
+      const gltf = await new Promise((resolve, reject) => loader.parse(bytes, '', resolve, reject));
+      if (view.disposed) return;
+      scenes[index].add(gltf.scene);
+      bounds.expandByObject(gltf.scene);
+    } catch (err) {
+      problems.push((index === 0 ? 'A' : 'B') + ' could not be loaded: ' + (err && err.message ? err.message : String(err)));
+    }
+  }));
+  if (view.disposed) return;
+  if (problems.length > 0) {
+    status.textContent = problems.join(' ');
+  } else {
+    status.remove();
+  }
+  stage.insertBefore(renderer.domElement, stage.firstChild);
+  const centre = bounds.isEmpty() ? new THREE.Vector3() : bounds.getCenter(new THREE.Vector3());
+  const size = bounds.isEmpty() ? new THREE.Vector3(4, 3, 4) : bounds.getSize(new THREE.Vector3());
+  const reach = Math.max(size.x, size.y, size.z, 1);
+  const home = () => {
+    camera.position.set(centre.x + reach * 0.6, centre.y + reach * 0.9, centre.z + reach * 0.6);
+    controls.target.copy(centre);
+    controls.update();
+  };
+  overlay.querySelector('#renderResetView').addEventListener('click', home);
+  overlay.querySelector('#renderTopView').addEventListener('click', () => {
+    camera.position.set(centre.x, centre.y + reach * 1.4, centre.z + 0.001);
+    controls.target.copy(centre);
+    controls.update();
+  });
+  home();
+  resize();
+  layout();
 }
 
 function init() {

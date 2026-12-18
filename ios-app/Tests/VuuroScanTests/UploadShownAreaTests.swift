@@ -37,6 +37,14 @@ final class UploadShownAreaTests: XCTestCase {
         XCTAssertEqual(UploadProgressCoordinator.shownAreaM2(for: export(floorIds: ["FLOOR-A", "FLOOR-B"]), in: plan), 10, accuracy: 0.0001)
     }
 
+    func testTheAppAreaIsRoundedLikeTheServerSoBothScreensShowTheSameTenths() {
+        var floor = RoomPlanCaptureExport.SurfaceExport(identifier: "FLOOR-A", category: "floor", confidence: "high")
+        floor.polygonCorners = [[0, 0, 0], [2.5, 0, 0], [2.5, 0, 4.2196], [0, 0, 4.2196]]
+        let export = RoomPlanCaptureExport(story: 0, floors: [floor], walls: [], doors: [], windows: [], openings: [], objects: [])
+        XCTAssertEqual(export.floorAreaM2, 10.55, accuracy: 0.000001)
+        XCTAssertEqual(String(format: "%.1f", export.floorAreaM2), String(format: "%.1f", 10.55))
+    }
+
     func testWithoutAMatchingServerRoomTheAppAreaIsShown() throws {
         let plan = try rooms([("room-rescan-1a2b3c4d", 9)])
         XCTAssertEqual(UploadProgressCoordinator.shownAreaM2(for: export(floorIds: ["FLOOR-A"]), in: plan), 12, accuracy: 0.0001)

@@ -36,7 +36,10 @@ struct MeshViewer: View {
     @State private var exporting = false
     @State private var exportError: String?
     @State private var photoBuild: MeshPhotoTexturer.Output?
+    @State private var photoStages: [MeshPhotoBuildLog.Stage] = []
+    @State private var openedAt = Date()
     @State private var sending = false
+    @State private var sendingTest = false
     @State private var sendProgress: Double = 0
     @State private var sendNote: String?
     @State private var sendError: String?
@@ -148,7 +151,7 @@ struct MeshViewer: View {
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
             } else if sending {
                 ProgressView(value: sendProgress) {
-                    Text("Sending the Photo model to the web tour")
+                    Text(sendingTest ? "Sending the test render. The web tour is not changed." : "Sending the Photo model to the web tour")
                 } currentValueLabel: {
                     Text("\(Int((sendProgress * 100).rounded()))%")
                         .monospacedDigit()
@@ -221,6 +224,17 @@ struct MeshViewer: View {
                 }
                 .disabled(built == nil || texturing || exporting || sending)
                 .accessibilityIdentifier("meshViewer.sendToWeb")
+            }
+            if !BuildChannel.isStore {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        sendToWebTour(asTest: true)
+                    } label: {
+                        Label("Send as test render", systemImage: "square.split.2x1")
+                    }
+                    .disabled(built == nil || texturing || exporting || sending)
+                    .accessibilityIdentifier("meshViewer.sendTestRender")
+                }
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -783,6 +797,7 @@ struct MeshViewer: View {
             photoNote = nil
             applyMode()
             let stages = monitor.stages + [MeshPhotoBuildLog.Stage(name: "3D scene", seconds: Date().timeIntervalSince(sceneStarted))]
+            photoStages = stages
             logPhotoBuild(.done, started: started, monitor: monitor, stages: stages, triangles: output.totalFaces, photosUsed: output.photosUsed, counts: output)
             DiagnosticsLog.shared.record("Photo texture: " + Self.photoCountsText(output), category: .state)
         case .failure(let error):
@@ -900,13 +915,17 @@ struct MeshViewer: View {
         return "Sent to the web tour: \(String(format: "%.1f", megabytes)) MB, \(LiDARProofView.count(triangles)) triangles, \(Self.photos(photos)). Open the tour link and tap 3D scan."
     }
 
-    private func sendToWebTour() {
+    static func testRenderNote(bytes: Int) -> String {
+        "Sent as a test render: \(String(format: "%.1f", Double(bytes) / 1_048_576)) MB. The web tour is not changed. Compare it on the admin page under Test renders."
+    }
+
+    private func sendToWebTour(asTest: Bool = false) {
         guard let built, !sending else { return }
         sendNote = nil
         sendError = nil
         sentModelURL = nil
         guard let output = photoBuild else {
-            sendError = "Open Photo first and send from there. The web tour gets the Photo model."
+            sendError = asTest ? "Open Photo first. The test render is the Photo model built by this app." : "Open Photo first and send from there. The web tour gets the Photo model."
             return
         }
         let sessionId: String
@@ -936,6 +955,8 @@ struct MeshViewer: View {
             DiagnosticsLog.shared.record("Web 3D model: the RoomPlan boxes of this capture could not be read, so it has no room labels", category: .error)
         }
         let rooms = LidarModelGlb.roomMarks(from: loadedBoxes.boxes)
+        let testLabel = MeshTestRender.label(build: MeshTestRender.appBuild(), holeFix: output.holeFix)
+        let testStats = MeshTestRender.stats(built: built, output: output).merging(MeshTestRender.phoneStats(stages: photoStages, frames: frames.count)) { first, _ in first }
         if CaptureActivity.isRunning {
             sendError = HeavyBuildGuard.captureRunning(step: "Send to web tour")
             DiagnosticsLog.shared.record("Web 3D model not sent: a capture is running", category: .state)
@@ -947,6 +968,7 @@ struct MeshViewer: View {
                 return
             }
             sending = true
+            sendingTest = asTest
             sendProgress = 0
             CrashWatch.shared.beginStep("Send to web tour")
             Task { @MainActor in
@@ -968,6 +990,21 @@ struct MeshViewer: View {
                 case .failure(let error):
                     sendError = "Could not build the 3D model for the web: \(error.localizedDescription)"
                     DiagnosticsLog.shared.record("Web 3D model not built: \(error.localizedDescription)", category: .error)
+                    return
+                }
+                if asTest {
+                    do {
+                        let render = try await ScanServiceClient().uploadTestRender(sessionId: sessionId, accessToken: token, renderId: UUID().uuidString.lowercased(), glb: model.data, label: testLabel, stats: testStats, log: MeshTestRender.logText(DiagnosticsLog.shared.entries, since: openedAt), triangles: model.triangles, photos: model.photos, capture: capture) { fraction in
+                            sendProgress = fraction
+                        }
+                        sendNote = Self.testRenderNote(bytes: render.bytes)
+                        DiagnosticsLog.shared.record("Test render sent for scan \(sessionId): \(render.renderId), \(render.bytes) bytes, \(model.triangles) triangles", category: .state)
+                    } catch is CancellationError {
+                        sendError = "Sending the test render was stopped."
+                    } catch {
+                        sendError = "Could not send the test render: \(error.localizedDescription)"
+                        DiagnosticsLog.shared.record("Test render not sent: \(error.localizedDescription)", category: .error)
+                    }
                     return
                 }
                 do {
@@ -992,7 +1029,7 @@ struct MeshViewer: View {
         }
         if let block = HeavyBuildGuard.current() {
             guard case .lowMemory = block else {
-                refuseSend(block)
+                refuseSend(block, asTest: asTest)
                 return
             }
             releasePhoto()
@@ -1013,7 +1050,7 @@ struct MeshViewer: View {
                 DiagnosticsLog.shared.record("Send: \(Int(os_proc_available_memory()) / 1_048_576) MB free after closing the Photo view, \(polls) checks", category: .state)
                 sending = false
                 if let still = HeavyBuildGuard.current() {
-                    refuseSend(still)
+                    refuseSend(still, asTest: asTest)
                 } else {
                     start()
                 }
@@ -1023,7 +1060,13 @@ struct MeshViewer: View {
         start()
     }
 
-    private func refuseSend(_ block: HeavyBuildGuard.Block) {
+    private func refuseSend(_ block: HeavyBuildGuard.Block, asTest: Bool = false) {
+        if asTest {
+            sendNote = nil
+            sendError = HeavyBuildGuard.refusal(block, step: "Send as test render")
+            DiagnosticsLog.shared.record("Test render not sent: \(block.text)", category: .error)
+            return
+        }
         switch block {
         case .lowMemory:
             let started = WebTourAutoPublisher.shared.publish(captureURL: captureURL, planRooms: 0, job: .sendCapture)
@@ -1438,6 +1481,12 @@ enum MeshSceneBuilder {
         var holeFillError: String?
         var looseFacesRemoved = 0
         var loosePiecesRemoved = 0
+        var cleanup = MeshCleanup.Removed()
+        var planeFillFaces = 0
+        var edgePoints = 0
+        var flatPoints = 0
+        var cleanupSeconds: Double = 0
+        var planeSeconds: Double = 0
     }
 
     struct AnchorEntry: Decodable {
@@ -1514,6 +1563,11 @@ enum MeshSceneBuilder {
             let centroids = raw.map(MeshLoosePieces.worldCentroids)
             let loose = MeshLoosePieces.keptFaces(centroids: centroids)
             var cleaned = loose.kept
+            var cleanupRemoved = MeshCleanup.Removed()
+            var edgePointsTotal = 0
+            var flatPointsTotal = 0
+            var cleanupSeconds: Double = 0
+            var planeSeconds: Double = 0
             if scanned {
                 let started = Date()
                 let room = MeshCleanup.Room(boxes: roomBoxes)
@@ -1539,6 +1593,10 @@ enum MeshSceneBuilder {
                 }
                 let flat = MeshCleanup.snapFlat(raw, kept: cleaned, boxes: roomBoxes, room: room)
                 raw = flat.parts
+                cleanupRemoved = removed
+                edgePointsTotal = edgePoints
+                flatPointsTotal = flat.snapped
+                cleanupSeconds = Date().timeIntervalSince(started)
                 DiagnosticsLog.shared.record("Mesh cleanup: \(removed.belowFloor) triangles below the floor, \(removed.outwardWall) wall triangles facing out of the room, \(removed.fragments) in pieces under 0.3 m² and \(removed.spurs) in thin spurs left out, \(edgePoints) edge points smoothed, \(flat.snapped) points on \(flat.planes) floors and table tops made flat, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
             }
             if scanned, !raw.isEmpty {
@@ -1581,6 +1639,7 @@ enum MeshSceneBuilder {
                     cleaned.append(Array(0..<piece.faceCount))
                     planeFillFaces = piece.faceCount
                 }
+                planeSeconds = Date().timeIntervalSince(started)
                 DiagnosticsLog.shared.record("Mesh planes: \(planes.floorCells) floor cells and \(planes.wallCells) wall cells on \(planes.walls) walls filled, \(planeFillFaces) triangles, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
             }
             let scene = SCNScene()
@@ -1639,7 +1698,7 @@ enum MeshSceneBuilder {
             cameraNode.simdPosition = center + SIMD3<Float>(0, size * 0.8, size * 0.7)
             cameraNode.simdLook(at: center, up: SIMD3<Float>(0, 1, 0), localFront: SIMD3<Float>(0, 0, -1))
             scene.rootNode.addChildNode(cameraNode)
-            return .success(Built(scene: scene, triangles: triangles, cameraNode: cameraNode, center: SCNVector3(center), boundsMin: lower, boundsMax: upper, parts: parts, holeFillFaces: holeFillFaces, holeFillError: holeFillError, looseFacesRemoved: looseFaces, loosePiecesRemoved: loose.removedPieces))
+            return .success(Built(scene: scene, triangles: triangles, cameraNode: cameraNode, center: SCNVector3(center), boundsMin: lower, boundsMax: upper, parts: parts, holeFillFaces: holeFillFaces, holeFillError: holeFillError, looseFacesRemoved: looseFaces, loosePiecesRemoved: loose.removedPieces, cleanup: cleanupRemoved, planeFillFaces: planeFillFaces, edgePoints: edgePointsTotal, flatPoints: flatPointsTotal, cleanupSeconds: cleanupSeconds, planeSeconds: planeSeconds))
         } catch {
             return .failure(error)
         }

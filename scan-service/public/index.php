@@ -230,6 +230,11 @@ function lidarModelStore(): \VuuroScan\Export\LidarModelStore
     return new \VuuroScan\Export\LidarModelStore(__DIR__ . '/../data/lidar-model');
 }
 
+function testRenderStore(): \VuuroScan\Export\TestRenderStore
+{
+    return new \VuuroScan\Export\TestRenderStore(__DIR__ . '/../data/test-render');
+}
+
 function lidarHighlightStore(): \VuuroScan\Export\LidarHighlightStore
 {
     return new \VuuroScan\Export\LidarHighlightStore(__DIR__ . '/../data/lidar-model');
@@ -369,7 +374,7 @@ function startLidarModelKtx2(string $sessionId): string
     return $code === 0 ? 'started' : 'start_failed';
 }
 
-const STORAGE_KINDS = ['models' => 'lidar-model', 'captures' => 'lidar-capture', 'photos' => 'photos', 'tour_photos' => 'skybox'];
+const STORAGE_KINDS = ['models' => 'lidar-model', 'captures' => 'lidar-capture', 'photos' => 'photos', 'tour_photos' => 'skybox', 'test_renders' => 'test-render'];
 
 function storageFolderBytes(string $folder): int
 {
@@ -514,6 +519,7 @@ function deleteSessionPhotoDir(string $sessionId): void
 {
     skyboxStore()->deleteSession($sessionId);
     lidarModelStore()->deleteSession($sessionId);
+    testRenderStore()->deleteSession($sessionId);
     lidarCaptureStore()->deleteSession($sessionId);
     rawCaptureStore()->deleteSession($sessionId);
     $photoDir = __DIR__ . '/../data/photos/' . $sessionId;
@@ -977,8 +983,8 @@ function purgeExpiredSessions(ScanSessionRepository $repo, \VuuroScan\ServiceSet
     return $purged;
 }
 
-const ADMIN_READ_ACTIONS = ['read', 'view_access_log', 'view_client_events', 'export_png', 'export_pdf', 'export_svg', 'export_vuuroscan', 'read_photo_upload', 'compare', 'read_tour', 'view_tour_readiness', 'export_lidar_capture'];
-const ADMIN_WRITE_ACTIONS = ['publish_to_platform', 'upload_lidar_model', 'delete_session'];
+const ADMIN_READ_ACTIONS = ['read', 'view_access_log', 'view_client_events', 'export_png', 'export_pdf', 'export_svg', 'export_vuuroscan', 'read_photo_upload', 'compare', 'read_tour', 'view_tour_readiness', 'export_lidar_capture', 'read_test_renders', 'export_lidar_model'];
+const ADMIN_WRITE_ACTIONS = ['publish_to_platform', 'upload_lidar_model', 'delete_session', 'delete_test_render'];
 const ADMIN_MODEL_UPLOAD_LIMIT = 300;
 const SCAN_PURPOSES = ['listing', 'check_in', 'check_out', 'renovation', 'other'];
 const SCAN_STATUSES = ['created', 'captured'];
@@ -3169,6 +3175,132 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-model/compl
     $repo->logAccess($session['id'], 'upload_lidar_model', 'stored');
     $repo->logAccess($session['id'], 'compress_lidar_model', startLidarModelKtx2($session['id']));
     respond(201, ['lidar_model' => lidarModelInfo($session['id'])]);
+    return;
+}
+
+if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/test-renders/([^/]+)/chunks$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'upload_test_render');
+    if ($session === null) {
+        return;
+    }
+    if (!\VuuroScan\Export\TestRenderStore::validId($m[2])) {
+        respondError(422, 'invalid_render_id', 'A test render ID is 8 to 64 letters, digits or dashes.');
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':upload_test_render', 120, 300)) {
+        return;
+    }
+    $offsetHeader = (string) ($_SERVER['HTTP_X_UPLOAD_OFFSET'] ?? '');
+    $totalHeader = (string) ($_SERVER['HTTP_X_UPLOAD_TOTAL'] ?? '');
+    if (!ctype_digit($offsetHeader) || !ctype_digit($totalHeader)) {
+        respondError(422, 'missing_upload_range', 'Send X-Upload-Offset and X-Upload-Total as whole byte counts.');
+        return;
+    }
+    $result = testRenderStore()->appendChunk($session['id'], $m[2], (int) $offsetHeader, (int) $totalHeader, $rawRequestBody);
+    if (!$result['ok']) {
+        $repo->logAccess($session['id'], 'upload_test_render', 'rejected_' . $result['code']);
+        respondError($result['status'], $result['code'], $result['message'], isset($result['received_bytes']) ? ['received_bytes' => $result['received_bytes']] : []);
+        return;
+    }
+    respond(200, ['received_bytes' => $result['received_bytes']]);
+    return;
+}
+
+if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/test-renders/([^/]+)/complete$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'upload_test_render');
+    if ($session === null) {
+        return;
+    }
+    if (!\VuuroScan\Export\TestRenderStore::validId($m[2])) {
+        respondError(422, 'invalid_render_id', 'A test render ID is 8 to 64 letters, digits or dashes.');
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':complete_test_render', 20, 300)) {
+        return;
+    }
+    $body = json_body($rawRequestBody);
+    $total = $body['total_bytes'] ?? null;
+    $sha256 = $body['sha256'] ?? null;
+    if (!is_int($total) || !is_string($sha256) || preg_match('/^[a-fA-F0-9]{64}$/', $sha256) !== 1) {
+        respondError(422, 'invalid_completion', 'Send total_bytes as a whole number and sha256 as 64 hex characters.');
+        return;
+    }
+    $result = testRenderStore()->complete($session['id'], $m[2], $total, $sha256, $body);
+    if (!$result['ok']) {
+        $repo->logAccess($session['id'], 'upload_test_render', 'rejected_' . $result['code']);
+        respondError($result['status'], $result['code'], $result['message'], isset($result['received_bytes']) ? ['received_bytes' => $result['received_bytes']] : []);
+        return;
+    }
+    $repo->logAccess($session['id'], 'upload_test_render', 'stored');
+    respond(201, ['test_render' => $result['meta']]);
+    return;
+}
+
+if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/test-renders$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'read_test_renders');
+    if ($session === null) {
+        return;
+    }
+    $renders = testRenderStore()->list($session['id']);
+    respond(200, [
+        'test_renders' => $renders,
+        'keep' => \VuuroScan\Export\TestRenderStore::MAX_KEEP,
+        'tour_model' => lidarModelStore()->meta($session['id']),
+    ]);
+    return;
+}
+
+if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/test-renders/([^/]+)/model\.glb$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'read_test_renders');
+    if ($session === null) {
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':' . clientIp() . ':read_test_render', 60, 300)) {
+        return;
+    }
+    $modelPath = testRenderStore()->modelPath($session['id'], $m[2]);
+    if ($modelPath === null) {
+        respondError(404, 'no_test_render', 'There is no test render with that ID for this scan.');
+        return;
+    }
+    header('Content-Type: model/gltf-binary');
+    header('Content-Length: ' . (string) filesize($modelPath));
+    header('Cache-Control: private, no-store');
+    readfile($modelPath);
+    return;
+}
+
+if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/test-renders/([^/]+)/log\.txt$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'read_test_renders');
+    if ($session === null) {
+        return;
+    }
+    $logPath = testRenderStore()->logPath($session['id'], $m[2]);
+    if ($logPath === null) {
+        respondError(404, 'no_test_render_log', 'This test render has no app log.');
+        return;
+    }
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Content-Length: ' . (string) filesize($logPath));
+    header('Cache-Control: private, no-store');
+    header('X-Content-Type-Options: nosniff');
+    readfile($logPath);
+    return;
+}
+
+if ($method === 'DELETE' && preg_match('#^/scan-sessions/([^/]+)/test-renders/([^/]+)$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'delete_test_render');
+    if ($session === null) {
+        return;
+    }
+    if (rateLimited($repo, $session['id'] . ':delete_test_render', 30, 300)) {
+        return;
+    }
+    if (!testRenderStore()->delete($session['id'], $m[2])) {
+        respondError(404, 'no_test_render', 'There is no test render with that ID for this scan.');
+        return;
+    }
+    respond(200, ['deleted' => true]);
     return;
 }
 

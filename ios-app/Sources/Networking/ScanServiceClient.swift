@@ -87,6 +87,33 @@ struct LidarCaptureInfo: Decodable, Equatable {
     }
 }
 
+struct TestRenderInfo: Decodable, Equatable {
+    let renderId: String
+    let bytes: Int
+    let uploadedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case renderId = "render_id"
+        case bytes
+        case uploadedAt = "uploaded_at"
+    }
+}
+
+enum TestRenderStat: Encodable, Equatable {
+    case int(Int)
+    case number(Double)
+    case text(String)
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .int(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .text(let value): try container.encode(value)
+        }
+    }
+}
+
 struct LidarModelInfo: Decodable, Equatable {
     let url: String
     let bytes: Int
@@ -881,12 +908,60 @@ struct ScanServiceClient {
 
     func uploadLidarModel(sessionId: String, accessToken: String, glb: Data, triangles: Int, photos: Int, capture: String, progress: @escaping @MainActor (Double) -> Void) async throws -> LidarModelInfo {
         guard !glb.isEmpty else { throw PlainError(message: "The 3D model to send is empty.") }
+        try await uploadChunks(glb, path: "/scan-sessions/\(sessionId)/lidar-model/chunks", accessToken: accessToken, progress: progress)
+        let body = LidarCompleteBody(totalBytes: glb.count, sha256: Self.sha256Hex(glb), triangles: triangles, photos: photos, capture: capture)
+        let done: LidarCompleteResponse = try await post(path: "/scan-sessions/\(sessionId)/lidar-model/complete", body: body, accessToken: accessToken, timeoutSeconds: 60)
+        return done.lidarModel
+    }
+
+    func uploadTestRender(sessionId: String, accessToken: String, renderId: String, glb: Data, label: String, stats: [String: TestRenderStat], log: String, triangles: Int, photos: Int, capture: String, progress: @escaping @MainActor (Double) -> Void) async throws -> TestRenderInfo {
+        guard !glb.isEmpty else { throw PlainError(message: "The test render to send is empty.") }
+        let base = "/scan-sessions/\(sessionId)/test-renders/\(renderId)"
+        try await uploadChunks(glb, path: base + "/chunks", accessToken: accessToken, progress: progress)
+        let body = TestRenderCompleteBody(totalBytes: glb.count, sha256: Self.sha256Hex(glb), label: label, appBuild: MeshTestRender.appBuild(), triangles: triangles, photos: photos, capture: capture, stats: stats, log: log)
+        let done: TestRenderCompleteResponse = try await post(path: base + "/complete", body: body, accessToken: accessToken, timeoutSeconds: 60)
+        return done.testRender
+    }
+
+    private struct TestRenderCompleteBody: Encodable {
+        let totalBytes: Int
+        let sha256: String
+        let label: String
+        let appBuild: String
+        let triangles: Int
+        let photos: Int
+        let capture: String
+        let stats: [String: TestRenderStat]
+        let log: String
+
+        enum CodingKeys: String, CodingKey {
+            case totalBytes = "total_bytes"
+            case sha256
+            case log
+            case label
+            case appBuild = "app_build"
+            case triangles
+            case photos
+            case capture
+            case stats
+        }
+    }
+
+    private struct TestRenderCompleteResponse: Decodable {
+        let testRender: TestRenderInfo
+
+        enum CodingKeys: String, CodingKey {
+            case testRender = "test_render"
+        }
+    }
+
+    private func uploadChunks(_ glb: Data, path: String, accessToken: String, progress: @escaping @MainActor (Double) -> Void) async throws {
         var offset = 0
         var resumes = 0
         while offset < glb.count {
             try Task.checkCancellation()
             let end = min(offset + Self.lidarModelChunkBytes, glb.count)
-            var request = URLRequest(url: url(for: "/scan-sessions/\(sessionId)/lidar-model/chunks"))
+            var request = URLRequest(url: url(for: path))
             request.httpMethod = "POST"
             request.setValue(accessToken, forHTTPHeaderField: "X-Scan-Access-Token")
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
@@ -908,9 +983,6 @@ struct ScanServiceClient {
             let fraction = Double(offset) / Double(glb.count)
             await progress(fraction)
         }
-        let body = LidarCompleteBody(totalBytes: glb.count, sha256: Self.sha256Hex(glb), triangles: triangles, photos: photos, capture: capture)
-        let done: LidarCompleteResponse = try await post(path: "/scan-sessions/\(sessionId)/lidar-model/complete", body: body, accessToken: accessToken, timeoutSeconds: 60)
-        return done.lidarModel
     }
 
     private struct LidarCaptureCompleteBody: Encodable {

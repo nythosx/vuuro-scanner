@@ -232,7 +232,7 @@ extension RoomPlanCaptureExport {
                 let b = points[(i + 1) % points.count]
                 area += a.x * b.z - b.x * a.z
             }
-            return sum + abs(area) / 2.0
+            return sum + (abs(area) / 2.0 * 100).rounded() / 100
         }
     }
 

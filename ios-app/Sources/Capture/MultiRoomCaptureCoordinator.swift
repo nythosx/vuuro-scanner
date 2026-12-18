@@ -142,6 +142,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     }
 
     @Published private(set) var cameraPause: CameraPause = .running
+    @Published private(set) var buildingRoom = false
     @Published private(set) var pauseWarning: PauseReturnCheck.Warning?
     private var pausedMap: ARWorldMap?
     private var pausedLight: Double?
@@ -527,7 +528,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
             let message = CaptureErrorText.message(for: error, partialAvailable: hasUsableGeometry, isUnitScan: true)
             state = .failed(message, partialRoomAvailable: hasUsableGeometry)
         } else if CapturedRoomExporter.export(room).hasUsableFloorOutline {
-            DiagnosticsLog.shared.record("Room \(capturedRooms.count + 1) saved on floor \(currentFloor), RoomPlan story \(room.story), floor at \(String(format: "%.2f", Self.floorLevel(of: room) ?? .nan)) m", category: .state)
+            DiagnosticsLog.shared.record("Room \(capturedRooms.count + 1) saved on floor \(currentFloor), RoomPlan story \(room.story), floor at \(String(format: "%.2f", Self.floorLevel(of: room) ?? .nan)) m, \(room.walls.count) walls, \(String(format: "%.2f", CaptureCoordinator.computeStats(room).areaM2)) m² by the live formula, live estimate before the stop \(String(format: "%.2f", liveStats.areaM2)) m²", category: .state)
             roomFloors.append(currentFloor)
             capturedRooms.append(room)
             roomTypeConfirmations.append(roomTypeConfirmationForExport)
@@ -923,6 +924,8 @@ extension MultiRoomCaptureCoordinator: RoomCaptureSessionDelegate {
             let parts = self.interruptedParts
             self.interruptedParts = []
             self.interruption.end()
+            self.buildingRoom = true
+            defer { self.buildingRoom = false }
             do {
                 let built = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
                 self.completeRoom(RoomInterruption.pick(built, parts: parts), error: error, wasReloc: wasReloc)

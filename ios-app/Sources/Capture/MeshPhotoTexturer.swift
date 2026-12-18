@@ -57,6 +57,9 @@ enum MeshPhotoTexturer {
         var facesColoured = 0
         var facesThin = 0
         var ceilingColour: SIMD3<Float>? = nil
+        var atlasPages = 0
+        var atlasScale: Float = 0
+        var outlierFaces = 0
     }
 
     struct PartState {
@@ -491,7 +494,11 @@ enum MeshPhotoTexturer {
             DiagnosticsLog.shared.record("Photo model: \(error.localizedDescription) The web model is built from the pages in memory instead.", category: .error)
         }
         monitor.report(1)
-        return .success(Output(parts: outputs, images: streaming ? [] : pages.map { Optional($0) }, photoSources: sources, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: MeshPhotoAtlas.pageSize, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers, ceilingColour: ceilingColour))
+        var output = Output(parts: outputs, images: streaming ? [] : pages.map { Optional($0) }, photoSources: sources, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: MeshPhotoAtlas.pageSize, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers, ceilingColour: ceilingColour)
+        output.atlasPages = atlas.pageCount
+        output.atlasScale = atlas.scale
+        output.outlierFaces = outlierFaces
+        return .success(output)
     }
 
     static func decodePhoto(_ source: PhotoSource, context: CIContext) -> CGImage? {

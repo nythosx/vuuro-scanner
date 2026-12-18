@@ -385,7 +385,9 @@ struct MultiRoomCaptureFlowView: View {
                             )
                         }
                     } else if didRequestStopRoom {
-                        ProgressView("Finishing room…")
+                        ProgressView(coordinator.buildingRoom && phoneHot ? vuuroLocalized("Building the room. The phone is hot, so this can take up to a minute. Keep the app open.") : vuuroLocalized("Finishing room…"))
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 300)
                             .padding()
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                     } else if coordinator.state == .scanning {
@@ -442,9 +444,18 @@ struct MultiRoomCaptureFlowView: View {
         }
         .task(id: didRequestStopRoom) {
             guard didRequestStopRoom else { return }
-            try? await Task.sleep(nanoseconds: 45_000_000_000)
-            guard !Task.isCancelled, didRequestStopRoom, coordinator.state == .scanning else { return }
-            DiagnosticsLog.shared.record("Save & next / Finish got no result from RoomPlan within 45s, surfacing an error instead of spinning", category: .error)
+            var waited = 0
+            var noted = false
+            while waited < Self.stopRoomWaitSeconds || (coordinator.buildingRoom && waited < Self.stopRoomBuildWaitSeconds) {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, didRequestStopRoom, coordinator.state == .scanning else { return }
+                waited += 1
+                if waited == Self.stopRoomWaitSeconds, coordinator.buildingRoom, !noted {
+                    noted = true
+                    DiagnosticsLog.shared.record("Save & next / Finish: RoomPlan ended but the room is still being built after \(waited)s, waiting up to \(Self.stopRoomBuildWaitSeconds)s", category: .state)
+                }
+            }
+            DiagnosticsLog.shared.record("Save & next / Finish got no room within \(waited)s, building \(coordinator.buildingRoom), surfacing an error instead of spinning", category: .error)
             didRequestStopRoom = false
             onError(AppError(site: .captureFailed, underlying: PlainError(message: vuuroLocalized("Finishing this room took too long. Rooms you already finished are kept. Tap Try again to pick up from there."))), existingSession)
         }
@@ -874,9 +885,6 @@ struct MultiRoomCaptureFlowView: View {
         if let guess = coordinator.liveRoomTypeGuess {
             return String(format: vuuroLocalized("Room %lld · %@"), number, RoomTypeClassifier.displayName(for: guess.type))
         }
-        if coordinator.capturedRooms.isEmpty {
-            return vuuroLocalized("Slowly pan around the walls")
-        }
         return String(format: vuuroLocalized("Scanning room %lld"), number)
     }
 
@@ -1048,7 +1056,7 @@ struct MultiRoomCaptureFlowView: View {
 
     private func saveAndNext(pause: Bool) {
         pauseAfterRoom = pause
-        DiagnosticsLog.shared.record("\(pause ? "Pause" : "Save & next") tapped: room \(coordinator.capturedRooms.count + 1), openings \(coordinator.liveStats.missingOpenings?.logName ?? "found")", category: .state)
+        DiagnosticsLog.shared.record("\(pause ? "Pause" : "Save & next") tapped: room \(coordinator.capturedRooms.count + 1), openings \(coordinator.liveStats.missingOpenings?.logName ?? "found"), live \(coordinator.liveStats.walls) walls, \(String(format: "%.2f", coordinator.liveStats.areaM2)) m²", category: .state)
         if let missing = coordinator.liveStats.missingOpenings {
             missingOpenings = missing
             showMissingOpeningsPrompt = true
@@ -1684,6 +1692,8 @@ struct MultiRoomCaptureFlowView: View {
         }
     }
 
+    static let stopRoomWaitSeconds = 45
+    static let stopRoomBuildWaitSeconds = 120
     private static let earlyPlanNotSentNotice = "The floor plan is not sent yet. It goes up when you finish."
 
     @MainActor
@@ -2181,7 +2191,14 @@ struct CoolDownStepView: View {
     }
 
     private var title: String {
-        pausedByUser && !hot ? vuuroLocalized("Paused") : vuuroLocalized("Let the phone cool down")
+        switch camera {
+        case .finding, .found:
+            return vuuroLocalized("Finding where you were")
+        case .lost:
+            return vuuroLocalized("Could not find where you were")
+        case .saving, .paused, .running:
+            return pausedByUser && !hot ? vuuroLocalized("Paused") : vuuroLocalized("Let the phone cool down")
+        }
     }
 
     private var message: String {

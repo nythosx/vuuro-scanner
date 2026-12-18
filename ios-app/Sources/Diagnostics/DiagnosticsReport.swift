@@ -105,7 +105,7 @@ enum DiagnosticsReport {
         "[\(ISO8601DateFormatter().string(from: entry.timestamp))] \(entry.category.rawValue): \(entry.message)"
     }
 
-    private static func modelIdentifier() -> String {
+    static func modelIdentifier() -> String {
         var systemInfo = utsname()
         uname(&systemInfo)
         let identifier = withUnsafeBytes(of: &systemInfo.machine) { buffer in
