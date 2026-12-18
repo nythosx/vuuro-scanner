@@ -1518,15 +1518,28 @@ enum MeshSceneBuilder {
                 let started = Date()
                 let room = MeshCleanup.Room(boxes: roomBoxes)
                 var removed = MeshCleanup.Removed()
+                var edgePoints = 0
                 for position in raw.indices where position != fillIndex && position < cleaned.count {
-                    let result = MeshCleanup.keep(raw[position], kept: cleaned[position], room: room)
+                    let before = cleaned[position]
+                    let result = MeshCleanup.keep(raw[position], kept: before, room: room)
                     cleaned[position] = result.kept
                     removed.belowFloor += result.removed.belowFloor
                     removed.outwardWall += result.removed.outwardWall
                     removed.fragments += result.removed.fragments
                     removed.spurs += result.removed.spurs
+                    guard result.removed.total > 0 else { continue }
+                    let faces = MeshHoleFill.uint32s(raw[position].faces)
+                    let world = MeshCleanup.worldPoints(raw[position])
+                    let cut = MeshCleanup.cutVertices(faces: faces, before: before, after: result.kept, vertexCount: world.count)
+                    let smoothed = MeshCleanup.smoothEdges(world: world, faces: faces, kept: result.kept, movable: cut)
+                    if smoothed.moved > 0 {
+                        raw[position] = MeshCleanup.withWorldPoints(raw[position], smoothed.world)
+                        edgePoints += smoothed.moved
+                    }
                 }
-                DiagnosticsLog.shared.record("Mesh cleanup: \(removed.belowFloor) triangles below the floor, \(removed.outwardWall) wall triangles facing out of the room, \(removed.fragments) in pieces under 0.3 m² and \(removed.spurs) in thin spurs left out, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
+                let flat = MeshCleanup.snapFlat(raw, kept: cleaned, boxes: roomBoxes, room: room)
+                raw = flat.parts
+                DiagnosticsLog.shared.record("Mesh cleanup: \(removed.belowFloor) triangles below the floor, \(removed.outwardWall) wall triangles facing out of the room, \(removed.fragments) in pieces under 0.3 m² and \(removed.spurs) in thin spurs left out, \(edgePoints) edge points smoothed, \(flat.snapped) points on \(flat.planes) floors and table tops made flat, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
             }
             if scanned, !raw.isEmpty {
                 let started = Date()

@@ -147,10 +147,7 @@ enum MeshPhotoTexturer {
 
     static let maxCandidates = 240
     static let minAvailableMemoryBytes = 200 * 1_048_576
-    static let minTextures = 24
     static let maxTextures = 160
-    static let facesPerTexture = 5000
-    static let bytesPerTexture = 24 * 1_048_576
     static let cornerInset: Float = 0.25
     static let minBestFaces = 150
     static let textureSize = 2048
@@ -241,7 +238,7 @@ enum MeshPhotoTexturer {
         var (visible, bestCamera) = visibility(corners: corners, faceTotal: faceTotal, words: words, cameras: cameras, monitor: monitor)
         monitor.endStage("visibility")
         if stopped() { return .failure(CancellationError()) }
-        let limit = streaming ? meshLimit(faces: faceTotal) : textureLimit(faces: faceTotal, available: Int(os_proc_available_memory()))
+        let limit = maxTextures
         let kept = choosePhotos(visible: visible, cameras: cameras.count, words: words, limit: limit, steadiness: candidates.map { steadiness(motionDegPerS: $0.motionDegPerS, blurPx: $0.blurPx) }, bestCamera: bestCamera, minBest: max(minBestFaces, faceTotal / 2000))
         bestCamera = []
         guard !kept.isEmpty else {
@@ -360,7 +357,6 @@ enum MeshPhotoTexturer {
         corners = []
         centroids = []
         visible = []
-        let slotsInUse = Set(states.flatMap(\.slots).filter { $0 >= 0 })
 
         var outputs: [PartOutput] = []
         monitor.beginStage()
@@ -377,6 +373,27 @@ enum MeshPhotoTexturer {
         let lifted = lift.filter { $0 > 1.01 }.count
         let heldBack = lift.indices.filter { lift[$0] > 1.01 && lift[$0] >= headroom[$0] - 0.001 && headroom[$0] < exp(seamBlendLimit) - 0.001 }.count
         DiagnosticsLog.shared.record(String(format: "Photo model colours: seams meet in the middle, %ld of %ld photos brightened where they meet a brighter photo (most %.2fx), %ld held back so their bright parts do not burn", lifted, lift.count, lift.max() ?? 1, heldBack), category: .state)
+        let photoSizes = keptCameras.map { sizeAfterLimit(width: Int($0.width), height: Int($0.height)) }
+        var rects: [MeshPhotoAtlas.Rect] = []
+        var chartOf: [[Int32]] = []
+        for (part, input) in parts.enumerated() {
+            if stopped() { return .failure(CancellationError()) }
+            let state = states[part]
+            var map = [Int32](repeating: -1, count: input.faceCount)
+            let usedSlots = state.slots.indices.map { state.valid[$0] ? state.slots[$0] : -1 }
+            for chart in MeshPhotoAtlas.charts(faceCount: input.faceCount, corner: { faceIndex(input, $0, $1) }, slots: usedSlots) {
+                guard let first = chart.first, photoSizes.indices.contains(state.slots[first]) else { continue }
+                let slot = state.slots[first]
+                for face in chart { map[face] = Int32(rects.count) }
+                rects.append(MeshPhotoAtlas.rect(slot: slot, faces: chart, uvs: state.uvs, width: photoSizes[slot].width, height: photoSizes[slot].height))
+            }
+            chartOf.append(map)
+        }
+        let pageLimit = MeshPhotoAtlas.pageLimit(available: Int(os_proc_available_memory()), reserve: 2 * minAvailableMemoryBytes)
+        guard let atlas = MeshPhotoAtlas.plan(rects, pages: pageLimit) else {
+            return .failure(PlainError(message: "The photo parts do not fit in the texture pages."))
+        }
+        DiagnosticsLog.shared.record("Photo model atlas: \(rects.count) photo parts from \(Set(rects.map(\.slot)).count) photos on \(atlas.pageCount) of up to \(pageLimit) pages at \(Int((atlas.scale * 100).rounded()))% size", category: .state)
         var floorTotal = 0
         for (part, input) in parts.enumerated() {
             if stopped() { return .failure(CancellationError()) }
@@ -391,14 +408,27 @@ enum MeshPhotoTexturer {
             var uvsBy: [Int: [Float]] = [:]
             var colorsBy: [Int: [Float]] = [:]
             for face in 0..<input.faceCount where state.valid[face] {
-                let key = (state.slots[face] + 1) * 256 + Int(faceClass(input, face))
+                var page = -1
+                var faceUVs = [Float](repeating: 0, count: 6)
+                let chart = Int(chartOf[part][face])
+                if state.slots[face] >= 0, chart >= 0, chart < atlas.placements.count {
+                    let rect = atlas.rects[chart]
+                    let place = atlas.placements[chart]
+                    page = place.page
+                    for corner in 0..<3 {
+                        let mapped = MeshPhotoAtlas.remap(u: state.uvs[face * 6 + corner * 2], v: state.uvs[face * 6 + corner * 2 + 1], rect: rect, placement: place, width: photoSizes[rect.slot].width, height: photoSizes[rect.slot].height, pageHeight: atlas.heights[place.page])
+                        faceUVs[corner * 2] = mapped.u
+                        faceUVs[corner * 2 + 1] = mapped.v
+                    }
+                }
+                let key = (page + 1) * 256 + Int(faceClass(input, face))
                 for corner in 0..<3 {
                     let index = Int(faceIndex(input, face, corner))
                     positionsBy[key, default: []].append(contentsOf: local[(index * 3)..<(index * 3 + 3)])
                     let tint = tints[face * 3 + corner]
                     colorsBy[key, default: []].append(contentsOf: [tint.x, tint.y, tint.z])
                 }
-                uvsBy[key, default: []].append(contentsOf: state.uvs[(face * 6)..<(face * 6 + 6)])
+                uvsBy[key, default: []].append(contentsOf: faceUVs)
             }
             var positions: [Float] = []
             var uvs: [Float] = []
@@ -428,46 +458,40 @@ enum MeshPhotoTexturer {
         }
         monitor.endStage("seams")
 
-        if streaming {
-            let sources: [PhotoSource?] = kept.enumerated().map { slot, index in
-                candidates[index].imageURL.map { PhotoSource(url: $0, gain: gains[slot]) }
-            }
-            let readable = sources.filter { $0 != nil }.count
-            guard readable > 0 else {
-                return .failure(PlainError(message: "None of the chosen frame photos could be opened for the texture."))
-            }
-            let inTexture = slotsInUse.filter { sources.indices.contains($0) && sources[$0] != nil }.count
-            return .success(Output(parts: outputs, images: [], photoSources: sources, photosUnreadable: sources.count - readable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: textureSize, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers, ceilingColour: ceilingColour))
-        }
-        var images: [CGImage?] = []
+        chartOf = []
         let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
-        monitor.beginStage()
-        for (slot, index) in kept.enumerated() {
-            if stopped() { return .failure(CancellationError()) }
-            if lowMemory(available: Int(os_proc_available_memory())) {
-                return .failure(PlainError(message: "3D builds later. The Photo model stopped. Close the 3D view and open it again, then try again."))
-            }
-            if let url = candidates[index].imageURL, let image = loadImage(url) {
-                images.append(applyGain(gains[slot], to: image, context: context))
-            } else {
-                images.append(nil)
-            }
-            monitor.tick(of: kept.count, from: 0.92, to: 1)
-        }
-        monitor.endStage("loading photos")
-        let unreadable = images.filter { $0 == nil }.count
-        guard unreadable < images.count else {
-            return .failure(PlainError(message: "None of the chosen frame photos could be opened for the texture."))
-        }
-        let inTexture = slotsInUse.filter { images.indices.contains($0) && images[$0] != nil }.count
-        let diskSources: [PhotoSource?] = kept.enumerated().map { slot, index in
-            candidates[index].imageURL.map { PhotoSource(url: $0, gain: gains[slot]) }
-        }
-        return .success(Output(parts: outputs, images: images, photoSources: diskSources, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: images.compactMap { image in image.map { max($0.width, $0.height) } }.max() ?? 0, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers, ceilingColour: ceilingColour))
-    }
+        let photosWithParts = Set(atlas.rects.map(\.slot)).count
 
-    static func meshLimit(faces: Int) -> Int {
-        min(max(faces / facesPerTexture, minTextures), maxTextures)
+        var unreadable = 0
+        monitor.beginStage()
+        let drawn = MeshPhotoAtlas.draw(plan: atlas, sizes: photoSizes, load: { slot in
+            monitor.tick(of: max(1, photosWithParts), from: 0.92, to: 0.98)
+            guard let url = candidates[kept[slot]].imageURL, let image = loadImage(url) else {
+                unreadable += 1
+                return nil
+            }
+            return applyGain(gains[slot], to: image, context: context)
+        }, isCancelled: stopped, lowMemory: { lowMemory(available: Int(os_proc_available_memory())) })
+        let pages: [CGImage]
+        let inTexture: Int
+        switch drawn {
+        case .success(let value):
+            pages = value.pages
+            inTexture = value.photosDrawn
+        case .failure(let error):
+            return .failure(error)
+        }
+        monitor.endStage("photo pages")
+        var sources: [PhotoSource?] = []
+        switch MeshPhotoAtlas.write(pages, quality: LidarModelGlb.jpegQuality) {
+        case .success(let urls):
+            sources = urls.map { PhotoSource(url: $0, gain: 1) }
+        case .failure(let error):
+            if streaming { return .failure(error) }
+            DiagnosticsLog.shared.record("Photo model: \(error.localizedDescription) The web model is built from the pages in memory instead.", category: .error)
+        }
+        monitor.report(1)
+        return .success(Output(parts: outputs, images: streaming ? [] : pages.map { Optional($0) }, photoSources: sources, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: MeshPhotoAtlas.pageSize, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers, ceilingColour: ceilingColour))
     }
 
     static func decodePhoto(_ source: PhotoSource, context: CIContext) -> CGImage? {
@@ -494,13 +518,6 @@ enum MeshPhotoTexturer {
     static func pixelsAfterLimit(width: Int, height: Int) -> Int {
         let size = sizeAfterLimit(width: width, height: height)
         return size.width * size.height
-    }
-
-    static func textureLimit(faces: Int, available: Int) -> Int {
-        let byMesh = meshLimit(faces: faces)
-        guard available > 0 else { return byMesh }
-        let byMemory = max(0, available - 2 * minAvailableMemoryBytes) / bytesPerTexture
-        return max(1, min(byMesh, byMemory))
     }
 
     static func choosePhotos(visible: [UInt64], cameras: Int, words: Int, limit: Int, steadiness: [Float] = [], bestCamera: [Int32], minBest: Int) -> [Int] {

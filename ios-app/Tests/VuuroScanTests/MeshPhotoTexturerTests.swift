@@ -193,22 +193,12 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertEqual(MeshPhotoTexturer.outlierFlags([SIMD3<Float>(0.8, 0.8, 0.8), nil, nil]), [false, false, false])
     }
 
-    func testPhotoLimitFollowsTheMeshAndTheMemory() {
-        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 1000, available: 0), MeshPhotoTexturer.minTextures)
-        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 0), 80)
-        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 5_000_000, available: 0), MeshPhotoTexturer.maxTextures)
-        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 4_000 * 1_048_576), 80)
-        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 1360 * 1_048_576), 40)
-        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 300 * 1_048_576), 1)
-        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 331_444, available: 2_777 * 1_048_576), 66)
-    }
-
-    func testStreamingLimitIgnoresTheMemory() {
-        XCTAssertEqual(MeshPhotoTexturer.meshLimit(faces: 1000), MeshPhotoTexturer.minTextures)
-        XCTAssertEqual(MeshPhotoTexturer.meshLimit(faces: 400_000), 80)
-        XCTAssertEqual(MeshPhotoTexturer.meshLimit(faces: 951_686), 160)
-        XCTAssertEqual(MeshPhotoTexturer.meshLimit(faces: 5_000_000), MeshPhotoTexturer.maxTextures)
-        XCTAssertGreaterThan(MeshPhotoTexturer.meshLimit(faces: 951_686), MeshPhotoTexturer.textureLimit(faces: 951_686, available: 2_900 * 1_048_576))
+    func testPageLimitFollowsTheMemory() {
+        let reserve = 2 * MeshPhotoTexturer.minAvailableMemoryBytes
+        XCTAssertEqual(MeshPhotoAtlas.pageLimit(available: 0, reserve: reserve), MeshPhotoAtlas.maxPages)
+        XCTAssertEqual(MeshPhotoAtlas.pageLimit(available: 2_777 * 1_048_576, reserve: reserve), MeshPhotoAtlas.maxPages)
+        XCTAssertEqual(MeshPhotoAtlas.pageLimit(available: 300 * 1_048_576, reserve: reserve), 1)
+        XCTAssertEqual(MeshPhotoAtlas.pageLimit(available: 400 * 1_048_576 + 10 * MeshPhotoAtlas.bytesPerPage, reserve: reserve), 10)
     }
 
     func testPhotoPixelsFollowTheTextureSize() {

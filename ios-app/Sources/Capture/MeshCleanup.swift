@@ -10,6 +10,26 @@ enum MeshCleanup {
     static let pieceMinArea: Float = 0.3
     static let spurRounds = 6
     static let spurMinNeighbours = 2
+    static let flatNormalY: Float = 0.8
+    static let snapReachM: Float = 0.03
+    static let snapSearchM: Float = 0.06
+    static let snapMarginM: Float = 0.05
+    static let snapStairsReachM: Float = 0.1
+    static let snapMinPoints = 30
+    static let topObjects: Set<String> = ["table", "storage", "refrigerator", "oven", "stove", "dishwasher", "washerDryer"]
+    static let edgeRounds = 6
+    static let edgeStep: Float = 0.5
+    static let edgeMaxMoveM: Float = 0.03
+
+    enum Region {
+        case outline([SIMD2<Float>])
+        case box(centre: SIMD3<Float>, xAxis: SIMD3<Float>, zAxis: SIMD3<Float>, halfWidth: Float, halfDepth: Float)
+    }
+
+    struct FlatPlane {
+        let height: Float
+        let region: Region
+    }
 
     struct Removed: Equatable {
         var belowFloor = 0
@@ -38,10 +58,10 @@ enum MeshCleanup {
             stairs = MeshPlaneFill.stairsFootprints(boxes)
         }
 
-        func inStairs(_ point: SIMD3<Float>) -> Bool {
+        func inStairs(_ point: SIMD3<Float>, reach: Float = stairsReachM) -> Bool {
             stairs.contains { step in
                 let rel = point - step.centre
-                return abs(simd_dot(rel, step.xAxis)) <= step.width / 2 + stairsReachM && abs(simd_dot(rel, step.zAxis)) <= step.depth / 2 + stairsReachM
+                return abs(simd_dot(rel, step.xAxis)) <= step.width / 2 + reach && abs(simd_dot(rel, step.zAxis)) <= step.depth / 2 + reach
             }
         }
 
@@ -120,6 +140,161 @@ enum MeshCleanup {
         removed.fragments = stage.count - pieces.count
         removed.spurs = stage.filter { pieces.contains($0) && !unspurred.contains($0) }.count
         return (final, removed)
+    }
+
+    static func worldPoints(_ part: MeshRawPart) -> [SIMD3<Float>] {
+        let local = MeshHoleFill.floats(part.vertices)
+        let count = min(part.vertexCount, local.count / 3)
+        var world: [SIMD3<Float>] = []
+        world.reserveCapacity(count)
+        for vertex in 0..<count {
+            let moved = part.transform * SIMD4<Float>(local[vertex * 3], local[vertex * 3 + 1], local[vertex * 3 + 2], 1)
+            world.append(SIMD3<Float>(moved.x, moved.y, moved.z))
+        }
+        return world
+    }
+
+    static func withWorldPoints(_ part: MeshRawPart, _ world: [SIMD3<Float>]) -> MeshRawPart {
+        let inverse = part.transform.inverse
+        var local: [Float] = []
+        local.reserveCapacity(world.count * 3)
+        for point in world {
+            let moved = inverse * SIMD4<Float>(point, 1)
+            local.append(contentsOf: [moved.x, moved.y, moved.z])
+        }
+        var result = part
+        result.vertices = local.withUnsafeBufferPointer { Data(buffer: $0) }
+        return result
+    }
+
+    static func flatVertices(faces: [UInt32], world: [SIMD3<Float>], kept: [Int]) -> [Bool] {
+        var lowest = [Float](repeating: .greatestFiniteMagnitude, count: world.count)
+        var used = [Bool](repeating: false, count: world.count)
+        for face in kept where face * 3 + 2 < faces.count {
+            let i0 = Int(faces[face * 3]), i1 = Int(faces[face * 3 + 1]), i2 = Int(faces[face * 3 + 2])
+            guard i0 < world.count, i1 < world.count, i2 < world.count else { continue }
+            let cross = simd_cross(world[i1] - world[i0], world[i2] - world[i0])
+            let length = simd_length(cross)
+            let normalY = length > 1e-12 ? cross.y / length : 0
+            for index in [i0, i1, i2] {
+                lowest[index] = min(lowest[index], normalY)
+                used[index] = true
+            }
+        }
+        return world.indices.map { used[$0] && lowest[$0] > flatNormalY }
+    }
+
+    static func regions(boxes: [LidarRoomBox]) -> [(guess: Float, region: Region)] {
+        var found: [(guess: Float, region: Region)] = []
+        for box in boxes where box.kind == "floor" {
+            guard let outline = MeshPlaneFill.outline(box), outline.count >= 3 else { continue }
+            found.append((MeshPlaneFill.median(outline.map { $0.y }), .outline(outline.map { SIMD2<Float>($0.x, $0.z) })))
+        }
+        for box in boxes where topObjects.contains(box.category) && box.transform.count == 16 && box.dimensions.count >= 3 {
+            let t = box.transform
+            let centre = SIMD3<Float>(t[12], t[13], t[14])
+            found.append((centre.y + box.dimensions[1] / 2, .box(centre: centre, xAxis: SIMD3<Float>(t[0], t[1], t[2]), zAxis: SIMD3<Float>(t[8], t[9], t[10]), halfWidth: box.dimensions[0] / 2 + snapMarginM, halfDepth: box.dimensions[2] / 2 + snapMarginM)))
+        }
+        return found
+    }
+
+    static func contains(_ region: Region, _ point: SIMD3<Float>, room: Room) -> Bool {
+        switch region {
+        case .outline(let polygon):
+            return MeshPlaneFill.inside(SIMD2<Float>(point.x, point.z), polygon) && !room.inStairs(point, reach: snapStairsReachM)
+        case .box(let centre, let xAxis, let zAxis, let halfWidth, let halfDepth):
+            let rel = point - centre
+            return abs(simd_dot(rel, xAxis)) <= halfWidth && abs(simd_dot(rel, zAxis)) <= halfDepth
+        }
+    }
+
+    static func snapFlat(_ parts: [MeshRawPart], kept: [[Int]], boxes: [LidarRoomBox], room: Room) -> (parts: [MeshRawPart], snapped: Int, planes: Int) {
+        let worlds = parts.map(worldPoints)
+        let flats = parts.indices.map { index in
+            index < kept.count ? flatVertices(faces: MeshHoleFill.uint32s(parts[index].faces), world: worlds[index], kept: kept[index]) : [Bool](repeating: false, count: worlds[index].count)
+        }
+        var planes: [FlatPlane] = []
+        for candidate in regions(boxes: boxes) {
+            var heights: [Float] = []
+            for (index, world) in worlds.enumerated() {
+                for (vertex, point) in world.enumerated() where flats[index][vertex] && abs(point.y - candidate.guess) < snapSearchM && contains(candidate.region, point, room: room) {
+                    heights.append(point.y)
+                }
+            }
+            guard heights.count >= snapMinPoints else { continue }
+            planes.append(FlatPlane(height: MeshPlaneFill.median(heights), region: candidate.region))
+        }
+        guard !planes.isEmpty else { return (parts, 0, 0) }
+        var result = parts
+        var snapped = 0
+        for (index, part) in parts.enumerated() {
+            var world = worlds[index]
+            var moved = [Bool](repeating: false, count: world.count)
+            for plane in planes {
+                for vertex in world.indices where flats[index][vertex] && !moved[vertex] && abs(world[vertex].y - plane.height) < snapReachM && contains(plane.region, world[vertex], room: room) {
+                    world[vertex].y = plane.height
+                    moved[vertex] = true
+                }
+            }
+            let count = moved.filter { $0 }.count
+            if count > 0 {
+                result[index] = withWorldPoints(part, world)
+                snapped += count
+            }
+        }
+        return (result, snapped, planes.count)
+    }
+
+    static func smoothEdges(world: [SIMD3<Float>], faces: [UInt32], kept: [Int], movable: [Bool], rounds: Int = edgeRounds, step: Float = edgeStep, maxMove: Float = edgeMaxMoveM) -> (world: [SIMD3<Float>], moved: Int) {
+        var count: [UInt64: Int] = [:]
+        for face in kept where face * 3 + 2 < faces.count {
+            for corner in 0..<3 {
+                let p = faces[face * 3 + corner]
+                let q = faces[face * 3 + (corner + 1) % 3]
+                count[UInt64(min(p, q)) << 32 | UInt64(max(p, q)), default: 0] += 1
+            }
+        }
+        let border = count.filter { $0.value == 1 }.keys.map { (Int($0 >> 32), Int($0 & 0xFFFF_FFFF)) }.filter { $0.0 < world.count && $0.1 < world.count }
+        guard !border.isEmpty else { return (world, 0) }
+        var degree = [Int](repeating: 0, count: world.count)
+        for (a, b) in border {
+            degree[a] += 1
+            degree[b] += 1
+        }
+        let simple = world.indices.map { degree[$0] == 2 && $0 < movable.count && movable[$0] }
+        let moving = world.indices.filter { simple[$0] }
+        guard !moving.isEmpty else { return (world, 0) }
+        let usable = border.filter { simple[$0.0] || simple[$0.1] }
+        var smoothed = world
+        for _ in 0..<rounds {
+            var total = [SIMD3<Float>](repeating: .zero, count: world.count)
+            for (a, b) in usable {
+                total[a] += smoothed[b]
+                total[b] += smoothed[a]
+            }
+            for vertex in moving {
+                let target = total[vertex] / 2
+                smoothed[vertex] += step * (target - smoothed[vertex])
+                let offset = smoothed[vertex] - world[vertex]
+                let length = simd_length(offset)
+                if length > maxMove {
+                    smoothed[vertex] = world[vertex] + offset * (maxMove / length)
+                }
+            }
+        }
+        return (smoothed, moving.count)
+    }
+
+    static func cutVertices(faces: [UInt32], before: [Int], after: [Int], vertexCount: Int) -> [Bool] {
+        let kept = Set(after)
+        var cut = [Bool](repeating: false, count: vertexCount)
+        for face in before where !kept.contains(face) && face * 3 + 2 < faces.count {
+            for corner in 0..<3 {
+                let vertex = Int(faces[face * 3 + corner])
+                if vertex < vertexCount { cut[vertex] = true }
+            }
+        }
+        return cut
     }
 
     static func spurKeep(faces: [UInt32], kept: [Int], rounds: Int = spurRounds, minimum: Int = spurMinNeighbours) -> [Int] {

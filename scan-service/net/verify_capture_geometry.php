@@ -149,7 +149,11 @@ foreach (['property_id', 'unit_id', 'organisation_id'] as $missingField) {
     ];
     unset($payload[$missingField]);
     [$status, ] = net_http_json('POST', "$baseUrl/scan-sessions", $payload);
-    check("session creation rejected when $missingField is missing", $status === 422, "got HTTP $status");
+    if ($missingField === 'property_id') {
+        check("session creation rejected when $missingField is missing", $status === 422, "got HTTP $status");
+    } else {
+        check("session creation allowed when the optional $missingField is missing", $status === 201, "got HTTP $status");
+    }
 }
 
 echo "\n" . count($failures) . " failure(s) out of $checks check(s).\n";
