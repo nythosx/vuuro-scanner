@@ -10,6 +10,14 @@ final class MeshViewerStatusTests: XCTestCase {
         XCTAssertFalse(parts.body.isEmpty)
     }
 
+    func testKeptComputerWalkthroughIsACalmNoteWithATitle() {
+        let parts = MeshViewerStatus.split(MeshViewerStatus.computerModelKeptNote)
+        XCTAssertEqual(parts.title, "Web tour keeps the computer's 3D")
+        XCTAssertFalse(parts.later)
+        XCTAssertFalse(parts.body.hasPrefix("Web tour keeps"))
+        XCTAssertFalse(parts.body.contains("Could not"))
+    }
+
     func testAnotherMessageStaysAsItIs() {
         let parts = MeshViewerStatus.split("This capture has no frame photos to color the mesh with.")
         XCTAssertNil(parts.title)

@@ -20,20 +20,21 @@ enum FacingWallHide {
     static let offWallRank: Float = 100
 
     static func owners(of corners: [SIMD3<Float>], classId: UInt8, slabs: [Slab]) -> [Int] {
-        var onWalls: [Int] = []
+        var onWalls: [(index: Int, distance: Float)] = []
         var nearest: (index: Int, distance: Float)?
         for (index, slab) in slabs.enumerated() {
             guard let distance = slab.distance(corners, classId: classId) else { continue }
             if distance < offWallRank {
-                onWalls.append(index)
+                onWalls.append((index, distance))
             } else if nearest.map({ distance < $0.distance }) ?? true {
                 nearest = (index, distance)
             }
         }
-        if !onWalls.isEmpty {
-            return onWalls
+        guard let closest = onWalls.min(by: { $0.distance < $1.distance }) else {
+            return nearest.map { [$0.index] } ?? []
         }
-        return nearest.map { [$0.index] } ?? []
+        let side = slabs[closest.index].inward
+        return onWalls.filter { simd_dot(slabs[$0.index].inward, side) > -onWallDot }.map { $0.index }
     }
 
     static func isWallPart(_ classId: UInt8) -> Bool {

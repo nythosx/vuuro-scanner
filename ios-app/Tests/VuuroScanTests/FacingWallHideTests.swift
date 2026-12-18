@@ -147,6 +147,43 @@ final class FacingWallHideTests: XCTestCase {
         hider.clear()
     }
 
+    private func twoRooms() -> [LidarRoomBox] {
+        let identity: [Float] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        let first: [[Float]] = [[0, 0, 0], [4, 0, 0], [4, 0, 3], [0, 0, 3]]
+        let second: [[Float]] = [[0, 0, 3.15], [4, 0, 3.15], [4, 0, 6.15], [0, 0, 6.15]]
+        return [
+            LidarRoomBox(kind: "floor", category: "floor", transform: identity, dimensions: [4, 0, 3], corners: first),
+            LidarRoomBox(kind: "floor", category: "floor", transform: identity, dimensions: [4, 0, 3], corners: second),
+            LidarRoomBox(kind: "wall", category: "wall", transform: identity, dimensions: [4, 2.5, 0])
+        ]
+    }
+
+    func testWallSharedByTwoRoomsStaysVisibleFromEachRoom() throws {
+        let slabs = FacingWallHide.slabs(from: twoRooms())
+        XCTAssertEqual(slabs.count, 8)
+        let firstBack = try XCTUnwrap(slabs.firstIndex { abs($0.mid.y - 3) < 1e-4 })
+        let secondFront = try XCTUnwrap(slabs.firstIndex { abs($0.mid.y - 3.15) < 1e-4 })
+        let firstFace: [SIMD3<Float>] = [SIMD3(1, 0.5, 2.98), SIMD3(2, 0.5, 2.98), SIMD3(1, 1.5, 2.98)]
+        let secondFace: [SIMD3<Float>] = [SIMD3(1, 0.5, 3.17), SIMD3(2, 0.5, 3.17), SIMD3(1, 1.5, 3.17)]
+        for classId in [UInt8(0), DepthMeshFusion.wallClass] {
+            XCTAssertEqual(FacingWallHide.owners(of: firstFace, classId: classId, slabs: slabs), [firstBack])
+            XCTAssertEqual(FacingWallHide.owners(of: secondFace, classId: classId, slabs: slabs), [secondFront])
+        }
+
+        let firstNode = SCNNode()
+        let secondNode = SCNNode()
+        let hider = FacingWallHider()
+        hider.set([([slabs[firstBack]], firstNode), ([slabs[secondFront]], secondNode)])
+        hider.setEnabled(true)
+        hider.update(camera: SIMD3(2, 1.5, 1.5))
+        XCTAssertFalse(firstNode.isHidden)
+        XCTAssertTrue(secondNode.isHidden)
+        hider.update(camera: SIMD3(2, 1.5, 4.6))
+        XCTAssertTrue(firstNode.isHidden)
+        XCTAssertFalse(secondNode.isHidden)
+        hider.clear()
+    }
+
     func testNoFloorOutlineMeansNothingIsHidden() {
         let boxes = room().filter { $0.kind != "floor" }
         XCTAssertTrue(FacingWallHide.slabs(from: boxes).isEmpty)

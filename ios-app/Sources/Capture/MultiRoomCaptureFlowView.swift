@@ -20,6 +20,7 @@ struct MultiRoomCaptureFlowView: View {
     @State private var pauseAfterRoom = false
     @State private var pausedByUser = false
     @State private var phoneHot = false
+    @State private var phoneCritical = false
     @State private var isFinishingUnit = false
     @State private var isDegenerateCapture = false
     @State private var showFinishConfirmation = false
@@ -298,6 +299,7 @@ struct MultiRoomCaptureFlowView: View {
                                 if LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState) {
                                     DiagnosticsLog.shared.record("Rescan held: the phone is \(LidarHeatPlan.name(ProcessInfo.processInfo.thermalState.rawValue))", category: .state)
                                     phoneHot = true
+                                    phoneCritical = LidarHeatPlan.endsRoom(ProcessInfo.processInfo.thermalState)
                                     waitingToCool = true
                                 } else {
                                     coordinator.start()
@@ -339,10 +341,14 @@ struct MultiRoomCaptureFlowView: View {
                         resolutionOverlay {
                             CoolDownStepView(
                                 hot: phoneHot,
+                                critical: phoneCritical,
                                 pausedByUser: pausedByUser,
                                 camera: coordinator.cameraPause,
                                 warning: coordinator.pauseWarning,
                                 onNextRoom: {
+                                    if phoneHot {
+                                        DiagnosticsLog.shared.record("Carried on while the phone is \(LidarHeatPlan.name(ProcessInfo.processInfo.thermalState.rawValue))", category: .state)
+                                    }
                                     if coordinator.cameraPause == .paused || coordinator.cameraPause == .lost {
                                         coordinator.resumeCamera()
                                         return
@@ -352,7 +358,11 @@ struct MultiRoomCaptureFlowView: View {
                                     DiagnosticsLog.shared.record("Next room started after the pause", category: .state)
                                     startNextRoom()
                                 },
+                                onStopFinding: {
+                                    coordinator.stopFinding()
+                                },
                                 onFinishUnit: {
+                                    coordinator.stopFinding()
                                     waitingToCool = false
                                     pausedByUser = false
                                     pendingFinishUnit = true
@@ -427,6 +437,7 @@ struct MultiRoomCaptureFlowView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification).receive(on: RunLoop.main)) { _ in
             phoneHot = LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState)
+            phoneCritical = LidarHeatPlan.endsRoom(ProcessInfo.processInfo.thermalState)
         }
         .task(id: didRequestStopRoom) {
             guard didRequestStopRoom else { return }
@@ -1114,7 +1125,7 @@ struct MultiRoomCaptureFlowView: View {
             HStack {
                 ScanHowToChip { showHowToScan = true }
                     .accessibilityIdentifier("multiCapture.howToScan")
-                if testerTools {
+                if testerTools && TesterToolsSettings.isAvailable {
                     ScanMarkChip {
                         VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved. Try again."))
                     }
@@ -1469,6 +1480,7 @@ struct MultiRoomCaptureFlowView: View {
             pausedByUser = pauseAfterRoom
             pauseAfterRoom = false
             phoneHot = LidarHeatPlan.isHot(ProcessInfo.processInfo.thermalState)
+            phoneCritical = LidarHeatPlan.endsRoom(ProcessInfo.processInfo.thermalState)
             waitingToCool = true
             let scan = (existingSession ?? preUploadedSession?.session ?? earlyPlan?.session).map { (sessionId: $0.id, groupId: captureGroupId) }
             Task { await coordinator.pauseCamera(keepFor: scan) }
@@ -2151,14 +2163,20 @@ struct PartialRoomChoiceView: View {
 
 struct CoolDownStepView: View {
     let hot: Bool
+    let critical: Bool
     let pausedByUser: Bool
     let camera: MultiRoomCaptureCoordinator.CameraPause
     let warning: PauseReturnCheck.Warning?
     let onNextRoom: () -> Void
+    let onStopFinding: () -> Void
     let onFinishUnit: () -> Void
 
     private var busy: Bool {
         camera == .saving || camera == .finding || camera == .found
+    }
+
+    private var canLeave: Bool {
+        camera != .found
     }
 
     private var title: String {
@@ -2175,13 +2193,13 @@ struct CoolDownStepView: View {
             return vuuroLocalized("The app could not find where you were. Go back to where you paused, turn the lights on like before, point at the same wall and try again, or finish the unit now.")
         case .paused:
             return hot
-                ? vuuroLocalized("The camera is off so the phone cools faster. Remember where you are standing now. Keep the app open, locking the screen is fine. Keep the lights as they are now. Once the phone has cooled down, come back here, point at the same wall and tap Scan next room. Your rooms so far are kept.")
+                ? vuuroLocalized("The camera is off so the phone cools faster. Remember where you are standing now. Keep the app open, locking the screen is fine. Keep the lights as they are now. It is best to wait until the phone has cooled down, but you can carry on now: point at the same wall and tap Scan next room. Your rooms so far are kept.")
                 : vuuroLocalized("The camera is off. Remember where you are standing now. Keep the app open, locking the screen is fine. Keep the lights as they are now. When you are ready, come back here, point at the same wall and tap Scan next room. Your rooms so far are kept.")
         case .running where pausedByUser && !hot:
             return vuuroLocalized("The camera stays on because the app has not seen enough of this place yet to find it again. Tap Scan next room when you are ready.")
         case .running:
             return hot
-                ? vuuroLocalized("The phone is hot. The next room can start once it has cooled down. Your rooms so far are kept.")
+                ? vuuroLocalized("The phone is hot. It is best to wait until it has cooled down, but you can scan the next room now. Your rooms so far are kept.")
                 : vuuroLocalized("The phone has cooled down. You can scan the next room.")
         }
     }
@@ -2221,10 +2239,21 @@ struct CoolDownStepView: View {
             Button(vuuroLocalized(camera == .lost ? "Try again" : "Scan next room"), action: onNextRoom)
                 .accessibilityIdentifier("coolDown.nextRoom")
                 .buttonStyle(.borderedProminent)
-                .disabled(hot || busy)
+                .disabled(busy || critical)
+            if critical {
+                Text(vuuroLocalized("The phone is too hot to scan now. Wait a few minutes, or finish the unit now."))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("coolDown.tooHot")
+            }
+            if camera == .finding {
+                Button(vuuroLocalized("Stop looking"), action: onStopFinding)
+                    .accessibilityIdentifier("coolDown.stopFinding")
+            }
             Button("Finish the unit now", action: onFinishUnit)
                 .accessibilityIdentifier("coolDown.finishUnit")
-                .disabled(busy)
+                .disabled(!canLeave)
         }
         .padding()
     }

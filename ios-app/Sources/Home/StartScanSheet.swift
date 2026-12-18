@@ -25,6 +25,7 @@ struct StartScanSheet: View {
     @State private var previouslyUsedUnitIds: [String] = []
     @State private var previouslyUsedOrganisationIds: [String] = []
     @State private var showHowToScan = false
+    @State private var showMoreOptions = false
 
     private let client = ScanServiceClient()
 
@@ -182,23 +183,6 @@ struct StartScanSheet: View {
                         floor = picked
                     }
 
-                    VuuroSectionLabel(text: "Purpose")
-
-                    VuuroInputGroup {
-                        VuuroInputRow(leadingIcon: "list.clipboard", showsDivider: false) {
-                            Picker("", selection: $purpose) {
-                                ForEach(ScanPurpose.allCases) { p in
-                                    Text(p.displayName).tag(p)
-                                }
-                            }
-                            .accessibilityIdentifier("startScan.purpose")
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .tint(VuuroColor.textPrimary)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-
                     VuuroSectionLabel(text: "Occupancy")
 
                     VuuroInputGroup {
@@ -230,25 +214,63 @@ struct StartScanSheet: View {
                     }
                     .padding(.horizontal, 20)
 
-                    VuuroSectionLabel(text: "Preferences")
-
-                    VuuroInputGroup {
-                        VuuroInputRow(
-                            leadingIcon: "wand.and.stars",
-                            label: "Guess room type while scanning",
-                            showsDivider: false
-                        ) {
-                            Toggle("", isOn: $roomTypeGuessEnabled)
-                                .accessibilityIdentifier("startScan.roomTypeGuess")
-                                .labelsHidden()
-                                .tint(VuuroColor.lime)
-                                .onChange(of: roomTypeGuessEnabled) { _, newValue in
-                                    RoomTypeGuessSettings.isEnabled = newValue
-                                }
+                    Button {
+                        showMoreOptions.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(vuuroLocalized("More options"))
+                                .font(.system(size: 14, weight: .semibold))
+                            Image(systemName: showMoreOptions ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 12, weight: .semibold))
+                            Spacer()
                         }
+                        .foregroundStyle(VuuroColor.textSecondary)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 20)
+                        .padding(.bottom, 4)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 8)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("startScan.moreOptions")
+
+                    if showMoreOptions {
+                        VuuroSectionLabel(text: "Purpose")
+
+                        VuuroInputGroup {
+                            VuuroInputRow(leadingIcon: "list.clipboard", showsDivider: false) {
+                                Picker("", selection: $purpose) {
+                                    ForEach(ScanPurpose.allCases) { p in
+                                        Text(p.displayName).tag(p)
+                                    }
+                                }
+                                .accessibilityIdentifier("startScan.purpose")
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .tint(VuuroColor.textPrimary)
+                            }
+                        }
+                        .padding(.horizontal, 20)
+
+                        VuuroSectionLabel(text: "Preferences")
+
+                        VuuroInputGroup {
+                            VuuroInputRow(
+                                leadingIcon: "wand.and.stars",
+                                label: "Guess room type while scanning",
+                                showsDivider: false
+                            ) {
+                                Toggle("", isOn: $roomTypeGuessEnabled)
+                                    .accessibilityIdentifier("startScan.roomTypeGuess")
+                                    .labelsHidden()
+                                    .tint(VuuroColor.lime)
+                                    .onChange(of: roomTypeGuessEnabled) { _, newValue in
+                                        RoomTypeGuessSettings.isEnabled = newValue
+                                    }
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
+                    }
 
                     if let healthCheckError {
                         ErrorCodeView(error: healthCheckError)
@@ -357,18 +379,26 @@ struct StartScanSheet: View {
 
     private func loadPreviouslyUsedValues() {
         Task { @MainActor in
-            let (p, u, o) = await Task.detached(priority: .userInitiated) {
+            let (p, u, o, lastOrganisation) = await Task.detached(priority: .userInitiated) {
                 let entries = ScanHistoryStore.shared.all()
                 return (
                     Self.recentDistinctValues(\.propertyId, in: entries),
                     Self.recentDistinctValues(\.unitId, in: entries),
-                    Self.recentDistinctValues(\.organisationId, in: entries)
+                    Self.recentDistinctValues(\.organisationId, in: entries),
+                    Self.lastUsed(\.organisationId, in: entries)
                 )
             }.value
             previouslyUsedPropertyIds = p
             previouslyUsedUnitIds = u
             previouslyUsedOrganisationIds = o
+            if organisationId.isEmpty, let lastOrganisation {
+                organisationId = lastOrganisation
+            }
         }
+    }
+
+    nonisolated static func lastUsed(_ keyPath: KeyPath<ScanHistoryEntry, String>, in entries: [ScanHistoryEntry]) -> String? {
+        entries.last { !$0[keyPath: keyPath].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?[keyPath: keyPath]
     }
 
     nonisolated private static func recentDistinctValues(

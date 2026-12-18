@@ -317,6 +317,17 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         }
     }
 
+    func stopFinding() {
+        guard cameraPause == .finding else { return }
+        cameraFindTask?.cancel()
+        cameraFindTask = nil
+        arSession.pause()
+        UIApplication.shared.isIdleTimerDisabled = false
+        pauseWarning = nil
+        cameraPause = .lost
+        DiagnosticsLog.shared.record("Looking for the place after the pause stopped by the user", category: .state)
+    }
+
     func cameraFoundHandled() {
         guard cameraPause == .found else { return }
         cameraPause = .running

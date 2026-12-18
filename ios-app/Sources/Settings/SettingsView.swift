@@ -83,22 +83,24 @@ struct SettingsView: View {
                         VuuroInputRow(
                             leadingIcon: "photo",
                             label: vuuroLocalized("12 MP photos when the phone is steady"),
-                            showsDivider: true
+                            showsDivider: TesterToolsSettings.isAvailable
                         ) {
                             Toggle("", isOn: $highResPhotos)
                                 .accessibilityIdentifier("settings.highResPhotos")
                                 .labelsHidden()
                                 .tint(VuuroColor.lime)
                         }
-                        VuuroInputRow(
-                            leadingIcon: "flag",
-                            label: vuuroLocalized("Tester tools: Mark moment while scanning"),
-                            showsDivider: false
-                        ) {
-                            Toggle("", isOn: $testerTools)
-                                .accessibilityIdentifier("settings.testerTools")
-                                .labelsHidden()
-                                .tint(VuuroColor.lime)
+                        if TesterToolsSettings.isAvailable {
+                            VuuroInputRow(
+                                leadingIcon: "flag",
+                                label: vuuroLocalized("Tester tools: Mark moment while scanning"),
+                                showsDivider: false
+                            ) {
+                                Toggle("", isOn: $testerTools)
+                                    .accessibilityIdentifier("settings.testerTools")
+                                    .labelsHidden()
+                                    .tint(VuuroColor.lime)
+                            }
                         }
                     }
                     .padding(.horizontal, 20)
@@ -144,29 +146,31 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 24)
 
-                    VuuroSectionLabel(text: "Photo view, for testing")
-                    VuuroInputGroup {
-                        VuuroInputRow(leadingIcon: "square.dashed", showsDivider: false) {
-                            Picker("Hole fix", selection: $holeFixRaw) {
-                                ForEach(PhotoHoleFix.allCases) { fix in
-                                    Text(vuuroLocalized(fix.title)).tag(fix.rawValue)
+                    if TesterToolsSettings.isAvailable {
+                        VuuroSectionLabel(text: "Photo view, for testing")
+                        VuuroInputGroup {
+                            VuuroInputRow(leadingIcon: "square.dashed", showsDivider: false) {
+                                Picker("Hole fix", selection: $holeFixRaw) {
+                                    ForEach(PhotoHoleFix.allCases) { fix in
+                                        Text(vuuroLocalized(fix.title)).tag(fix.rawValue)
+                                    }
+                                }
+                                .accessibilityIdentifier("settings.photoHoleFix")
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .tint(VuuroColor.textPrimary)
+                                .onChange(of: holeFixRaw) { _, newValue in
+                                    holeFixNote = PhotoHoleFixSettings.mode(newValue)
                                 }
                             }
-                            .accessibilityIdentifier("settings.photoHoleFix")
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .tint(VuuroColor.textPrimary)
-                            .onChange(of: holeFixRaw) { _, newValue in
-                                holeFixNote = PhotoHoleFixSettings.mode(newValue)
-                            }
                         }
+                        .padding(.horizontal, 20)
+                        Text(vuuroLocalized("How the Photo view fills white patches. It applies the next time you open the Photo view."))
+                            .font(.system(size: 13))
+                            .foregroundStyle(VuuroColor.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 24)
                     }
-                    .padding(.horizontal, 20)
-                    Text(vuuroLocalized("How the Photo view fills white patches. It applies the next time you open the Photo view."))
-                        .font(.system(size: 13))
-                        .foregroundStyle(VuuroColor.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 24)
 
                     VuuroSectionLabel(text: "Walk-through")
                     VuuroInputGroup {

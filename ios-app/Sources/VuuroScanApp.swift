@@ -796,7 +796,7 @@ private struct RoomCaptureFlowStep: View {
             HStack {
                 ScanHowToChip { showHowToScan = true }
                     .accessibilityIdentifier("capture.howToScan")
-                if testerTools {
+                if testerTools && TesterToolsSettings.isAvailable {
                     ScanMarkChip {
                         VuuroToast.shared.show(vuuroLocalized(coordinator.lidarRecorder.markMoment() ? "Moment marked" : "Moment not saved. Try again."))
                     }

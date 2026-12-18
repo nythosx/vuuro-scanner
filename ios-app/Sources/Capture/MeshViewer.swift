@@ -568,6 +568,7 @@ struct MeshViewer: View {
     static let freedForSendNote = "The Photo view was closed to free memory. Sending the 3D model now."
     static let freeMemoryPollNanoseconds: UInt64 = 250_000_000
     static let freeMemoryPolls = 12
+    static let computerModelKeptCode = "computer_model_kept"
     static let alreadySendingNote = "3D builds later. This capture is already being sent. The status bar shows when it is sent."
     static let holeFillName = "View 3D mesh"
     static let photoReleasedText = "The Photo view was closed when the app went to the background, to free memory. Tap Photo to build it again."
@@ -980,6 +981,9 @@ struct MeshViewer: View {
                     DiagnosticsLog.shared.record("Web 3D model sent for scan \(sessionId): \(info.bytes) bytes, \(model.triangles) triangles", category: .state)
                 } catch is CancellationError {
                     sendError = "Sending the 3D model was stopped."
+                } catch let error as ScanServiceError where error.serverCode == Self.computerModelKeptCode {
+                    sendNote = MeshViewerStatus.computerModelKeptNote
+                    DiagnosticsLog.shared.record("Web 3D model not sent for scan \(sessionId): the computer walkthrough is kept", category: .state)
                 } catch {
                     sendError = "Could not send the 3D model: \(error.localizedDescription)"
                     DiagnosticsLog.shared.record("Web 3D model not sent: \(error.localizedDescription)", category: .error)
@@ -1761,12 +1765,16 @@ enum MeshSceneBuilder {
 }
 
 enum MeshViewerStatus {
+    static let computerModelKept = "Web tour keeps the computer's 3D."
+    static let computerModelKeptNote = computerModelKept + " This scan's walkthrough was already built on the computer from all its photos, which is sharper than the model built on the phone, so the phone's model was not sent. Nothing needs to be done."
+
     static func split(_ text: String) -> (title: String?, body: String, later: Bool) {
-        let later = HeavyBuildGuard.later
-        guard text.hasPrefix(later) else { return (nil, text, false) }
-        let rest = text.dropFirst(later.count).trimmingCharacters(in: .whitespaces)
-        let title = later.hasSuffix(".") ? String(later.dropLast()) : later
-        return (title, rest.isEmpty ? text : rest, true)
+        for (prefix, later) in [(HeavyBuildGuard.later, true), (computerModelKept, false)] where text.hasPrefix(prefix) {
+            let rest = text.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            let title = prefix.hasSuffix(".") ? String(prefix.dropLast()) : prefix
+            return (title, rest.isEmpty ? text : rest, later)
+        }
+        return (nil, text, false)
     }
 }
 
