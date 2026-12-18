@@ -450,11 +450,22 @@ final class MeshPhotoTexturerTests: XCTestCase {
 
     func testSeamShadeSpreadsAcrossTheWholePatchNotJustTheEdge() {
         let count = 22
-        let neighbours: [[Int32]] = (0..<count).map { node in
-            [node - 1, node + 1].filter { $0 >= 0 && $0 < count }.map { Int32($0) }
+        var neighbours: [[Int32]] = []
+        var fixed: [Bool] = []
+        for node in 0..<count {
+            var around: [Int32] = []
+            if node > 0 {
+                around.append(Int32(node - 1))
+            }
+            if node < count - 1 {
+                around.append(Int32(node + 1))
+            }
+            neighbours.append(around)
+            fixed.append(node == 0 || node == count - 1)
         }
-        let fixed = (0..<count).map { $0 == 0 || $0 == count - 1 }
-        var value = fixed.map { $0 ? SIMD3<Float>(repeating: 0.3) : SIMD3<Float>.zero }
+        var value: [SIMD3<Float>] = fixed.map { isFixed -> SIMD3<Float> in
+            isFixed ? SIMD3<Float>(repeating: 0.3) : SIMD3<Float>(repeating: 0)
+        }
         MeshPhotoTexturer.spreadSeams(&value, fixed: fixed, neighbours: neighbours)
         XCTAssertEqual(value[0].x, 0.3, accuracy: 0.0001)
         XCTAssertGreaterThan(value[count / 2].x, 0.25)
