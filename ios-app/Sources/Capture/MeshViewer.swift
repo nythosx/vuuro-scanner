@@ -1507,9 +1507,69 @@ enum MeshSceneBuilder {
                 }
             }
             let fillIndex = holeFillFaces > 0 ? raw.count - 1 : nil
+            var planeFillFaces = 0
+            let scanned = index.source != DepthMeshFusion.identifier
+            let roomBoxes = scanned ? DepthMeshFusion.loadBoxes(captureURL: captureURL).boxes : []
             let roofFloors = MeshRoofSlope.floorLevels(raw)
             let centroids = raw.map(MeshLoosePieces.worldCentroids)
             let loose = MeshLoosePieces.keptFaces(centroids: centroids)
+            var cleaned = loose.kept
+            if scanned {
+                let started = Date()
+                let room = MeshCleanup.Room(boxes: roomBoxes)
+                var removed = MeshCleanup.Removed()
+                for position in raw.indices where position != fillIndex && position < cleaned.count {
+                    let result = MeshCleanup.keep(raw[position], kept: cleaned[position], room: room)
+                    cleaned[position] = result.kept
+                    removed.belowFloor += result.removed.belowFloor
+                    removed.outwardWall += result.removed.outwardWall
+                    removed.fragments += result.removed.fragments
+                    removed.spurs += result.removed.spurs
+                }
+                DiagnosticsLog.shared.record("Mesh cleanup: \(removed.belowFloor) triangles below the floor, \(removed.outwardWall) wall triangles facing out of the room, \(removed.fragments) in pieces under 0.3 m² and \(removed.spurs) in thin spurs left out, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
+            }
+            if scanned, !raw.isEmpty {
+                let started = Date()
+                var points: [SIMD3<Float>] = []
+                var below: [SIMD3<Float>] = []
+                for (position, part) in raw.enumerated() {
+                    let floats = MeshHoleFill.floats(part.vertices)
+                    let faces = MeshHoleFill.uint32s(part.faces)
+                    let count = min(part.vertexCount, floats.count / 3)
+                    var world: [SIMD3<Float>] = []
+                    world.reserveCapacity(count)
+                    for vertex in 0..<count {
+                        let moved = part.transform * SIMD4<Float>(floats[vertex * 3], floats[vertex * 3 + 1], floats[vertex * 3 + 2], 1)
+                        world.append(SIMD3<Float>(moved.x, moved.y, moved.z))
+                    }
+                    below.append(contentsOf: world)
+                    var used = [Bool](repeating: false, count: count)
+                    for face in (position < cleaned.count ? cleaned[position] : []) {
+                        for corner in 0..<3 where face * 3 + corner < faces.count {
+                            let vertex = Int(faces[face * 3 + corner])
+                            if vertex < count { used[vertex] = true }
+                        }
+                    }
+                    for vertex in 0..<count where used[vertex] {
+                        points.append(world[vertex])
+                    }
+                }
+                let planes = MeshPlaneFill.fill(points: points, boxes: roomBoxes, below: below)
+                if let piece = planes.piece {
+                    raw.append(MeshRawPart(
+                        vertices: piece.vertices.withUnsafeBufferPointer { Data(buffer: $0) },
+                        vertexCount: piece.vertexCount,
+                        normals: piece.normals.count == piece.vertices.count ? piece.normals.withUnsafeBufferPointer { Data(buffer: $0) } : nil,
+                        faces: piece.faces.withUnsafeBufferPointer { Data(buffer: $0) },
+                        faceCount: piece.faceCount,
+                        classes: Data(piece.classes),
+                        transform: matrix_identity_float4x4
+                    ))
+                    cleaned.append(Array(0..<piece.faceCount))
+                    planeFillFaces = piece.faceCount
+                }
+                DiagnosticsLog.shared.record("Mesh planes: \(planes.floorCells) floor cells and \(planes.wallCells) wall cells on \(planes.walls) walls filled, \(planeFillFaces) triangles, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
+            }
             let scene = SCNScene()
             var triangles = 0
             var parts: [MeshPart] = []
@@ -1517,8 +1577,8 @@ enum MeshSceneBuilder {
             var upper = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
             var boxes: [WeightedBox] = []
             var looseFaces = 0
-            for (position, (whole, kept)) in zip(raw, loose.kept).enumerated() {
-                looseFaces += whole.faceCount - kept.count
+            for (position, (whole, kept)) in zip(raw, cleaned).enumerated() {
+                looseFaces += whole.faceCount - (position < loose.kept.count ? loose.kept[position].count : kept.count)
                 if position == fillIndex { holeFillFaces = kept.count }
                 guard !kept.isEmpty else { continue }
                 var part = MeshLoosePieces.compact(whole, kept: kept)

@@ -9,7 +9,8 @@ struct RoomPhotoCaptureOverlay: View {
     @AppStorage("photoTour.onboardingSeenForScan.v3") private var onboardingSeenForScan = ""
     @AppStorage("photoTour.standIntroSeen.v1") private var standIntroSeen = false
     @State private var showStandIntro = false
-    @AppStorage("walkthroughCaptureEnabled") private var walkthroughCaptureEnabled = false
+    @AppStorage(WalkthroughSettings.key) private var walkthroughStored = false
+    private var walkthroughCaptureEnabled: Bool { WalkthroughSettings.isOn(walkthroughStored) }
     @State private var showOnboarding = false
     @State private var showSkipConfirmation = false
     @State private var showFinishAnywayAlert = false

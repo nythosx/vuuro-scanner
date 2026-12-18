@@ -14,8 +14,26 @@ enum TesterToolsSettings {
     }
 }
 
+enum WalkthroughSettings {
+    static let key = "walkthroughCaptureEnabled"
+
+    static var isAvailable: Bool {
+        !BuildChannel.isStore
+    }
+
+    static func isOn(_ stored: Bool) -> Bool {
+        isAvailable && stored
+    }
+}
+
 enum BuildChannel {
-    static let isStore: Bool = isStore(debug: isDebug, receiptName: Bundle.main.appStoreReceiptURL?.lastPathComponent)
+    static var isStore: Bool {
+        #if APP_STORE
+        return true
+        #else
+        return false
+        #endif
+    }
 
     static var isDebug: Bool {
         #if DEBUG
@@ -23,9 +41,5 @@ enum BuildChannel {
         #else
         return false
         #endif
-    }
-
-    static func isStore(debug: Bool, receiptName: String?) -> Bool {
-        !debug && receiptName != "sandboxReceipt"
     }
 }

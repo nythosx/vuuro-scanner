@@ -77,7 +77,8 @@ struct MultiRoomCaptureFlowView: View {
     @State private var otherWalkthrough: WalkthroughState?
     @State private var showOtherWalkthroughPrompt = false
     @State private var photoCaptureContext: PhotoCaptureContext?
-    @AppStorage("walkthroughCaptureEnabled") private var walkthroughCaptureEnabled = false
+    @AppStorage(WalkthroughSettings.key) private var walkthroughStored = false
+    private var walkthroughCaptureEnabled: Bool { WalkthroughSettings.isOn(walkthroughStored) }
     @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom = PhotoTourSettings.afterRoomDefault
     @AppStorage(TesterToolsSettings.key) private var testerTools = TesterToolsSettings.defaultValue
     @Environment(\.scenePhase) private var scenePhase
@@ -500,7 +501,7 @@ struct MultiRoomCaptureFlowView: View {
                 }
                 .accessibilityIdentifier("multiCapture.discardOtherWalkthrough")
             } message: { other in
-                Text("\(other.identity.propertyId) · \(other.identity.unitId) has \(other.rooms.count) room(s) saved from an interrupted walkthrough. Starting this scan replaces them. Go back and open it from the home screen to keep them.")
+                Text("\(other.identity.placeName) has \(other.rooms.count) room(s) saved from an interrupted walkthrough. Starting this scan replaces them. Go back and open it from the home screen to keep them.")
             }
             .sheet(isPresented: $showHowToScan) {
                 ScanInstructionsView(

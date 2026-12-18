@@ -41,18 +41,13 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
         CFBundleLocalizations:
           - en
         CFBundleDevelopmentRegion: en
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.vuuro.scan
-        TARGETED_DEVICE_FAMILY: "1,2"
+        TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: ""
@@ -76,6 +71,10 @@ targets:
           if [ -f "$PLIST_PATH" ]; then
             /usr/libexec/PlistBuddy -c "Add :GitCommitSHA string $GIT_SHA" "$PLIST_PATH" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :GitCommitSHA $GIT_SHA" "$PLIST_PATH"
             /usr/libexec/PlistBuddy -c "Add :BuildTimestamp string $BUILD_TIME" "$PLIST_PATH" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :BuildTimestamp $BUILD_TIME" "$PLIST_PATH"
+            if [ "$CONFIGURATION" = "Release" ]; then
+              /usr/libexec/PlistBuddy -c "Delete :NSLocalNetworkUsageDescription" "$PLIST_PATH" 2>/dev/null || true
+              /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity:NSAllowsLocalNetworking" "$PLIST_PATH" 2>/dev/null || true
+            fi
           fi
   VuuroScanTests:
     type: bundle.unit-test

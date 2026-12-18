@@ -91,7 +91,7 @@ final class FloorPlanPdfRenderer
         $pageObjNums = [];
         $nextObjNum = $italicFontObjNum + 1;
         $totalPages = count($imagePages) + count($textPages);
-        $footerLabel = "{$floorPlan['property_id']} - {$floorPlan['unit_id']}";
+        $footerLabel = implode(' - ', array_filter([(string) $floorPlan['property_id'], (string) $floorPlan['unit_id']], static fn (string $part): bool => trim($part) !== ''));
         $pageIndex = 0;
 
         foreach ($imagePages as $imagePage) {

@@ -567,7 +567,7 @@ struct ScanHistoryView: View {
         }
         let source = ShareCodeItemSource(
             code: code,
-            subject: "Vuuro Scan access: \(entry.propertyId) / \(entry.unitId)",
+            subject: "Vuuro Scan access: \([entry.propertyId, entry.unitId].filter { !$0.isEmpty }.joined(separator: " / "))",
             messageBody: "In Vuuro Scan, open History → Actions → \"Add a shared scan\" and paste this message or the code below to get full access to this scan: view, export, add rooms or floors to continue the walk, and delete. Only share it with someone you trust."
         )
         ShareSheetPresenter.present(items: [source])
@@ -1149,7 +1149,7 @@ private struct HistoryCard: View {
         if let nickname = entry.nickname, !nickname.isEmpty {
             return nickname
         }
-        return "\(entry.propertyId) · \(entry.unitId)"
+        return ScanIdentity.placeName(property: entry.propertyId, unit: entry.unitId)
     }
 
     private var metaLine: String {

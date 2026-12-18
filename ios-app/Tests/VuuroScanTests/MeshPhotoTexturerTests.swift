@@ -182,6 +182,17 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertEqual(far / near, 4, accuracy: 0.1)
     }
 
+    func testAPhotoWhoseColourDoesNotMatchTheOthersIsAnOutlier() {
+        let wall = SIMD3<Float>(0.8, 0.8, 0.75)
+        let flags = MeshPhotoTexturer.outlierFlags([wall, wall * 1.05, SIMD3<Float>(0.2, 0.15, 0.1), wall * 0.97, nil])
+        XCTAssertEqual(flags, [false, false, true, false, false])
+    }
+
+    func testOutlierCheckNeedsThreePhotos() {
+        XCTAssertEqual(MeshPhotoTexturer.outlierFlags([SIMD3<Float>(0.8, 0.8, 0.8), SIMD3<Float>(0.1, 0.1, 0.1)]), [false, false])
+        XCTAssertEqual(MeshPhotoTexturer.outlierFlags([SIMD3<Float>(0.8, 0.8, 0.8), nil, nil]), [false, false, false])
+    }
+
     func testPhotoLimitFollowsTheMeshAndTheMemory() {
         XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 1000, available: 0), MeshPhotoTexturer.minTextures)
         XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 0), 80)
@@ -189,9 +200,7 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 4_000 * 1_048_576), 80)
         XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 1360 * 1_048_576), 40)
         XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 300 * 1_048_576), 1)
-        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 4_000 * 1_048_576, thermal: .fair), 40)
-        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 300 * 1_048_576, thermal: .fair), 1)
-        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 400_000, available: 4_000 * 1_048_576, thermal: .nominal), 80)
+        XCTAssertEqual(MeshPhotoTexturer.textureLimit(faces: 331_444, available: 2_777 * 1_048_576), 66)
     }
 
     func testStreamingLimitIgnoresTheMemory() {
@@ -326,6 +335,10 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertTrue(PhotoHoleFix.neighbourThin.removesSlivers)
         XCTAssertFalse(PhotoHoleFix.neighbourThin.fillsColour)
         XCTAssertTrue(PhotoHoleFix.neighbourThinColour.fillsColour)
+        XCTAssertFalse(PhotoHoleFix.computerLike.fillsFromNeighbours)
+        XCTAssertTrue(PhotoHoleFix.computerLike.removesSlivers)
+        XCTAssertTrue(PhotoHoleFix.computerLike.fillsColour)
+        XCTAssertEqual(PhotoHoleFixSettings.defaultMode, .computerLike)
         XCTAssertTrue(PhotoHoleFix.allCases.allSatisfy { !$0.sentence.isEmpty && !$0.title.isEmpty })
         XCTAssertEqual(PhotoHoleFixSettings.mode("nonsense"), PhotoHoleFixSettings.defaultMode)
         XCTAssertEqual(PhotoHoleFixSettings.mode("off"), .off)
@@ -788,5 +801,10 @@ final class PhotoHoleFixPipelineTests: XCTestCase {
         XCTAssertEqual(colour.holeFix, .neighbourThinColour)
         XCTAssertEqual(colour.facesThin, thin.facesThin)
         XCTAssertTrue(colour.parts.flatMap(\.groups).allSatisfy { $0.colourFill == ($0.slot < 0) })
+
+        let computer = try run(.computerLike, photo: photo)
+        XCTAssertEqual(computer.facesLoose, 0)
+        XCTAssertEqual(computer.facesThin, thin.facesThin)
+        XCTAssertTrue(computer.parts.flatMap(\.groups).allSatisfy { $0.colourFill == ($0.slot < 0) })
     }
 }

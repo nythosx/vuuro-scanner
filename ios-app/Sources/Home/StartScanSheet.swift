@@ -34,7 +34,7 @@ struct StartScanSheet: View {
     private var trimmedOrganisationId: String { organisationId.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var identityFieldsFilled: Bool {
-        !trimmedPropertyId.isEmpty && !trimmedUnitId.isEmpty && !trimmedOrganisationId.isEmpty
+        !trimmedPropertyId.isEmpty
     }
 
     private var canStartNoteOnly: Bool { identityFieldsFilled && (!occupied || consentObtained) }
@@ -132,7 +132,7 @@ struct StartScanSheet: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
-                    fieldHint("The flat or unit in the property. It shows after the property in the same places, like Keizersgracht 12 · 3B.")
+                    fieldHint("Optional. The flat or unit in the property. It shows after the property in the same places, like Keizersgracht 12 · 3B.")
 
                     if !previouslyUsedUnitIds.isEmpty {
                         VuuroChipRow(items: previouslyUsedUnitIds) { unitId = $0 }
@@ -151,7 +151,7 @@ struct StartScanSheet: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
-                    fieldHint("Your company or team. It is in the PDF and the admin, and History search finds it.")
+                    fieldHint("Optional. Your company or team. It is in the PDF and the admin, and History search finds it.")
 
                     if !previouslyUsedOrganisationIds.isEmpty {
                         VuuroChipRow(items: previouslyUsedOrganisationIds) { organisationId = $0 }
@@ -398,7 +398,7 @@ struct StartScanSheet: View {
     }
 
     nonisolated static func lastUsed(_ keyPath: KeyPath<ScanHistoryEntry, String>, in entries: [ScanHistoryEntry]) -> String? {
-        entries.last { !$0[keyPath: keyPath].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?[keyPath: keyPath]
+        entries.filter { !$0[keyPath: keyPath].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.max { $0.lastActivityAt < $1.lastActivityAt }?[keyPath: keyPath]
     }
 
     nonisolated private static func recentDistinctValues(

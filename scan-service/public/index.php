@@ -1330,7 +1330,12 @@ if ($method === 'POST' && $path === '/scan-sessions') {
             $body[$identityField] = trim($body[$identityField]);
         }
     }
-    $missing = require_fields($body, ['property_id', 'unit_id', 'organisation_id', 'purpose', 'occupied']);
+    foreach (['unit_id', 'organisation_id'] as $optionalField) {
+        if (!array_key_exists($optionalField, $body) || $body[$optionalField] === null) {
+            $body[$optionalField] = '';
+        }
+    }
+    $missing = require_fields($body, ['property_id', 'purpose', 'occupied']);
     if ($missing !== null) {
         $fieldList = implode(', ', $missing);
         respondError(422, 'missing_required_fields', "Please provide the following before starting a scan: $fieldList.", ['fields' => $missing]);
@@ -4228,7 +4233,8 @@ if ($method === 'POST' && $path === '/imported-scans') {
     }
 
     foreach (['id', 'property_id', 'unit_id', 'organisation_id', 'purpose'] as $field) {
-        if (!isset($sessionBlock[$field]) || !is_string($sessionBlock[$field]) || $sessionBlock[$field] === '') {
+        $optional = $field === 'unit_id' || $field === 'organisation_id';
+        if (!isset($sessionBlock[$field]) || !is_string($sessionBlock[$field]) || (!$optional && $sessionBlock[$field] === '')) {
             respondError(422, 'malformed_bundle', "The bundle's session.$field is missing or invalid.");
             return;
         }

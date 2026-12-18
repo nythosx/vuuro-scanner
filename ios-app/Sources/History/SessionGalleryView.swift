@@ -60,7 +60,7 @@ struct SessionGalleryView: View {
             .padding()
         }
         .background(VuuroColor.surfaceMuted)
-        .navigationTitle(entry.nickname?.isEmpty == false ? entry.nickname! : "\(entry.propertyId) · \(entry.unitId)")
+        .navigationTitle(entry.nickname?.isEmpty == false ? entry.nickname! : ScanIdentity.placeName(property: entry.propertyId, unit: entry.unitId))
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done") {

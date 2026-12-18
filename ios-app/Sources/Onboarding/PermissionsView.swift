@@ -45,7 +45,7 @@ struct PermissionsView: View {
                     VuuroHero(
                         greeting: nil,
                         title: "We need a few permissions",
-                        subtitle: "Vuuro Scan works fully offline once you allow these. Nothing is shared until you upload."
+                        subtitle: "Vuuro Scan only asks for what a scan needs. Location and photos are optional."
                     )
 
                     VuuroInputGroup {

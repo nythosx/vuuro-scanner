@@ -6,7 +6,7 @@ struct SettingsView: View {
 
     @AppStorage("darkModeEnabled") private var darkMode: Bool = false
     @AppStorage("scanExportMeasurementUnit") private var exportUnitRaw: String = MeasurementUnit.metric.rawValue
-    @AppStorage("walkthroughCaptureEnabled") private var walkthroughCaptureEnabled: Bool = false
+    @AppStorage(WalkthroughSettings.key) private var walkthroughCaptureEnabled: Bool = false
     @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom: Bool = PhotoTourSettings.afterRoomDefault
     @AppStorage(ModelQualitySettings.key) private var modelQualityRaw: String = ModelQualitySettings.defaultMode.rawValue
     @State private var roomTypeGuess = RoomTypeGuessSettings.isEnabled
@@ -172,20 +172,22 @@ struct SettingsView: View {
                             .padding(.horizontal, 24)
                     }
 
-                    VuuroSectionLabel(text: "Walk-through")
-                    VuuroInputGroup {
-                        VuuroInputRow(
-                            leadingIcon: "figure.walk",
-                            label: vuuroLocalized("Walk-through capture (beta)"),
-                            showsDivider: false
-                        ) {
-                            Toggle("", isOn: $walkthroughCaptureEnabled)
-                                .accessibilityIdentifier("settings.walkthroughCapture")
-                                .labelsHidden()
-                                .tint(VuuroColor.lime)
+                    if WalkthroughSettings.isAvailable {
+                        VuuroSectionLabel(text: "Walk-through")
+                        VuuroInputGroup {
+                            VuuroInputRow(
+                                leadingIcon: "figure.walk",
+                                label: vuuroLocalized("Walk-through capture (beta)"),
+                                showsDivider: false
+                            ) {
+                                Toggle("", isOn: $walkthroughCaptureEnabled)
+                                    .accessibilityIdentifier("settings.walkthroughCapture")
+                                    .labelsHidden()
+                                    .tint(VuuroColor.lime)
+                            }
                         }
+                        .padding(.horizontal, 20)
                     }
-                    .padding(.horizontal, 20)
 
                     VuuroSectionLabel(text: "Export")
                     VuuroInputGroup {
@@ -321,12 +323,14 @@ struct SettingsView: View {
             Text("v1.0 · \(shortCommitSHA)")
                 .font(.system(size: 13))
                 .foregroundStyle(VuuroColor.textSecondary)
-            Text("Scan Service: \(BuildInfo.scanServiceBaseURL)")
-                .font(.system(size: 12))
-                .foregroundStyle(VuuroColor.textTertiary)
-                .multilineTextAlignment(.center)
-                .textSelection(.enabled)
-                .accessibilityIdentifier("settings.scanServiceURL")
+            if !BuildChannel.isStore {
+                Text("Scan Service: \(BuildInfo.scanServiceBaseURL)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(VuuroColor.textTertiary)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("settings.scanServiceURL")
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 20)

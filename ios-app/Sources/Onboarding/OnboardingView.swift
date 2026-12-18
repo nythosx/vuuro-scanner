@@ -4,7 +4,7 @@ private struct VuuroOnboardingSlide: Identifiable {
     let id = UUID()
     let title: String
     let body: String
-    let imageURL: URL?
+    let imageName: String
     let fallbackColors: [Color]
 }
 
@@ -18,7 +18,7 @@ struct OnboardingView: View {
         VuuroOnboardingSlide(
             title: "Capture any room in minutes",
             body: "Point your iPhone, walk the room, and get a precise, shareable floor plan. No extra hardware required.",
-            imageURL: URL(string: "https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?w=1200&q=80&auto=format&fit=crop"),
+            imageName: "OnboardingRoom",
             fallbackColors: [
                 Color(red: 0.12, green: 0.11, blue: 0.10),
                 Color(red: 0.06, green: 0.06, blue: 0.07),
@@ -27,7 +27,7 @@ struct OnboardingView: View {
         VuuroOnboardingSlide(
             title: "Multi-room, one plan",
             body: "Walk through an entire unit. Vuuro Scan aligns every room into one fused floor plan automatically.",
-            imageURL: URL(string: "https://images.unsplash.com/photo-1503387762-592deb58ef4e?w=1200&q=80&auto=format&fit=crop"),
+            imageName: "OnboardingPlan",
             fallbackColors: [
                 Color(red: 0.06, green: 0.09, blue: 0.12),
                 Color(red: 0.04, green: 0.05, blue: 0.07),
@@ -36,7 +36,7 @@ struct OnboardingView: View {
         VuuroOnboardingSlide(
             title: "Ready for your workflow",
             body: "Notes, photos, and exports designed for property professionals. Full audit trails and shareable access.",
-            imageURL: URL(string: "https://images.unsplash.com/photo-1556761175-b413da4baf72?w=1200&q=80&auto=format&fit=crop"),
+            imageName: "OnboardingWork",
             fallbackColors: [
                 Color(red: 0.09, green: 0.10, blue: 0.08),
                 Color(red: 0.05, green: 0.05, blue: 0.06),
@@ -67,25 +67,16 @@ struct OnboardingView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            if let url = slides[index].imageURL {
+            if let image = UIImage(named: slides[index].imageName) {
                 Color.clear
                     .overlay {
-                        AsyncImage(url: url) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                            case .empty, .failure:
-                                Color.clear
-                            @unknown default:
-                                Color.clear
-                            }
-                        }
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
                     }
                     .frame(width: width, height: height)
                     .clipped()
-                    .id(url)
+                    .id(slides[index].imageName)
                     .transition(.opacity)
             }
             LinearGradient(

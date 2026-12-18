@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCAN_SERVICE_BASE_URL="${SCAN_SERVICE_BASE_URL:-https://scan.vuuro.com}"
 build_number="${BUILD_NUMBER:-${CI_PIPELINE_IID:-}}"
+app_store_build="${APP_STORE_BUILD:-NO}"
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 keychain="$work/testflight.keychain-db"
@@ -28,6 +29,10 @@ if [ -n "$missing" ]; then
   echo "error: the TestFlight upload needs these CI/CD variables, missing:$missing (see docs/hosting-spec.md, TestFlight step)"
   exit 1
 fi
+case "$app_store_build" in
+  YES|NO) ;;
+  *) echo "error: APP_STORE_BUILD must be YES or NO, got '$app_store_build'"; exit 1 ;;
+esac
 case "$build_number" in
   ''|*[!0-9.]*) echo "error: BUILD_NUMBER must be digits (and dots), got '$build_number'"; exit 1 ;;
 esac
@@ -72,8 +77,9 @@ umask 077
   echo "CODE_SIGN_IDENTITY = Apple Distribution"
   echo "PROVISIONING_PROFILE_SPECIFIER = $profile_uuid"
   echo "CURRENT_PROJECT_VERSION = $build_number"
+  echo "VUURO_APP_STORE_BUILD = $app_store_build"
 } > "$work/release.xcconfig"
-echo "build number $build_number, Scan Service $SCAN_SERVICE_BASE_URL"
+echo "build number $build_number, Scan Service $SCAN_SERVICE_BASE_URL, App Store build $app_store_build"
 
 xcodebuild archive \
   -project VuuroScan.xcodeproj \
@@ -102,6 +108,14 @@ if [ "$baked_commit" != "$expected_commit" ]; then
   exit 1
 fi
 echo "archive is commit $baked_commit"
+if /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$plist" > /dev/null 2>&1; then
+  echo "error: the archive still asks for local network access"
+  exit 1
+fi
+if [ "$(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$plist" | tr -d '[:space:]')" != "Array{1}" ]; then
+  echo "error: the archive is not iPhone only"
+  exit 1
+fi
 echo "archive points at $baked_url with an app key of $baked_key_length characters"
 
 printf '%s' "$ASC_KEY_P8_BASE64" | base64 --decode > "$work/asc_key.p8"

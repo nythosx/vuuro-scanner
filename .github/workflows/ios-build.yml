@@ -84,6 +84,20 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
+      - name: Build the App Store version for generic iOS device (no signing required)
+        working-directory: ios-app
+        run: |
+          xcodebuild build \
+            -project VuuroScan.xcodeproj \
+            -scheme VuuroScan \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build-store \
+            VUURO_APP_STORE_BUILD=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
   simulator-tests:
     runs-on: macos-15
     strategy:

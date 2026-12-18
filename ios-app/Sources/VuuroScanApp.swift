@@ -478,7 +478,8 @@ private struct RoomCaptureFlowStep: View {
     @State private var showFloorPrompt = false
     @State private var showHowToScan = false
     @State private var cameraDenied = CameraAccess.isDenied
-    @AppStorage("walkthroughCaptureEnabled") private var walkthroughCaptureEnabled = false
+    @AppStorage(WalkthroughSettings.key) private var walkthroughStored = false
+    private var walkthroughCaptureEnabled: Bool { WalkthroughSettings.isOn(walkthroughStored) }
     @AppStorage(PhotoTourSettings.afterRoomKey) private var photoTourAfterRoom = PhotoTourSettings.afterRoomDefault
     @AppStorage(TesterToolsSettings.key) private var testerTools = TesterToolsSettings.defaultValue
     @Environment(\.scenePhase) private var scenePhase

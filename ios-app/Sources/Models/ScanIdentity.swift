@@ -38,6 +38,15 @@ struct ScanIdentity: Codable, Equatable {
         self.floor = floor
     }
 
+    var placeName: String {
+        Self.placeName(property: propertyId, unit: unitId)
+    }
+
+    static func placeName(property: String, unit: String) -> String {
+        let trimmedUnit = unit.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedUnit.isEmpty ? property : "\(property) · \(trimmedUnit)"
+    }
+
     func withFloor(_ floor: String?) -> ScanIdentity {
         let trimmed = floor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return ScanIdentity(

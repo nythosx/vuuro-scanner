@@ -171,6 +171,9 @@ enum MeshPhotoTexturer {
     static let seamRounds = 200
     static let seamSolveTolerance: Float = 1e-4
     static let seamBlendLimit: Float = 0.6
+    static let outlierCandidates = 5
+    static let outlierDistance: Float = 0.15
+    static let outlierPenalty: Float = 6
     static let seamBlendScreen: Float = 0.002
     static let seamDarkLevel: Float = 0.03
     static let seamSoftRadius = 1
@@ -210,7 +213,7 @@ enum MeshPhotoTexturer {
                 built = camera(frame)
             }
             if let url = frame.imageURL, let sample = loadLuminance(url) {
-                built.brightness = Luminance(width: sample.width, height: sample.height, values: sample.values)
+                built.brightness = sample
             }
             cameras.append(built)
             monitor.tick(of: candidates.count, from: 0, to: 0.15)
@@ -238,11 +241,7 @@ enum MeshPhotoTexturer {
         var (visible, bestCamera) = visibility(corners: corners, faceTotal: faceTotal, words: words, cameras: cameras, monitor: monitor)
         monitor.endStage("visibility")
         if stopped() { return .failure(CancellationError()) }
-        let thermal = ProcessInfo.processInfo.thermalState
-        let limit = streaming ? meshLimit(faces: faceTotal) : textureLimit(faces: faceTotal, available: Int(os_proc_available_memory()), thermal: thermal)
-        if !streaming, thermal == .fair {
-            DiagnosticsLog.shared.record("Photo model: the phone is warm, so it uses at most \(limit) photos", category: .state)
-        }
+        let limit = streaming ? meshLimit(faces: faceTotal) : textureLimit(faces: faceTotal, available: Int(os_proc_available_memory()))
         let kept = choosePhotos(visible: visible, cameras: cameras.count, words: words, limit: limit, steadiness: candidates.map { steadiness(motionDegPerS: $0.motionDegPerS, blurPx: $0.blurPx) }, bestCamera: bestCamera, minBest: max(minBestFaces, faceTotal / 2000))
         bestCamera = []
         guard !kept.isEmpty else {
@@ -255,6 +254,7 @@ enum MeshPhotoTexturer {
         var looseTotal = 0
         var slivers = 0
         var colouredTotal = 0
+        var outlierFaces = 0
         let keptCameras = kept.map { cameras[$0] }
         monitor.beginStage()
         for (part, input) in parts.enumerated() {
@@ -265,6 +265,7 @@ enum MeshPhotoTexturer {
             var faceUVs = [Float](repeating: 0, count: input.faceCount * 6)
             var valid = [Bool](repeating: false, count: input.faceCount)
             var best = [Float](repeating: .greatestFiniteMagnitude, count: input.faceCount)
+            var outliers = [[Int32]](repeating: [], count: input.faceCount)
             var cancelledHere = false
             forEachFace(input, world: points) { face, a, b, c in
                 guard a != invalidPoint else { return }
@@ -276,17 +277,37 @@ enum MeshPhotoTexturer {
                 if face % 256 == 0, monitor.isCancelled { cancelledHere = true }
                 if cancelledHere { return }
                 let global = base + face
+                var top: [(slot: Int, value: Float)] = []
                 for (mapped, index) in kept.enumerated() where isVisible(visible, camera: index, face: global, words: words) {
-                    guard let value = score(a, b, c, cameras[index]), value < best[face], let coords = clampedUVs(a, b, c, cameras[index]) else { continue }
-                    best[face] = value
-                    slots[face] = mapped
+                    guard let value = score(a, b, c, cameras[index]) else { continue }
+                    if top.count < outlierCandidates {
+                        top.append((mapped, value))
+                    } else if let worst = top.indices.max(by: { top[$0].value < top[$1].value }), value < top[worst].value {
+                        top[worst] = (mapped, value)
+                    }
+                }
+                guard !top.isEmpty else { return }
+                let centre = (a + b + c) / 3
+                let flags = outlierFlags(top.map { candidate in keptCameras[candidate.slot].brightness.flatMap { colour(centre, keptCameras[candidate.slot], $0) } })
+                if flags.contains(true) {
+                    outlierFaces += 1
+                    outliers[face] = top.indices.filter { flags[$0] }.map { Int32(top[$0].slot) }
+                }
+                let ranked = top.indices.map { (slot: top[$0].slot, value: flags[$0] ? top[$0].value * outlierPenalty : top[$0].value) }.sorted { $0.value < $1.value }
+                for candidate in ranked {
+                    guard let coords = clampedUVs(a, b, c, keptCameras[candidate.slot]) else { continue }
+                    best[face] = candidate.value
+                    slots[face] = candidate.slot
                     faceUVs.replaceSubrange((face * 6)..<(face * 6 + 6), with: coords)
+                    break
                 }
             }
             if stopped() { return .failure(CancellationError()) }
             let facesOf = facesByVertex(input, vertexCount: points.count, valid: valid)
             smoothChoices(input, world: points, facesOf: facesOf, valid: valid, best: best, slots: &slots, uvs: &faceUVs, cameras: keptCameras, isVisible: { slot, face in
                 isVisible(visible, camera: kept[slot], face: base + face, words: words)
+            }, penalty: { slot, face in
+                outliers[face].contains(Int32(slot)) ? outlierPenalty : 1
             }, isCancelled: stopped)
             for face in 0..<input.faceCount where valid[face] {
                 if slots[face] >= 0 {
@@ -316,6 +337,7 @@ enum MeshPhotoTexturer {
         }
         monitor.endStage("picking photos")
         DiagnosticsLog.shared.record("Photo hole fix \(holeFix.title): \(looseTotal) faces took the photo of a neighbour without a clear view, \(slivers) thin stretched triangles left out", category: .state)
+        DiagnosticsLog.shared.record("Photo model: \(outlierFaces) faces had a photo whose colour did not match the other photos, such as a person or something that moved, and used another photo", category: .state)
 
         if stopped() { return .failure(CancellationError()) }
         var centroids: [SIMD3<Float>] = []
@@ -474,16 +496,11 @@ enum MeshPhotoTexturer {
         return size.width * size.height
     }
 
-    static func textureLimit(faces: Int, available: Int, thermal: ProcessInfo.ThermalState = .nominal) -> Int {
+    static func textureLimit(faces: Int, available: Int) -> Int {
         let byMesh = meshLimit(faces: faces)
-        let limit: Int
-        if available > 0 {
-            let byMemory = max(0, available - 2 * minAvailableMemoryBytes) / bytesPerTexture
-            limit = max(1, min(byMesh, byMemory))
-        } else {
-            limit = byMesh
-        }
-        return thermal == .fair ? max(1, limit / 2) : limit
+        guard available > 0 else { return byMesh }
+        let byMemory = max(0, available - 2 * minAvailableMemoryBytes) / bytesPerTexture
+        return max(1, min(byMesh, byMemory))
     }
 
     static func choosePhotos(visible: [UInt64], cameras: Int, words: Int, limit: Int, steadiness: [Float] = [], bestCamera: [Int32], minBest: Int) -> [Int] {
@@ -729,7 +746,7 @@ enum MeshPhotoTexturer {
     }
 
     @discardableResult
-    static func smoothChoices(_ input: PartInput, world: [SIMD3<Float>], facesOf: [[Int32]], valid: [Bool], best: [Float], slots: inout [Int], uvs: inout [Float], cameras: [Camera], isVisible: (Int, Int) -> Bool, isCancelled: () -> Bool = { false }) -> Int {
+    static func smoothChoices(_ input: PartInput, world: [SIMD3<Float>], facesOf: [[Int32]], valid: [Bool], best: [Float], slots: inout [Int], uvs: inout [Float], cameras: [Camera], isVisible: (Int, Int) -> Bool, penalty: (Int, Int) -> Float = { _, _ in 1 }, isCancelled: () -> Bool = { false }) -> Int {
         var neighbours = [[Int]](repeating: [], count: input.faceCount)
         for face in 0..<input.faceCount where valid[face] && slots[face] >= 0 {
             neighbours[face] = edgeNeighbours(input, facesOf: facesOf, face: face)
@@ -744,10 +761,10 @@ enum MeshPhotoTexturer {
                 let current = slots[face]
                 guard current < cameras.count else { continue }
                 let (a, b, c) = facePoints(input, world: world, face: face)
-                guard let own = choiceCost(score(a, b, c, cameras[current]), best: best[face], slot: current, around: around) else { continue }
+                guard let own = choiceCost(score(a, b, c, cameras[current]).map { $0 * penalty(current, face) }, best: best[face], slot: current, around: around) else { continue }
                 var pick: (slot: Int, cost: Float, coords: [Float])?
                 for slot in Set(around).sorted() where slot >= 0 && slot != current && slot < cameras.count && isVisible(slot, face) {
-                    guard let cost = choiceCost(score(a, b, c, cameras[slot]), best: best[face], slot: slot, around: around), cost < (pick?.cost ?? own), let coords = clampedUVs(a, b, c, cameras[slot]) else { continue }
+                    guard let cost = choiceCost(score(a, b, c, cameras[slot]).map { $0 * penalty(slot, face) }, best: best[face], slot: slot, around: around), cost < (pick?.cost ?? own), let coords = clampedUVs(a, b, c, cameras[slot]) else { continue }
                     pick = (slot: slot, cost: cost, coords: coords)
                 }
                 guard let pick else { continue }
@@ -967,6 +984,25 @@ enum MeshPhotoTexturer {
         }
         for node in 0..<count where !fixed[node] {
             value[node] = x[node]
+        }
+    }
+
+    static func outlierFlags(_ colours: [SIMD3<Float>?]) -> [Bool] {
+        let logged = colours.map { colour in
+            colour.map { SIMD3<Float>(log(min(max($0.x, 0.03), 1)), log(min(max($0.y, 0.03), 1)), log(min(max($0.z, 0.03), 1))) }
+        }
+        let present = logged.compactMap { $0 }
+        guard present.count >= 3 else { return colours.map { _ in false } }
+        func median(_ values: [Float]) -> Float {
+            let sorted = values.sorted()
+            let middle = sorted.count / 2
+            return sorted.count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
+        }
+        let centre = SIMD3<Float>(median(present.map { $0.x }), median(present.map { $0.y }), median(present.map { $0.z }))
+        return logged.map { value in
+            guard let value else { return false }
+            let off = abs(value - centre)
+            return max(off.x, max(off.y, off.z)) > outlierDistance
         }
     }
 

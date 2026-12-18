@@ -37,6 +37,16 @@ check('CREATE session returns an access_token', !empty($session['access_token'])
 $sessionId = $session['id'];
 $accessToken = $session['access_token'];
 
+[$propertyOnlyStatus, $propertyOnly] = net_http_json('POST', "$baseUrl/scan-sessions", [
+    'property_id' => "prop-only-$suffix", 'purpose' => 'listing', 'occupied' => false,
+]);
+check('CREATE session with only a property succeeds', in_array($propertyOnlyStatus, [200, 201], true) && !empty($propertyOnly['id']), "got HTTP $propertyOnlyStatus " . json_encode($propertyOnly['error'] ?? null));
+check('CREATE session with only a property stores an empty unit and organisation', ($propertyOnly['unit_id'] ?? null) === '' && ($propertyOnly['organisation_id'] ?? null) === '', json_encode([$propertyOnly['unit_id'] ?? null, $propertyOnly['organisation_id'] ?? null]));
+[$noPropertyStatus, $noProperty] = net_http_json('POST', "$baseUrl/scan-sessions", [
+    'unit_id' => "unit-$suffix", 'organisation_id' => "org-$suffix", 'purpose' => 'listing', 'occupied' => false,
+]);
+check('CREATE session without a property is rejected (HTTP 422, missing_required_fields)', $noPropertyStatus === 422 && ($noProperty['error'] ?? null) === 'missing_required_fields', "got HTTP $noPropertyStatus " . json_encode($noProperty['error'] ?? null));
+
 net_http_json('POST', "$baseUrl/scan-sessions/$sessionId/capture", ['raw_capture' => $fixture], $accessToken);
 
 [$readStatus, $readBody] = net_http_json('GET', "$baseUrl/scan-sessions/$sessionId", null, $accessToken);
