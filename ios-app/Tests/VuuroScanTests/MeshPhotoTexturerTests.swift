@@ -390,12 +390,20 @@ final class MeshPhotoTexturerTests: XCTestCase {
         return (part, world)
     }
 
-    func testMajorityPhotoOfTheNeighbours() {
-        XCTAssertEqual(MeshPhotoTexturer.majoritySlot([2, 2, 2, 1], current: 1), 2)
-        XCTAssertNil(MeshPhotoTexturer.majoritySlot([2, 1], current: 0))
-        XCTAssertNil(MeshPhotoTexturer.majoritySlot([-1, -1, 2], current: 0))
-        XCTAssertNil(MeshPhotoTexturer.majoritySlot([1, 1, 1], current: 1))
-        XCTAssertNil(MeshPhotoTexturer.majoritySlot([], current: 0))
+    func testNeighboursAreTheTrianglesThatShareAnEdge() {
+        let (part, world) = fan()
+        let facesOf = MeshPhotoTexturer.facesByVertex(part, vertexCount: world.count, valid: [true, true, true, true])
+        XCTAssertEqual(MeshPhotoTexturer.edgeNeighbours(part, facesOf: facesOf, face: 0), [1, 3])
+        XCTAssertEqual(MeshPhotoTexturer.edgeNeighbours(part, facesOf: facesOf, face: 2), [1, 3])
+    }
+
+    func testPhotoChoiceCostWeighsSharpnessAgainstSeams() throws {
+        let alone = try XCTUnwrap(MeshPhotoTexturer.choiceCost(100, best: 100, slot: 1, around: [0, 0]))
+        XCTAssertEqual(alone, 2 * MeshPhotoTexturer.photoSwitchCost, accuracy: 0.0001)
+        let joined = try XCTUnwrap(MeshPhotoTexturer.choiceCost(200, best: 100, slot: 0, around: [0, 0]))
+        XCTAssertEqual(joined, log(2), accuracy: 0.0001)
+        XCTAssertLessThan(joined, alone)
+        XCTAssertNil(MeshPhotoTexturer.choiceCost(nil, best: 100, slot: 0, around: [0]))
     }
 
     func testOddTriangleTakesTheNeighboursPhotoWhenItIsNearlyAsGood() {
@@ -421,10 +429,39 @@ final class MeshPhotoTexturerTests: XCTestCase {
         let cameras = [camera(), near]
         let best = [Float](repeating: MeshPhotoTexturer.score(world[0], world[1], world[2], near) ?? 0, count: 4)
         let facesOf = MeshPhotoTexturer.facesByVertex(part, vertexCount: world.count, valid: valid)
-        XCTAssertEqual(MeshPhotoTexturer.smoothChoices(part, world: world, facesOf: facesOf, valid: valid, best: best, slots: &slots, uvs: &uvs, cameras: cameras, isVisible: { _, _ in true }), 0)
+        XCTAssertEqual(MeshPhotoTexturer.smoothChoices(part, world: world, facesOf: facesOf, valid: valid, best: best, slots: &slots, uvs: &uvs, cameras: cameras, isVisible: { slot, face in slot == 0 || face == 0 }), 0)
         XCTAssertEqual(slots, [1, 0, 0, 0])
         let blocked = MeshPhotoTexturer.smoothChoices(part, world: world, facesOf: facesOf, valid: valid, best: best.map { $0 * 10 }, slots: &slots, uvs: &uvs, cameras: cameras, isVisible: { _, _ in false })
         XCTAssertEqual(blocked, 0)
+    }
+
+    func testWholePatchMovesToTheSharperPhotoWhenEveryTriangleSeesIt() {
+        let (part, world) = fan()
+        let valid = [true, true, true, true]
+        var slots = [1, 0, 0, 0]
+        var uvs = [Float](repeating: 0, count: 24)
+        let near = camera(at: SIMD3(0, 0, -1))
+        let best = [Float](repeating: MeshPhotoTexturer.score(world[0], world[1], world[2], near) ?? 0, count: 4)
+        let facesOf = MeshPhotoTexturer.facesByVertex(part, vertexCount: world.count, valid: valid)
+        let changed = MeshPhotoTexturer.smoothChoices(part, world: world, facesOf: facesOf, valid: valid, best: best, slots: &slots, uvs: &uvs, cameras: [camera(), near], isVisible: { _, _ in true })
+        XCTAssertEqual(changed, 3)
+        XCTAssertEqual(slots, [1, 1, 1, 1])
+    }
+
+    func testSeamShadeSpreadsAcrossTheWholePatchNotJustTheEdge() {
+        let count = 22
+        let neighbours: [[Int32]] = (0..<count).map { node in
+            [node - 1, node + 1].filter { $0 >= 0 && $0 < count }.map { Int32($0) }
+        }
+        let fixed = (0..<count).map { $0 == 0 || $0 == count - 1 }
+        var value = fixed.map { $0 ? SIMD3<Float>(repeating: 0.3) : SIMD3<Float>.zero }
+        MeshPhotoTexturer.spreadSeams(&value, fixed: fixed, neighbours: neighbours)
+        XCTAssertEqual(value[0].x, 0.3, accuracy: 0.0001)
+        XCTAssertGreaterThan(value[count / 2].x, 0.25)
+        XCTAssertLessThan(value[count / 2].x, 0.3)
+        var lonely = [SIMD3<Float>](repeating: .zero, count: 3)
+        MeshPhotoTexturer.spreadSeams(&lonely, fixed: [false, false, false], neighbours: [[1], [0, 2], [1]])
+        XCTAssertEqual(lonely, [SIMD3<Float>](repeating: .zero, count: 3))
     }
 
     func testSeamMeetsInTheMiddleAndFadesIntoTheDarkerPhoto() {

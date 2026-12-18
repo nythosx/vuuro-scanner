@@ -748,7 +748,7 @@ struct MeshViewer: View {
             let slabs = FacingWallHide.slabs(from: DepthMeshFusion.loadBoxes(captureURL: captureURL).boxes)
             let glbParts = zip(built.parts, output.parts).map { LidarModelGlb.Part(output: $1, transform: $0.transform) }
             let ceilingLevels = LidarModelGlb.ceilingLevels(glbParts)
-            var hidden: [(slab: FacingWallHide.Slab, node: SCNNode)] = []
+            var hidden: [(slabs: [FacingWallHide.Slab], node: SCNNode)] = []
             for (part, partOutput) in zip(built.parts, output.parts) where partOutput.vertexCount > 0 {
                 let photo = MeshSceneBuilder.photoGeometry(partOutput, transform: part.transform, slabs: slabs, ceiling: ceilingLevels) { group in
                     let key = (group.slot + 1) * 256 + Int(group.classId)
@@ -771,7 +771,7 @@ struct MeshViewer: View {
                     let node = SCNNode(geometry: wall.geometry)
                     node.isHidden = true
                     part.node.addChildNode(node)
-                    hidden.append((slabs[wall.slab], node))
+                    hidden.append((wall.slabs.compactMap { slabs.indices.contains($0) ? slabs[$0] : nil }, node))
                 }
             }
             wallHider.set(hidden)
@@ -1619,7 +1619,7 @@ enum MeshSceneBuilder {
 
     struct PhotoGeometry {
         let main: SCNGeometry
-        let walls: [(slab: Int, geometry: SCNGeometry)]
+        let walls: [(slabs: [Int], geometry: SCNGeometry)]
         let ceiling: SCNGeometry?
     }
 
@@ -1645,9 +1645,9 @@ enum MeshSceneBuilder {
             empty.materials = []
             return empty
         }()
-        let walls = split.slabs.keys.sorted().compactMap { slab -> (slab: Int, geometry: SCNGeometry)? in
-            guard let lists = split.slabs[slab], let geometry = FacingWallHide.geometry(sources: sources, lists: lists, materials: materials) else { return nil }
-            return (slab, geometry)
+        let walls = split.slabs.keys.sorted { $0.lexicographicallyPrecedes($1) }.compactMap { key -> (slabs: [Int], geometry: SCNGeometry)? in
+            guard let lists = split.slabs[key], let geometry = FacingWallHide.geometry(sources: sources, lists: lists, materials: materials) else { return nil }
+            return (key, geometry)
         }
         let ceilingGeometry = FacingWallHide.geometry(sources: sources, lists: split.ceiling, materials: materials)
         return PhotoGeometry(main: main, walls: walls, ceiling: ceilingGeometry)

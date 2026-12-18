@@ -166,11 +166,12 @@ enum MeshPhotoTexturer {
     static let unfilledGrey: Float = 0.6
     static let sliverMinLongEdge: Float = 0.35
     static let sliverMaxThinness: Float = 0.05
-    static let smoothRounds = 4
-    static let smoothSlack: Float = 1.2
-    static let seamRounds = 30
+    static let smoothRounds = 8
+    static let photoSwitchCost: Float = 0.4
+    static let seamRounds = 200
+    static let seamSolveTolerance: Float = 1e-4
     static let seamBlendLimit: Float = 0.6
-    static let seamBlendScreen: Float = 0.1
+    static let seamBlendScreen: Float = 0.002
     static let seamDarkLevel: Float = 0.03
     static let seamSoftRadius = 1
     static let liftPercentile: Float = 0.995
@@ -709,41 +710,53 @@ enum MeshPhotoTexturer {
         (world[Int(faceIndex(input, face, 0))], world[Int(faceIndex(input, face, 1))], world[Int(faceIndex(input, face, 2))])
     }
 
-    static func majoritySlot(_ neighbours: [Int], current: Int) -> Int? {
-        var counts: [Int: Int] = [:]
-        for slot in neighbours where slot >= 0 {
-            counts[slot, default: 0] += 1
+    static func edgeNeighbours(_ input: PartInput, facesOf: [[Int32]], face: Int) -> [Int] {
+        var shared: [Int32: Int] = [:]
+        for corner in 0..<3 {
+            let vertex = Int(faceIndex(input, face, corner))
+            guard facesOf.indices.contains(vertex) else { continue }
+            for other in facesOf[vertex] where Int(other) != face {
+                shared[other, default: 0] += 1
+            }
         }
-        guard let top = counts.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key > $1.key) }) else { return nil }
-        guard top.key != current, top.value * 2 > neighbours.count, top.value > counts[current, default: 0] else { return nil }
-        return top.key
+        return shared.filter { $0.value >= 2 }.map { Int($0.key) }.sorted()
+    }
+
+    static func choiceCost(_ value: Float?, best: Float, slot: Int, around: [Int]) -> Float? {
+        guard let value, value > 0, best > 0 else { return nil }
+        let differ = around.filter { $0 != slot }.count
+        return log(max(value / best, 1)) + photoSwitchCost * Float(differ)
     }
 
     @discardableResult
     static func smoothChoices(_ input: PartInput, world: [SIMD3<Float>], facesOf: [[Int32]], valid: [Bool], best: [Float], slots: inout [Int], uvs: inout [Float], cameras: [Camera], isVisible: (Int, Int) -> Bool, isCancelled: () -> Bool = { false }) -> Int {
+        var neighbours = [[Int]](repeating: [], count: input.faceCount)
+        for face in 0..<input.faceCount where valid[face] && slots[face] >= 0 {
+            neighbours[face] = edgeNeighbours(input, facesOf: facesOf, face: face)
+        }
         var total = 0
         for _ in 0..<smoothRounds {
             if isCancelled() { break }
-            var found: [(face: Int, slot: Int, coords: [Float])] = []
-            for face in 0..<input.faceCount where valid[face] && slots[face] >= 0 {
-                var seen: Set<Int32> = [Int32(face)]
-                var neighbourSlots: [Int] = []
-                for corner in 0..<3 {
-                    for neighbour in facesOf[Int(faceIndex(input, face, corner))] where seen.insert(neighbour).inserted {
-                        neighbourSlots.append(slots[Int(neighbour)])
-                    }
-                }
-                guard let choice = majoritySlot(neighbourSlots, current: slots[face]), isVisible(choice, face) else { continue }
+            var changed = 0
+            for face in 0..<input.faceCount where valid[face] && slots[face] >= 0 && !neighbours[face].isEmpty && best[face] < .greatestFiniteMagnitude {
+                if face % 4096 == 0, isCancelled() { break }
+                let around = neighbours[face].map { slots[$0] }
+                let current = slots[face]
+                guard current < cameras.count else { continue }
                 let (a, b, c) = facePoints(input, world: world, face: face)
-                guard let value = score(a, b, c, cameras[choice]), value <= best[face] * smoothSlack, let coords = clampedUVs(a, b, c, cameras[choice]) else { continue }
-                found.append((face: face, slot: choice, coords: coords))
+                guard let own = choiceCost(score(a, b, c, cameras[current]), best: best[face], slot: current, around: around) else { continue }
+                var pick: (slot: Int, cost: Float, coords: [Float])?
+                for slot in Set(around).sorted() where slot >= 0 && slot != current && slot < cameras.count && isVisible(slot, face) {
+                    guard let cost = choiceCost(score(a, b, c, cameras[slot]), best: best[face], slot: slot, around: around), cost < (pick?.cost ?? own), let coords = clampedUVs(a, b, c, cameras[slot]) else { continue }
+                    pick = (slot: slot, cost: cost, coords: coords)
+                }
+                guard let pick else { continue }
+                slots[face] = pick.slot
+                uvs.replaceSubrange((face * 6)..<(face * 6 + 6), with: pick.coords)
+                changed += 1
             }
-            if found.isEmpty { break }
-            for item in found {
-                slots[item.face] = item.slot
-                uvs.replaceSubrange((item.face * 6)..<(item.face * 6 + 6), with: item.coords)
-            }
-            total += found.count
+            total += changed
+            if changed == 0 { break }
         }
         return total
     }
@@ -888,22 +901,73 @@ enum MeshPhotoTexturer {
             neighbours[n1].append(contentsOf: [Int32(n0), Int32(n2)])
             neighbours[n2].append(contentsOf: [Int32(n0), Int32(n1)])
         }
-        for _ in 0..<seamRounds {
-            if isCancelled() { break }
-            var next = value
-            for node in value.indices where !fixed[node] && !neighbours[node].isEmpty {
-                var sum = SIMD3<Float>(repeating: 0)
-                for neighbour in neighbours[node] {
-                    sum += value[Int(neighbour)]
-                }
-                next[node] = sum / (Float(neighbours[node].count) + seamBlendScreen)
-            }
-            value = next
-        }
+        spreadSeams(&value, fixed: fixed, neighbours: neighbours, isCancelled: isCancelled)
         for corner in cornerNode.indices where cornerNode[corner] >= 0 {
             shades[corner] = exps(value[cornerNode[corner]])
         }
         return shades
+    }
+
+    static func spreadSeams(_ value: inout [SIMD3<Float>], fixed: [Bool], neighbours: [[Int32]], isCancelled: () -> Bool = { false }) {
+        let count = value.count
+        guard count > 0, fixed.count == count, neighbours.count == count else { return }
+        func times(_ p: [SIMD3<Float>]) -> [SIMD3<Float>] {
+            var out = [SIMD3<Float>](repeating: .zero, count: count)
+            for node in 0..<count where !fixed[node] {
+                var sum = SIMD3<Float>(repeating: 0)
+                for neighbour in neighbours[node] where !fixed[Int(neighbour)] {
+                    sum += p[Int(neighbour)]
+                }
+                out[node] = (Float(neighbours[node].count) + seamBlendScreen) * p[node] - sum
+            }
+            return out
+        }
+        func dot(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> SIMD3<Float> {
+            var total = SIMD3<Float>(repeating: 0)
+            for index in a.indices {
+                total += a[index] * b[index]
+            }
+            return total
+        }
+        func divide(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> SIMD3<Float> {
+            SIMD3<Float>(b.x > 1e-20 ? a.x / b.x : 0, b.y > 1e-20 ? a.y / b.y : 0, b.z > 1e-20 ? a.z / b.z : 0)
+        }
+        var pull = [SIMD3<Float>](repeating: .zero, count: count)
+        for node in 0..<count where !fixed[node] {
+            for neighbour in neighbours[node] where fixed[Int(neighbour)] {
+                pull[node] += value[Int(neighbour)]
+            }
+        }
+        var x = [SIMD3<Float>](repeating: .zero, count: count)
+        var r = pull
+        var p = r
+        var rr = dot(r, r)
+        let start = rr.max()
+        guard start > 0 else {
+            for node in 0..<count where !fixed[node] {
+                value[node] = .zero
+            }
+            return
+        }
+        for round in 0..<seamRounds {
+            if round % 20 == 0, isCancelled() { break }
+            let ap = times(p)
+            let alpha = divide(rr, dot(p, ap))
+            for node in 0..<count {
+                x[node] += alpha * p[node]
+                r[node] -= alpha * ap[node]
+            }
+            let next = dot(r, r)
+            if next.max() <= start * seamSolveTolerance { break }
+            let beta = divide(next, rr)
+            for node in 0..<count {
+                p[node] = r[node] + beta * p[node]
+            }
+            rr = next
+        }
+        for node in 0..<count where !fixed[node] {
+            value[node] = x[node]
+        }
     }
 
     static func logs(_ value: SIMD3<Float>) -> SIMD3<Float> {

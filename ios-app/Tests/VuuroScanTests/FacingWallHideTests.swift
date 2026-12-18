@@ -1,4 +1,5 @@
 import XCTest
+import SceneKit
 import simd
 @testable import VuuroScan
 
@@ -32,7 +33,8 @@ final class FacingWallHideTests: XCTestCase {
         XCTAssertTrue(front.contains(SIMD3(2, 1.2, -0.5)))
         XCTAssertTrue(front.contains(SIMD3(2, 1.2, 0.2)))
         XCTAssertTrue(front.contains(SIMD3(2, 2.7, 0.1)))
-        XCTAssertFalse(front.contains(SIMD3(2, 1.2, 0.7)))
+        XCTAssertTrue(front.contains(SIMD3(2, 1.2, 0.7)))
+        XCTAssertFalse(front.contains(SIMD3(2, 1.2, 1.2)))
         XCTAssertFalse(front.contains(SIMD3(2, 1.2, -1.2)))
         XCTAssertFalse(front.contains(SIMD3(5, 1.2, 0)))
         XCTAssertFalse(front.contains(SIMD3(2, 3.3, 0)))
@@ -62,7 +64,7 @@ final class FacingWallHideTests: XCTestCase {
         XCTAssertEqual(split.main, [[], [3, 4, 5, 6, 7, 8]])
         XCTAssertEqual(split.slabs.count, 1)
         let front = slabs.firstIndex { abs($0.mid.y) < 1e-5 }
-        XCTAssertEqual(split.slabs[front ?? -1], [[0, 1, 2], []])
+        XCTAssertEqual(split.slabs[[front ?? -1]], [[0, 1, 2], []])
     }
 
     func testFurnitureAgainstTheWallStaysAndOnlyItsFaceOnTheWallIsHidden() throws {
@@ -72,17 +74,77 @@ final class FacingWallHideTests: XCTestCase {
         let wardrobeSide: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.05), SIMD3(1, 0.5, 0.45), SIMD3(1, 1.5, 0.05)]
         let wardrobeBack: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.1), SIMD3(2, 0.5, 0.1), SIMD3(1, 1.5, 0.1)]
         let neighbourFront: [SIMD3<Float>] = [SIMD3(1, 0.5, -0.6), SIMD3(2, 0.5, -0.6), SIMD3(1, 1.5, -0.6)]
-        let cabinetFront: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.4), SIMD3(2, 0.5, 0.4), SIMD3(1, 1.5, 0.4)]
+        let cabinetFront: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.6), SIMD3(2, 0.5, 0.6), SIMD3(1, 1.5, 0.6)]
+        let shelfFront: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.35), SIMD3(2, 0.5, 0.35), SIMD3(1, 1.5, 0.35)]
         let wallOutside: [SIMD3<Float>] = [SIMD3(1, 0.5, -0.6), SIMD3(2, 0.5, -0.6), SIMD3(1, 1.5, -0.6)]
         XCTAssertFalse(front.hides(bedTop, classId: 0))
         XCTAssertFalse(front.hides(wardrobeSide, classId: 0))
         XCTAssertTrue(front.hides(wardrobeBack, classId: 0))
         XCTAssertFalse(front.hides(neighbourFront, classId: 4))
         XCTAssertFalse(front.hides(cabinetFront, classId: 0))
+        XCTAssertTrue(front.hides(shelfFront, classId: 0))
         XCTAssertFalse(front.hides(neighbourFront, classId: 0))
         XCTAssertTrue(front.hides(wallOutside, classId: DepthMeshFusion.wallClass))
         XCTAssertTrue(front.hides(bedTop, classId: DepthMeshFusion.windowClass))
-        XCTAssertFalse(front.hides(bedTop.map { $0 + SIMD3(0, 0, 0.5) }, classId: DepthMeshFusion.wallClass))
+        XCTAssertTrue(front.hides(bedTop.map { $0 + SIMD3(0, 0, 0.5) }, classId: DepthMeshFusion.wallClass))
+        XCTAssertFalse(front.hides(bedTop.map { $0 + SIMD3(0, 0, 1.0) }, classId: DepthMeshFusion.wallClass))
+    }
+
+    func testWallNearACornerGoesWithTheWallItIsOnNotTheNeighbour() throws {
+        let slabs = FacingWallHide.slabs(from: room())
+        let front = try XCTUnwrap(slabs.firstIndex { abs($0.mid.y) < 1e-5 })
+        let left = try XCTUnwrap(slabs.firstIndex { abs($0.mid.x) < 1e-5 })
+        let leftWallNearCorner: [SIMD3<Float>] = [SIMD3(0.02, 0.5, 0.2), SIMD3(0.02, 0.5, 0.5), SIMD3(0.02, 1.5, 0.2)]
+        XCTAssertTrue(slabs[front].hides(leftWallNearCorner, classId: DepthMeshFusion.wallClass))
+        XCTAssertEqual(FacingWallHide.owners(of: leftWallNearCorner, classId: DepthMeshFusion.wallClass, slabs: slabs), [left])
+        let frontWall: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.01), SIMD3(2, 0.5, 0.01), SIMD3(1, 1.5, 0.01)]
+        XCTAssertEqual(FacingWallHide.owners(of: frontWall, classId: DepthMeshFusion.wallClass, slabs: slabs), [front])
+    }
+
+    private func onFrontWall(x: Float, z: Float, turnedDegrees: Float) -> [SIMD3<Float>] {
+        let angle = turnedDegrees * .pi / 180
+        let start = SIMD3<Float>(x, 0.5, z)
+        return [start, start + SIMD3(cos(angle), 0, -sin(angle)) * 0.2, start + SIMD3(0, 1, 0)]
+    }
+
+    func testCurtainFoldsOnTheWallAreHiddenButSidewaysFurnitureStays() throws {
+        let slabs = FacingWallHide.slabs(from: room())
+        let front = try XCTUnwrap(slabs.first { abs($0.mid.y) < 1e-5 })
+        XCTAssertTrue(front.hides(onFrontWall(x: 2, z: 0.1, turnedDegrees: 50), classId: 0))
+        XCTAssertTrue(front.hides(onFrontWall(x: 2, z: 0.15, turnedDegrees: 30), classId: 0))
+        XCTAssertFalse(front.hides(onFrontWall(x: 2, z: 0.1, turnedDegrees: 70), classId: 0))
+        XCTAssertTrue(front.hides(onFrontWall(x: 2, z: 0.35, turnedDegrees: 0), classId: 0))
+        XCTAssertFalse(front.hides(onFrontWall(x: 2, z: 0.55, turnedDegrees: 0), classId: 0))
+    }
+
+    func testWallJustPastTheCornerIsHiddenWithItsWall() throws {
+        let slabs = FacingWallHide.slabs(from: room())
+        let front = try XCTUnwrap(slabs.firstIndex { abs($0.mid.y) < 1e-5 })
+        let pastCorner = onFrontWall(x: 4.05, z: 0.02, turnedDegrees: 0)
+        XCTAssertEqual(FacingWallHide.owners(of: pastCorner, classId: 0, slabs: slabs), [front])
+        XCTAssertEqual(FacingWallHide.owners(of: pastCorner, classId: DepthMeshFusion.wallClass, slabs: slabs), [front])
+        XCTAssertEqual(FacingWallHide.owners(of: onFrontWall(x: 4.4, z: 0.02, turnedDegrees: 0), classId: 0, slabs: slabs), [])
+    }
+
+    func testCornerPieceOnBothWallsGoesWhenEitherWallIsHidden() throws {
+        let slabs = FacingWallHide.slabs(from: room())
+        let front = try XCTUnwrap(slabs.firstIndex { abs($0.mid.y) < 1e-5 })
+        let left = try XCTUnwrap(slabs.firstIndex { abs($0.mid.x) < 1e-5 })
+        let diagonal: [SIMD3<Float>] = [SIMD3(0.05, 0.5, 0.15), SIMD3(0.15, 0.5, 0.05), SIMD3(0.05, 1.5, 0.15)]
+        let owners = FacingWallHide.owners(of: diagonal, classId: 0, slabs: slabs)
+        XCTAssertEqual(Set(owners), [front, left])
+
+        let node = SCNNode()
+        let hider = FacingWallHider()
+        hider.set([(owners.map { slabs[$0] }, node)])
+        hider.setEnabled(true)
+        hider.update(camera: SIMD3(2, 2, -5))
+        XCTAssertTrue(node.isHidden)
+        hider.update(camera: SIMD3(-5, 2, 1.5))
+        XCTAssertTrue(node.isHidden)
+        hider.update(camera: SIMD3(2, 2, 1.5))
+        XCTAssertFalse(node.isHidden)
+        hider.clear()
     }
 
     func testNoFloorOutlineMeansNothingIsHidden() {

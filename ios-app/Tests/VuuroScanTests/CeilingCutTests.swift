@@ -104,6 +104,10 @@ final class CeilingCutTests: XCTestCase {
         let top = slope(2)
         let flatNear = [SIMD3<Float>(1.9, top - 0.2, 1.9), SIMD3<Float>(2.1, top - 0.2, 1.9), SIMD3<Float>(2.1, top - 0.2, 2.1)]
         XCTAssertTrue(FacingWallHide.isCeilingZone(flatNear, levels))
+        let flatLower = flatNear.map { $0 - SIMD3<Float>(0, 0.6, 0) }
+        XCTAssertTrue(FacingWallHide.isCeilingZone(flatLower, levels))
+        let flatFar = flatNear.map { $0 - SIMD3<Float>(0, 1.0, 0) }
+        XCTAssertFalse(FacingWallHide.isCeilingZone(flatFar, levels))
         let wallNear = [SIMD3<Float>(1.9, top - 0.4, 2), SIMD3<Float>(2.1, top - 0.4, 2), SIMD3<Float>(2.1, top - 0.1, 2)]
         XCTAssertFalse(FacingWallHide.isCeilingZone(wallNear, levels))
         let wallAbove = [SIMD3<Float>(1.9, top + 0.3, 2), SIMD3<Float>(2.1, top + 0.3, 2), SIMD3<Float>(2.1, top + 0.6, 2)]

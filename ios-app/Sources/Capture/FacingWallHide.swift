@@ -4,7 +4,7 @@ import simd
 
 enum FacingWallHide {
     static let outsideM: Float = 1.0
-    static let depthM: Float = 0.5
+    static let depthM: Float = 1.0
     static let heightM: Float = 0.6
     static let belowM: Float = 0.05
     static let wallHalfM: Float = 0.05
@@ -12,10 +12,29 @@ enum FacingWallHide {
     static let minimumWallM: Float = 0.3
     static let fallbackHeightM: Float = 3
     static let maximumSlabs = 64
-    static let ceilingMarginM: Float = 0.5
-    static let parallelDot: Float = 0.9
+    static let ceilingMarginM: Float = 1.0
+    static let onWallDot: Float = 0.5
     static let uprightNormalY: Float = 0.3
-    static let nearWallM: Float = 0.15
+    static let nearWallM: Float = 0.35
+    static let endMarginM: Float = 0.25
+    static let offWallRank: Float = 100
+
+    static func owners(of corners: [SIMD3<Float>], classId: UInt8, slabs: [Slab]) -> [Int] {
+        var onWalls: [Int] = []
+        var nearest: (index: Int, distance: Float)?
+        for (index, slab) in slabs.enumerated() {
+            guard let distance = slab.distance(corners, classId: classId) else { continue }
+            if distance < offWallRank {
+                onWalls.append(index)
+            } else if nearest.map({ distance < $0.distance }) ?? true {
+                nearest = (index, distance)
+            }
+        }
+        if !onWalls.isEmpty {
+            return onWalls
+        }
+        return nearest.map { [$0.index] } ?? []
+    }
 
     static func isWallPart(_ classId: UInt8) -> Bool {
         classId == DepthMeshFusion.wallClass || classId == DepthMeshFusion.windowClass || classId == DepthMeshFusion.doorClass
@@ -40,18 +59,28 @@ enum FacingWallHide {
         }
 
         func hides(_ corners: [SIMD3<Float>], classId: UInt8) -> Bool {
-            guard corners.count == 3 else { return false }
+            distance(corners, classId: classId) != nil
+        }
+
+        func distance(_ corners: [SIMD3<Float>], classId: UInt8) -> Float? {
+            guard corners.count == 3 else { return nil }
             let centre = (corners[0] + corners[1] + corners[2]) / 3
-            guard contains(centre) else { return false }
-            if FacingWallHide.isWallPart(classId) { return true }
-            let n = simd_dot(SIMD2<Float>(centre.x, centre.z), inward)
+            guard centre.y > y0, centre.y < y1 else { return nil }
+            let flat = SIMD2<Float>(centre.x, centre.z)
+            let u = simd_dot(flat, along)
+            let n = simd_dot(flat, inward)
             let line = n0 + FacingWallHide.outsideM + FacingWallHide.wallHalfM
-            guard abs(n - line) <= FacingWallHide.wallHalfM + FacingWallHide.nearWallM else { return false }
+            let offWall = abs(n - line)
+            let onWall = offWall <= FacingWallHide.wallHalfM + FacingWallHide.nearWallM
+            let alongWall = u > u0 - FacingWallHide.endMarginM && u < u1 + FacingWallHide.endMarginM
             let across = simd_cross(corners[1] - corners[0], corners[2] - corners[0])
             let length = simd_length(across)
-            guard length > 1e-12 else { return false }
-            let normal = across / length
-            return abs(normal.y) < FacingWallHide.uprightNormalY && abs(simd_dot(SIMD2<Float>(normal.x, normal.z), inward)) >= FacingWallHide.parallelDot
+            let normal = length > 1e-12 ? across / length : SIMD3<Float>(0, 1, 0)
+            let liesOnWall = onWall && alongWall && abs(normal.y) < FacingWallHide.uprightNormalY && abs(simd_dot(SIMD2<Float>(normal.x, normal.z), inward)) >= FacingWallHide.onWallDot
+            if liesOnWall {
+                return offWall
+            }
+            return FacingWallHide.isWallPart(classId) && contains(centre) ? FacingWallHide.offWallRank + offWall : nil
         }
 
         func faces(camera: SIMD3<Float>) -> Bool {
@@ -106,13 +135,13 @@ enum FacingWallHide {
 
     struct Split {
         var main: [[UInt32]]
-        var slabs: [Int: [[UInt32]]]
+        var slabs: [[Int]: [[UInt32]]]
         var ceiling: [[UInt32]] = []
     }
 
     static func split(positions: [Float], groups: [MeshPhotoTexturer.Group], vertexCount: Int, transform: simd_float4x4, slabs: [Slab], ceiling: CeilingLine.Levels? = nil) -> Split {
         var main: [[UInt32]] = []
-        var bySlab: [Int: [[UInt32]]] = [:]
+        var bySlab: [[Int]: [[UInt32]]] = [:]
         let usable = groups.filter { $0.count >= 3 }
         var ceilingLists = [[UInt32]](repeating: [], count: usable.count)
         for (groupIndex, group) in usable.enumerated() {
@@ -127,10 +156,12 @@ enum FacingWallHide {
                     let moved = transform * SIMD4<Float>(positions[at], positions[at + 1], positions[at + 2], 1)
                     corners.append(SIMD3<Float>(moved.x, moved.y, moved.z))
                 }
-                if let levels = ceiling, isCeilingZone(corners, levels) {
+                let inCeiling = ceiling.map { isCeilingZone(corners, $0) } ?? false
+                let walls = inCeiling ? [] : owners(of: corners, classId: group.classId, slabs: slabs)
+                if inCeiling {
                     ceilingLists[groupIndex].append(contentsOf: [UInt32(vertex), UInt32(vertex + 1), UInt32(vertex + 2)])
-                } else if let slab = slabs.firstIndex(where: { $0.hides(corners, classId: group.classId) }) {
-                    bySlab[slab, default: [[UInt32]](repeating: [], count: usable.count)][groupIndex].append(contentsOf: [UInt32(vertex), UInt32(vertex + 1), UInt32(vertex + 2)])
+                } else if !walls.isEmpty {
+                    bySlab[walls, default: [[UInt32]](repeating: [], count: usable.count)][groupIndex].append(contentsOf: [UInt32(vertex), UInt32(vertex + 1), UInt32(vertex + 2)])
                 } else {
                     kept.append(UInt32(vertex))
                     kept.append(UInt32(vertex + 1))
@@ -174,10 +205,10 @@ enum FacingWallHide {
 
 final class FacingWallHider {
     private let lock = NSLock()
-    private var entries: [(slab: FacingWallHide.Slab, node: SCNNode)] = []
+    private var entries: [(slabs: [FacingWallHide.Slab], node: SCNNode)] = []
     private var enabled = false
 
-    func set(_ list: [(slab: FacingWallHide.Slab, node: SCNNode)]) {
+    func set(_ list: [(slabs: [FacingWallHide.Slab], node: SCNNode)]) {
         lock.lock()
         let old = entries
         entries = list
@@ -203,7 +234,7 @@ final class FacingWallHider {
         let on = enabled
         lock.unlock()
         for entry in list {
-            let hidden = !on || entry.slab.faces(camera: camera)
+            let hidden = !on || entry.slabs.contains { $0.faces(camera: camera) }
             if entry.node.isHidden != hidden {
                 entry.node.isHidden = hidden
             }

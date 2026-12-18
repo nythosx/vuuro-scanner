@@ -1112,6 +1112,16 @@ function comparisonScanSummary(array $session, array $floorPlan): array
     ];
 }
 
+function refusePhoneModelOverComputerModel(ScanSessionRepository $repo, array $session): bool
+{
+    if (adminAuthorized() || !autoBuildModelDone(__DIR__ . '/../data', $session['id'])) {
+        return false;
+    }
+    $repo->logAccess($session['id'], 'upload_lidar_model', 'rejected_computer_model_kept');
+    respondError(409, 'computer_model_kept', "This scan's 3D walkthrough was already built on the computer from all its photos, which is sharper than the model built on the phone, so the phone's model was not sent. The web tour keeps the computer's walkthrough.");
+    return true;
+}
+
 function authorizeSession(ScanSessionRepository $repo, string $sessionId, string $action, bool $allowQueryToken = false): ?array
 {
     $session = $repo->find($sessionId);
@@ -3108,6 +3118,9 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-model/chunk
     if (rateLimited($repo, $session['id'] . ':upload_lidar_model', 120, 300)) {
         return;
     }
+    if (refusePhoneModelOverComputerModel($repo, $session)) {
+        return;
+    }
     $offsetHeader = (string) ($_SERVER['HTTP_X_UPLOAD_OFFSET'] ?? '');
     $totalHeader = (string) ($_SERVER['HTTP_X_UPLOAD_TOTAL'] ?? '');
     if (!ctype_digit($offsetHeader) || !ctype_digit($totalHeader)) {
@@ -3130,6 +3143,9 @@ if ($method === 'POST' && preg_match('#^/scan-sessions/([^/]+)/lidar-model/compl
         return;
     }
     if (rateLimited($repo, $session['id'] . ':complete_lidar_model', 20, 300)) {
+        return;
+    }
+    if (refusePhoneModelOverComputerModel($repo, $session)) {
         return;
     }
     $body = json_body($rawRequestBody);

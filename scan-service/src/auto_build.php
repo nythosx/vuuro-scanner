@@ -117,6 +117,17 @@ function autoBuildCaptureSha(string $folder): ?string
     return is_string($sha) && preg_match('/^[a-f0-9]{64}$/', strtolower($sha)) === 1 ? strtolower($sha) : null;
 }
 
+function autoBuildModelDone(string $dataRoot, string $sessionId): bool
+{
+    if (preg_match('/^[a-zA-Z0-9\-]+$/', $sessionId) !== 1) {
+        return false;
+    }
+    $folder = $dataRoot . '/lidar-capture/' . $sessionId;
+    $sha = autoBuildCaptureSha($folder);
+    $state = autoBuildReadRaw($folder . '/auto-build.json');
+    return $sha !== null && $state !== null && ($state['state'] ?? null) === 'done' && is_string($state['sha256'] ?? null) && strtolower($state['sha256']) === $sha;
+}
+
 function autoBuildPending(string $dataRoot, ?string $only = null, int $limit = 50, ?int $now = null): array
 {
     $now ??= time();

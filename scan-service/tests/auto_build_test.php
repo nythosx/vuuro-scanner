@@ -122,6 +122,28 @@ $removeTree = static function (string $dir) use (&$removeTree): void {
 };
 $removeTree($queueRoot);
 
+$doneRoot = sys_get_temp_dir() . '/auto_build_done_' . bin2hex(random_bytes(4));
+$doneDir = $doneRoot . '/lidar-capture/d1';
+mkdir($doneDir, 0777, true);
+$shaA = str_repeat('a', 64);
+$shaB = str_repeat('b', 64);
+ab_check('no capture means no computer model', !autoBuildModelDone($doneRoot, 'd1'));
+file_put_contents($doneDir . '/capture.zip', 'zip');
+file_put_contents($doneDir . '/capture.json', json_encode(['sha256' => $shaA]));
+ab_check('a capture that was not built yet has no computer model', !autoBuildModelDone($doneRoot, 'd1'));
+file_put_contents($doneDir . '/auto-build.json', json_encode(['state' => 'running', 'sha256' => $shaA]));
+ab_check('a running build does not count as built', !autoBuildModelDone($doneRoot, 'd1'));
+file_put_contents($doneDir . '/auto-build.json', json_encode(['state' => 'failed', 'sha256' => $shaA]));
+ab_check('a failed build does not count as built', !autoBuildModelDone($doneRoot, 'd1'));
+file_put_contents($doneDir . '/auto-build.json', json_encode(['state' => 'done', 'sha256' => strtoupper($shaA)]));
+ab_check('a finished build of this capture counts as built', autoBuildModelDone($doneRoot, 'd1'));
+file_put_contents($doneDir . '/capture.json', json_encode(['sha256' => $shaB]));
+ab_check('a finished build of an older capture does not count', !autoBuildModelDone($doneRoot, 'd1'));
+ab_check('a session id with a path in it is refused', !autoBuildModelDone($doneRoot, '../d1'));
+$removeTree($doneRoot);
+
+ab_check('the phone model upload is refused at the first chunk and at complete when the computer model is built', substr_count((string) file_get_contents(__DIR__ . '/../public/index.php'), 'refusePhoneModelOverComputerModel($repo, $session)') === 2);
+
 unlink($root . '/lidar-capture/s1/auto-build.json');
 rmdir($root . '/lidar-capture/s1');
 rmdir($root . '/lidar-capture');
