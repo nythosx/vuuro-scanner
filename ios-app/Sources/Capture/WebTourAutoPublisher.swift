@@ -312,7 +312,11 @@ final class WebTourAutoPublisher: ObservableObject {
             show("Building the photo texture", capture: capture)
             let poll = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
-                    self?.show("Building the photo texture \(Int((monitor.fraction * 100).rounded()))%", capture: capture)
+                    if monitor.coolingFor != nil {
+                        self?.show("Building the photo texture \(Int((monitor.fraction * 100).rounded()))%, waiting for the phone to cool down", capture: capture)
+                    } else {
+                        self?.show("Building the photo texture \(Int((monitor.fraction * 100).rounded()))%", capture: capture)
+                    }
                     do {
                         try await Task.sleep(nanoseconds: 1_000_000_000)
                     } catch {

@@ -41,13 +41,24 @@ enum MeshTestRender {
             "outward_wall_removed": .int(built.cleanup.outwardWall),
             "fragments_removed": .int(built.cleanup.fragments),
             "spurs_removed": .int(built.cleanup.spurs),
+            "bridged_removed": .int(built.cleanup.bridged),
+            "outside_room_removed": .int(built.cleanup.outsideRoom),
             "loose_faces_removed": .int(built.looseFacesRemoved),
             "edge_points_smoothed": .int(built.edgePoints),
             "flat_points": .int(built.flatPoints),
             "cleanup_seconds": .number(rounded(built.cleanupSeconds)),
             "plane_seconds": .number(rounded(built.planeSeconds)),
             "gain_lowest": .number(rounded(Double(output.gains.min() ?? 1))),
-            "gain_highest": .number(rounded(Double(output.gains.max() ?? 1)))
+            "gain_highest": .number(rounded(Double(output.gains.max() ?? 1))),
+            "brightened_faces": .int(output.brightenedFaces),
+            "brightened_most": .number(rounded(Double(output.brightenedMost))),
+            "rest_seconds": .number(rounded(output.restSeconds)),
+            "main_photos": .int(output.mainPhotos),
+            "main_photo_faces": .int(output.mainFaces),
+            "cool_waits": .int(output.coolWaits),
+            "cool_seconds": .number(rounded(output.coolSeconds)),
+            "heat_at_photo_start": .text(thermalName(output.heatAtStart)),
+            "heat_at_photo_end": .text(thermalName(output.heatAtEnd))
         ]
     }
 

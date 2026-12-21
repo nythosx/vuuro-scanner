@@ -13,6 +13,7 @@ enum FacingWallHide {
     static let fallbackHeightM: Float = 3
     static let maximumSlabs = 64
     static let ceilingMarginM: Float = 1.0
+    static let ceilingEdgeM: Float = 0.05
     static let onWallDot: Float = 0.5
     static let uprightNormalY: Float = 0.3
     static let nearWallM: Float = 0.35
@@ -186,7 +187,7 @@ enum FacingWallHide {
             return centre.y > top - ceilingMarginM
         }
         let lowest = min(corners[0].y, min(corners[1].y, corners[2].y))
-        return lowest > top + CeilingCut.beyondMarginM
+        return lowest > top + CeilingCut.beyondMarginM || centre.y > top - ceilingEdgeM
     }
 
     static func geometry(sources: [SCNGeometrySource], lists: [[UInt32]], materials: [SCNMaterial]) -> SCNGeometry? {

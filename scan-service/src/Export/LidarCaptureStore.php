@@ -66,6 +66,7 @@ final class LidarCaptureStore
             @unlink($part);
             return ['ok' => false, 'status' => 422, 'code' => 'invalid_capture_zip', 'message' => 'The uploaded file is not a usable LiDAR capture: ' . $contents['problem'] . '.'];
         }
+        CaptureFrames::clearCache($this->dir($sessionId));
         if (!rename($part, $this->dir($sessionId) . '/' . self::ZIP)) {
             return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not store the LiDAR capture.'];
         }
@@ -90,6 +91,11 @@ final class LidarCaptureStore
         return is_file($path) ? $path : null;
     }
 
+    public function cacheDir(string $sessionId): string
+    {
+        return $this->dir($sessionId);
+    }
+
     public function meta(string $sessionId): ?array
     {
         if ($this->zipPath($sessionId) === null) {
@@ -106,6 +112,7 @@ final class LidarCaptureStore
         if (!is_dir($dir)) {
             return;
         }
+        CaptureFrames::clearCache($dir);
         foreach (glob($dir . '/*') ?: [] as $file) {
             if (is_file($file)) {
                 unlink($file);

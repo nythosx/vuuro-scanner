@@ -70,6 +70,9 @@ final class MeshTestRenderTests: XCTestCase {
         XCTAssertEqual(stats["frames"], .int(240))
         let all = MeshTestRender.stats(built: built(), output: output()).merging(stats) { first, _ in first }
         XCTAssertLessThanOrEqual(all.count, 60)
+        let everyStep = ["photo depth", "visibility", "picking photos", "brightness", "seams", "photo pages", "3D scene"].map { MeshPhotoBuildLog.Stage(name: $0, seconds: 1) }
+        let full = MeshTestRender.stats(built: built(), output: output()).merging(MeshTestRender.phoneStats(stages: everyStep, frames: 240)) { first, _ in first }
+        XCTAssertLessThan(full.count, 60)
         let pattern = try NSRegularExpression(pattern: "^[a-zA-Z0-9_ .%\\-]{1,64}$")
         for key in all.keys {
             XCTAssertNotNil(pattern.firstMatch(in: key, range: NSRange(key.startIndex..., in: key)), key)

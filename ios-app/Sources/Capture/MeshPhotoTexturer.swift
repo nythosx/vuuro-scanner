@@ -60,6 +60,18 @@ enum MeshPhotoTexturer {
         var atlasPages = 0
         var atlasScale: Float = 0
         var outlierFaces = 0
+        var brightenedFaces = 0
+        var brightenedPages = 0
+        var brightenedMost: Float = 1
+        var brightenSeconds: Double = 0
+        var restSeconds: Double = 0
+        var mainPhotos = 0
+        var mainFaces = 0
+        var bigRender = false
+        var coolWaits = 0
+        var coolSeconds: Double = 0
+        var heatAtStart = ProcessInfo.ThermalState.nominal
+        var heatAtEnd = ProcessInfo.ThermalState.nominal
     }
 
     struct PartState {
@@ -92,6 +104,49 @@ enum MeshPhotoTexturer {
         private var done = 0
         private var stageStartedAt = ProcessInfo.processInfo.systemUptime
         private var finished: [MeshPhotoBuildLog.Stage] = []
+        private var coolers = 0
+        private var coolStartedAt: TimeInterval = 0
+        private var coolTotal: TimeInterval = 0
+        private var coolCount = 0
+
+        var coolingFor: TimeInterval? {
+            lock.lock()
+            defer { lock.unlock() }
+            return coolers > 0 ? ProcessInfo.processInfo.systemUptime - coolStartedAt : nil
+        }
+
+        var coolWaits: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return coolCount
+        }
+
+        var coolSeconds: TimeInterval {
+            lock.lock()
+            defer { lock.unlock() }
+            return coolTotal + (coolers > 0 ? ProcessInfo.processInfo.systemUptime - coolStartedAt : 0)
+        }
+
+        func startCooling() {
+            lock.lock()
+            if coolers == 0 {
+                coolStartedAt = ProcessInfo.processInfo.systemUptime
+                coolCount += 1
+            }
+            coolers += 1
+            lock.unlock()
+        }
+
+        func stopCooling() {
+            lock.lock()
+            if coolers > 0 {
+                coolers -= 1
+                if coolers == 0 {
+                    coolTotal += ProcessInfo.processInfo.systemUptime - coolStartedAt
+                }
+            }
+            lock.unlock()
+        }
 
         var stages: [MeshPhotoBuildLog.Stage] {
             lock.lock()
@@ -167,7 +222,10 @@ enum MeshPhotoTexturer {
     static let sliverMinLongEdge: Float = 0.35
     static let sliverMaxThinness: Float = 0.05
     static let smoothRounds = 8
-    static let photoSwitchCost: Float = 0.4
+    static let photoSwitchCost: Float = 0.6
+    static let mainPhotoLimit = 50
+    static let mainCoverShare: Float = 0.97
+    static let holePhotoPenalty: Float = 4
     static let seamRounds = 200
     static let seamSolveTolerance: Float = 1e-4
     static let seamBlendLimit: Float = 0.6
@@ -192,7 +250,13 @@ enum MeshPhotoTexturer {
 
     static func texture(parts: [PartInput], frames: [MeshFrame], monitor: Monitor = Monitor(), streaming: Bool = false, holeFix: PhotoHoleFix = PhotoHoleFixSettings.current) -> Result<Output, Error> {
         func stopped() -> Bool { monitor.isCancelled || Task.isCancelled }
+        var restSeconds: TimeInterval = 0
+        let heatAtStart = ProcessInfo.processInfo.thermalState
         let usable = frames.filter { $0.imageURL != nil }
+        let big = MeshPhotoPacing.isBig(faces: parts.reduce(0) { $0 + $1.faceCount }, photos: usable.count)
+        func pace() -> TimeInterval {
+            MeshPhotoPacing.rest(isCancelled: stopped, big: big, monitor: monitor)
+        }
         guard !usable.isEmpty else {
             return .failure(PlainError(message: "This capture has no frame photos."))
         }
@@ -205,6 +269,7 @@ enum MeshPhotoTexturer {
         monitor.beginStage()
         for frame in candidates {
             if stopped() { return .failure(CancellationError()) }
+            restSeconds += pace()
             var built: Camera
             if let corrected = PoseResetRealigner.correctDrift(frame, grid: meshGrid) {
                 built = camera(corrected)
@@ -238,7 +303,7 @@ enum MeshPhotoTexturer {
         }
         let faceTotal = corners.count / 3
         let words = (faceTotal + 63) / 64
-        var (visible, bestCamera) = visibility(corners: corners, faceTotal: faceTotal, words: words, cameras: cameras, monitor: monitor)
+        var (visible, bestCamera) = visibility(corners: corners, faceTotal: faceTotal, words: words, cameras: cameras, monitor: monitor, big: big)
         monitor.endStage("visibility")
         if stopped() { return .failure(CancellationError()) }
         let limit = maxTextures
@@ -247,6 +312,10 @@ enum MeshPhotoTexturer {
         guard !kept.isEmpty else {
             return .failure(PlainError(message: "No triangle of the mesh is seen clearly in a photo."))
         }
+        let mainSet = Set(mainPhotos(visible: visible, cameras: cameras.count, words: words, steadiness: candidates.map { steadiness(motionDegPerS: $0.motionDegPerS, blurPx: $0.blurPx) }))
+        let mainSlots = kept.map { mainSet.contains($0) }
+        let tier: (Int) -> Float = { slot in slot >= 0 && slot < mainSlots.count && mainSlots[slot] ? 1 : holePhotoPenalty }
+        var mainFaces = 0
 
         var states: [PartState] = []
         var inPhoto = 0
@@ -258,6 +327,7 @@ enum MeshPhotoTexturer {
         let keptCameras = kept.map { cameras[$0] }
         monitor.beginStage()
         for (part, input) in parts.enumerated() {
+            restSeconds += pace()
             if stopped() { return .failure(CancellationError()) }
             let base = partStart[part]
             let points = world[part]
@@ -279,7 +349,8 @@ enum MeshPhotoTexturer {
                 let global = base + face
                 var top: [(slot: Int, value: Float)] = []
                 for (mapped, index) in kept.enumerated() where isVisible(visible, camera: index, face: global, words: words) {
-                    guard let value = score(a, b, c, cameras[index]) else { continue }
+                    guard let raw = score(a, b, c, cameras[index]) else { continue }
+                    let value = raw * tier(mapped)
                     if top.count < outlierCandidates {
                         top.append((mapped, value))
                     } else if let worst = top.indices.max(by: { top[$0].value < top[$1].value }), value < top[worst].value {
@@ -307,7 +378,7 @@ enum MeshPhotoTexturer {
             smoothChoices(input, world: points, facesOf: facesOf, valid: valid, best: best, slots: &slots, uvs: &faceUVs, cameras: keptCameras, isVisible: { slot, face in
                 isVisible(visible, camera: kept[slot], face: base + face, words: words)
             }, penalty: { slot, face in
-                outliers[face].contains(Int32(slot)) ? outlierPenalty : 1
+                (outliers[face].contains(Int32(slot)) ? outlierPenalty : 1) * tier(slot)
             }, isCancelled: stopped)
             for face in 0..<input.faceCount where valid[face] {
                 if slots[face] >= 0 {
@@ -318,7 +389,9 @@ enum MeshPhotoTexturer {
                 let (a, b, c) = facePoints(input, world: points, face: face)
                 var bestRelaxed = Float.greatestFiniteMagnitude
                 for (mapped, camera) in keptCameras.enumerated() {
-                    guard let value = score(a, b, c, camera, relaxed: true), value < bestRelaxed, let coords = clampedUVs(a, b, c, camera) else { continue }
+                    guard let raw = score(a, b, c, camera, relaxed: true) else { continue }
+                    let value = raw * tier(mapped)
+                    guard value < bestRelaxed, let coords = clampedUVs(a, b, c, camera) else { continue }
                     bestRelaxed = value
                     slots[face] = mapped
                     faceUVs.replaceSubrange((face * 6)..<(face * 6 + 6), with: coords)
@@ -332,6 +405,7 @@ enum MeshPhotoTexturer {
                 : 0
             filled += looseFilled
             looseTotal += looseFilled
+            mainFaces += slots.filter { $0 >= 0 && $0 < mainSlots.count && mainSlots[$0] }.count
             states.append(PartState(valid: valid, slots: slots, uvs: faceUVs))
             monitor.tick(of: parts.count, from: 0.7, to: 0.85)
         }
@@ -345,7 +419,10 @@ enum MeshPhotoTexturer {
         for face in 0..<faceTotal {
             centroids.append((corners[face * 3] + corners[face * 3 + 1] + corners[face * 3 + 2]) / 3)
         }
-        let samples = kept.map { index in candidates[index].imageURL.flatMap(loadLuminance) }
+        let samples = kept.map { index -> Luminance? in
+            restSeconds += pace()
+            return candidates[index].imageURL.flatMap(loadLuminance)
+        }
         let pairs = gainPairs(kept: kept, visible: visible, words: words, centroids: centroids, cameras: cameras, samples: samples)
         if stopped() { return .failure(CancellationError()) }
         var gains = levelGains(pairs: pairs, count: kept.count)
@@ -365,11 +442,15 @@ enum MeshPhotoTexturer {
         monitor.beginStage()
         var partTints: [[SIMD3<Float>]] = []
         for (part, input) in parts.enumerated() {
+            restSeconds += pace()
             if stopped() { return .failure(CancellationError()) }
             partTints.append(seamTints(input, world: world[part], valid: states[part].valid, slots: states[part].slots, cameras: keptCameras, samples: samples, gains: gains, isCancelled: stopped))
         }
         let headroom = kept.indices.map { liftHeadroom(samples[$0], gain: gains[$0]) }
+        var wantedTints = partTints
         let lift = foldLift(tints: &partTints, slots: states.map(\.slots), headroom: headroom)
+        var partBoosts = MeshPhotoBoost.localBoost(wanted: wantedTints, slots: states.map(\.slots), lift: lift, cap: exp(seamBlendLimit))
+        wantedTints = []
         for slot in gains.indices where slot < lift.count {
             gains[slot] *= lift[slot]
         }
@@ -380,6 +461,7 @@ enum MeshPhotoTexturer {
         var rects: [MeshPhotoAtlas.Rect] = []
         var chartOf: [[Int32]] = []
         for (part, input) in parts.enumerated() {
+            restSeconds += pace()
             if stopped() { return .failure(CancellationError()) }
             let state = states[part]
             var map = [Int32](repeating: -1, count: input.faceCount)
@@ -398,11 +480,21 @@ enum MeshPhotoTexturer {
         }
         DiagnosticsLog.shared.record("Photo model atlas: \(rects.count) photo parts from \(Set(rects.map(\.slot)).count) photos on \(atlas.pageCount) of up to \(pageLimit) pages at \(Int((atlas.scale * 100).rounded()))% size", category: .state)
         var floorTotal = 0
+        var boostTriangles = [[MeshPhotoBoost.Triangle]](repeating: [], count: atlas.pageCount)
         for (part, input) in parts.enumerated() {
+            restSeconds += pace()
             if stopped() { return .failure(CancellationError()) }
             let state = states[part]
             var tints = partTints[part]
             partTints[part] = []
+            let boosts = part < partBoosts.count ? partBoosts[part] : []
+            if part < partBoosts.count { partBoosts[part] = [] }
+            var boostedCharts = Set<Int>()
+            for face in 0..<input.faceCount where state.valid[face] && face * 3 + 2 < boosts.count && chartOf[part][face] >= 0 {
+                if max(boosts[face * 3].max(), boosts[face * 3 + 1].max(), boosts[face * 3 + 2].max()) > MeshPhotoBoost.minBoost {
+                    boostedCharts.insert(Int(chartOf[part][face]))
+                }
+            }
             if holeFix.fillsColour {
                 colouredTotal += fillColours(input, world: world[part], valid: state.valid, slots: state.slots, cameras: keptCameras, samples: samples, tints: &tints, isCancelled: stopped, floorFilled: { floorTotal += $0 })
             }
@@ -422,6 +514,16 @@ enum MeshPhotoTexturer {
                         let mapped = MeshPhotoAtlas.remap(u: state.uvs[face * 6 + corner * 2], v: state.uvs[face * 6 + corner * 2 + 1], rect: rect, placement: place, width: photoSizes[rect.slot].width, height: photoSizes[rect.slot].height, pageHeight: atlas.heights[place.page])
                         faceUVs[corner * 2] = mapped.u
                         faceUVs[corner * 2 + 1] = mapped.v
+                    }
+                    if face * 3 + 2 < boosts.count, page < boostTriangles.count, boostedCharts.contains(chart) {
+                        boostTriangles[page].append(MeshPhotoBoost.Triangle(
+                            a: SIMD2<Float>(faceUVs[0], faceUVs[1]),
+                            b: SIMD2<Float>(faceUVs[2], faceUVs[3]),
+                            c: SIMD2<Float>(faceUVs[4], faceUVs[5]),
+                            boostA: boosts[face * 3],
+                            boostB: boosts[face * 3 + 1],
+                            boostC: boosts[face * 3 + 2]
+                        ))
                     }
                 }
                 let key = (page + 1) * 256 + Int(faceClass(input, face))
@@ -466,15 +568,35 @@ enum MeshPhotoTexturer {
         let photosWithParts = Set(atlas.rects.map(\.slot)).count
 
         var unreadable = 0
+        var boostReport = MeshPhotoBoost.Report()
+        var boostSeconds: Double = 0
+        var boostFailed = 0
         monitor.beginStage()
         let drawn = MeshPhotoAtlas.draw(plan: atlas, sizes: photoSizes, load: { slot in
+            restSeconds += pace()
             monitor.tick(of: max(1, photosWithParts), from: 0.92, to: 0.98)
             guard let url = candidates[kept[slot]].imageURL, let image = loadImage(url) else {
                 unreadable += 1
                 return nil
             }
             return applyGain(gains[slot], to: image, context: context)
-        }, isCancelled: stopped, lowMemory: { lowMemory(available: Int(os_proc_available_memory())) })
+        }, isCancelled: stopped, lowMemory: { lowMemory(available: Int(os_proc_available_memory())) }, finish: { page, context in
+            guard page < boostTriangles.count, !boostTriangles[page].isEmpty else { return }
+            restSeconds += pace()
+            let boostStarted = Date()
+            if MeshPhotoBoost.apply(context: context, triangles: boostTriangles[page]) {
+                boostReport.pagesChanged += 1
+                boostReport.triangles += boostTriangles[page].count
+                for triangle in boostTriangles[page] {
+                    boostReport.maxBoost = max(boostReport.maxBoost, triangle.maxBoost)
+                }
+            } else {
+                boostFailed += 1
+            }
+            boostTriangles[page] = []
+            boostSeconds += Date().timeIntervalSince(boostStarted)
+        })
+        boostTriangles = []
         let pages: [CGImage]
         let inTexture: Int
         switch drawn {
@@ -485,6 +607,13 @@ enum MeshPhotoTexturer {
             return .failure(error)
         }
         monitor.endStage("photo pages")
+        if boostReport.triangles > 0 {
+            DiagnosticsLog.shared.record(String(format: "Photo model colours: %ld faces on %ld pages in brightened photo parts, lit up in place where their photo was held back (most %.2fx), took %.1f s%@", boostReport.triangles, boostReport.pagesChanged, boostReport.maxBoost, boostSeconds, boostFailed > 0 ? ", \(boostFailed) pages could not be changed" : ""), category: .state)
+        } else {
+            DiagnosticsLog.shared.record("Photo model colours: no face needed brightening in place", category: .state)
+        }
+        DiagnosticsLog.shared.record(String(format: "Photo model pacing: rested %.1f s so a warm phone is not pushed harder, %@, waited %d times for %.0f s for a hot phone to cool down", restSeconds, big ? "big render paced from the start" : "normal render", monitor.coolWaits, monitor.coolSeconds), category: .state)
+        DiagnosticsLog.shared.record("Photo model photos: \(mainSlots.filter { $0 }.count) main photos cover most of the room, \(kept.count - mainSlots.filter { $0 }.count) more only where they see much more, \(mainFaces) triangles coloured from a main photo", category: .state)
         var sources: [PhotoSource?] = []
         switch MeshPhotoAtlas.write(pages, quality: LidarModelGlb.jpegQuality) {
         case .success(let urls):
@@ -497,6 +626,18 @@ enum MeshPhotoTexturer {
         var output = Output(parts: outputs, images: streaming ? [] : pages.map { Optional($0) }, photoSources: sources, photosUnreadable: unreadable, facesInPhoto: inPhoto, facesFilled: filled, totalFaces: totalFaces, photosUsed: kept.count, gains: gains, photosLinedUp: usable.count, photosChecked: candidates.count, photoLimit: limit, photosInTexture: inTexture, photoLongSide: MeshPhotoAtlas.pageSize, photosNudged: nudged, holeFix: holeFix, facesLoose: looseTotal, facesColoured: colouredTotal, facesThin: slivers, ceilingColour: ceilingColour)
         output.atlasPages = atlas.pageCount
         output.atlasScale = atlas.scale
+        output.brightenedFaces = boostReport.triangles
+        output.brightenedPages = boostReport.pagesChanged
+        output.brightenedMost = boostReport.maxBoost
+        output.brightenSeconds = boostSeconds
+        output.restSeconds = restSeconds
+        output.bigRender = big
+        output.coolWaits = monitor.coolWaits
+        output.coolSeconds = monitor.coolSeconds
+        output.mainPhotos = mainSlots.filter { $0 }.count
+        output.mainFaces = mainFaces
+        output.heatAtStart = heatAtStart
+        output.heatAtEnd = ProcessInfo.processInfo.thermalState
         output.outlierFaces = outlierFaces
         return .success(output)
     }
@@ -552,11 +693,31 @@ enum MeshPhotoTexturer {
     }
 
     static func coverCameras(visible: [UInt64], cameras: Int, words: Int, limit: Int, steadiness: [Float] = []) -> [Int] {
+        coverOrder(visible: visible, cameras: cameras, words: words, limit: limit, steadiness: steadiness).sorted()
+    }
+
+    static func mainPhotos(visible: [UInt64], cameras: Int, words: Int, limit: Int = mainPhotoLimit, share: Float = mainCoverShare, steadiness: [Float] = []) -> [Int] {
+        guard words > 0, visible.count >= cameras * words else { return [] }
+        var union = [UInt64](repeating: 0, count: words)
+        for camera in 0..<cameras {
+            let base = camera * words
+            for word in 0..<words {
+                union[word] |= visible[base + word]
+            }
+        }
+        let total = union.reduce(0) { $0 + $1.nonzeroBitCount }
+        guard total > 0 else { return [] }
+        let target = Int((Float(total) * share).rounded(.up))
+        return coverOrder(visible: visible, cameras: cameras, words: words, limit: limit, steadiness: steadiness, stopAt: target).sorted()
+    }
+
+    static func coverOrder(visible: [UInt64], cameras: Int, words: Int, limit: Int, steadiness: [Float] = [], stopAt: Int = .max) -> [Int] {
         guard words > 0, visible.count >= cameras * words else { return [] }
         var cover = [UInt64](repeating: 0, count: words)
+        var covered = 0
         var chosen: [Int] = []
         var used = Set<Int>()
-        while chosen.count < limit {
+        while chosen.count < limit && covered < stopAt {
             var best = -1
             var bestGain: Float = 0
             for camera in 0..<cameras where !used.contains(camera) {
@@ -576,10 +737,11 @@ enum MeshPhotoTexturer {
             used.insert(best)
             let base = best * words
             for word in 0..<words {
+                covered += (visible[base + word] & ~cover[word]).nonzeroBitCount
                 cover[word] |= visible[base + word]
             }
         }
-        return chosen.sorted()
+        return chosen
     }
 
     static func levelGains(pairs: [(Int, Int, Float)], count: Int) -> [Float] {
@@ -1142,7 +1304,7 @@ enum MeshPhotoTexturer {
         )
     }
 
-    private static func visibility(corners: [SIMD3<Float>], faceTotal: Int, words: Int, cameras: [Camera], monitor: Monitor) -> ([UInt64], [Int32]) {
+    private static func visibility(corners: [SIMD3<Float>], faceTotal: Int, words: Int, cameras: [Camera], monitor: Monitor, big: Bool) -> ([UInt64], [Int32]) {
         var visible = [UInt64](repeating: 0, count: cameras.count * words)
         var bestCamera = [Int32](repeating: -1, count: faceTotal)
         let chunks = (faceTotal + chunkFaces - 1) / chunkFaces
@@ -1151,6 +1313,8 @@ enum MeshPhotoTexturer {
                 corners.withUnsafeBufferPointer { points in
                     monitor.beginStage()
                     DispatchQueue.concurrentPerform(iterations: chunks) { chunk in
+                        guard !monitor.isCancelled else { return }
+                        _ = MeshPhotoPacing.rest(isCancelled: { monitor.isCancelled }, big: big, monitor: monitor)
                         guard !monitor.isCancelled else { return }
                         let start = chunk * chunkFaces
                         let end = min(start + chunkFaces, faceTotal)

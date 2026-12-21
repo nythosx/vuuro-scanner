@@ -94,6 +94,16 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertNotNil(MeshPhotoTexturer.score(a, b, c, camera(depth: [2000, 2000, 2000, 2000])))
     }
 
+    func testMainPhotosStopOnceMostOfTheRoomIsCovered() {
+        XCTAssertEqual(MeshPhotoTexturer.coverOrder(visible: [0b0011, 0b1110, 0b1000], cameras: 3, words: 1, limit: 3), [1, 0])
+        let big: UInt64 = (1 << 60) - 1
+        let visible: [UInt64] = [big, 1 << 60, 1 << 61, 1 << 62]
+        XCTAssertEqual(MeshPhotoTexturer.mainPhotos(visible: visible, cameras: 4, words: 1, share: 0.9), [0])
+        XCTAssertEqual(MeshPhotoTexturer.mainPhotos(visible: visible, cameras: 4, words: 1, share: 1), [0, 1, 2, 3])
+        XCTAssertEqual(MeshPhotoTexturer.mainPhotos(visible: visible, cameras: 4, words: 1, limit: 2, share: 1), [0, 1])
+        XCTAssertEqual(MeshPhotoTexturer.mainPhotos(visible: [0, 0], cameras: 2, words: 1), [])
+    }
+
     func testKeepsThePhotosThatCoverTheMostNewTriangles() {
         let visible: [UInt64] = [0b0000_1111, 0b0000_0111, 0b1111_0000, 0b0000_0000]
         XCTAssertEqual(MeshPhotoTexturer.coverCameras(visible: visible, cameras: 4, words: 1, limit: 3), [0, 2])

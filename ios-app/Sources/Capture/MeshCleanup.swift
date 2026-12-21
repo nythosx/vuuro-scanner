@@ -8,6 +8,10 @@ enum MeshCleanup {
     static let outwardReachM: Float = 0.35
     static let outwardFacing: Float = 0.5
     static let pieceMinArea: Float = 0.3
+    static let outsideMarginM: Float = 0.15
+    static let outsideReachM: Float = 1.0
+    static let openingSideM: Float = 0.3
+    static let openRings = 2
     static let spurRounds = 6
     static let spurMinNeighbours = 2
     static let flatNormalY: Float = 0.8
@@ -36,14 +40,30 @@ enum MeshCleanup {
         var outwardWall = 0
         var fragments = 0
         var spurs = 0
+        var outsideRoom = 0
+        var bridged = 0
 
-        var total: Int { belowFloor + outwardWall + fragments + spurs }
+        var total: Int { belowFloor + outwardWall + fragments + spurs + outsideRoom + bridged }
+    }
+
+    struct Opening {
+        let centre: SIMD3<Float>
+        let xAxis: SIMD3<Float>
+        let zAxis: SIMD3<Float>
+        let halfWidth: Float
+        let halfDepth: Float
+
+        func contains(_ point: SIMD3<Float>) -> Bool {
+            let rel = point - centre
+            return abs(simd_dot(rel, xAxis)) <= halfWidth && abs(simd_dot(rel, zAxis)) <= halfDepth
+        }
     }
 
     struct Room {
         let floorLevel: Float?
         let outlines: [[SIMD2<Float>]]
         let stairs: [MeshPlaneFill.Stairs]
+        let openings: [Opening]
 
         init(boxes: [LidarRoomBox]) {
             var levels: [Float] = []
@@ -56,6 +76,30 @@ enum MeshCleanup {
             floorLevel = levels.min()
             self.outlines = outlines
             stairs = MeshPlaneFill.stairsFootprints(boxes)
+            openings = boxes.compactMap { box -> Opening? in
+                guard box.kind == "door" || box.kind == "window", box.transform.count == 16, box.dimensions.count >= 3, box.transform.allSatisfy({ $0.isFinite }) else { return nil }
+                let t = box.transform
+                return Opening(centre: SIMD3<Float>(t[12], t[13], t[14]), xAxis: SIMD3<Float>(t[0], t[1], t[2]), zAxis: SIMD3<Float>(t[8], t[9], t[10]), halfWidth: max(0, box.dimensions[0]) / 2 + openingSideM, halfDepth: max(0, box.dimensions[2]) / 2 + outsideReachM)
+            }
+        }
+
+        func isOutside(_ point: SIMD3<Float>) -> Bool {
+            guard !outlines.isEmpty else { return false }
+            let flat = SIMD2<Float>(point.x, point.z)
+            var best = Float.greatestFiniteMagnitude
+            for polygon in outlines {
+                if MeshPlaneFill.inside(flat, polygon) { return false }
+                for index in polygon.indices {
+                    let a = polygon[index]
+                    let b = polygon[(index + 1) % polygon.count]
+                    let edge = b - a
+                    let size = simd_length_squared(edge)
+                    let along = size > 1e-12 ? min(max(simd_dot(flat - a, edge) / size, 0), 1) : 0
+                    best = min(best, simd_length(flat - (a + along * edge)))
+                }
+            }
+            guard best > outsideMarginM, best < outsideReachM else { return false }
+            return !inStairs(point) && !openings.contains { $0.contains(point) }
         }
 
         func inStairs(_ point: SIMD3<Float>, reach: Float = stairsReachM) -> Bool {
@@ -120,6 +164,10 @@ enum MeshCleanup {
                 removed.belowFloor += 1
                 continue
             }
+            if room.isOutside(centre) {
+                removed.outsideRoom += 1
+                continue
+            }
             let isWall = classes.map { face < $0.count && $0[face] == DepthMeshFusion.wallClass } ?? false
             if isWall {
                 let cross = simd_cross(b - a, c - a)
@@ -135,10 +183,13 @@ enum MeshCleanup {
             stage.append(face)
         }
         let pieces = Set(pieceKeep(faces: faces, world: world, kept: stage))
-        let unspurred = Set(spurKeep(faces: faces, kept: stage))
-        let final = stage.filter { pieces.contains($0) && unspurred.contains($0) }
+        let unspurred = spurKeep(faces: faces, kept: stage)
+        let unspurredSet = Set(unspurred)
+        let opened = Set(openKeep(faces: faces, world: world, kept: unspurred.filter { pieces.contains($0) }))
+        let final = stage.filter { opened.contains($0) }
         removed.fragments = stage.count - pieces.count
-        removed.spurs = stage.filter { pieces.contains($0) && !unspurred.contains($0) }.count
+        removed.spurs = stage.filter { pieces.contains($0) && !unspurredSet.contains($0) }.count
+        removed.bridged = unspurred.filter { pieces.contains($0) && !opened.contains($0) }.count
         return (final, removed)
     }
 
@@ -323,6 +374,61 @@ enum MeshCleanup {
             for position in thin { alive[position] = false }
         }
         return kept.indices.filter { alive[$0] }.map { kept[$0] }
+    }
+
+    static func openKeep(faces: [UInt32], world: [SIMD3<Float>], kept: [Int], minimum: Float = pieceMinArea, rings: Int = openRings) -> [Int] {
+        guard !kept.isEmpty else { return kept }
+        var firstOnEdge: [UInt64: Int] = [:]
+        firstOnEdge.reserveCapacity(kept.count * 2)
+        var neighbours = [[Int]](repeating: [], count: kept.count)
+        for (position, face) in kept.enumerated() {
+            for corner in 0..<3 {
+                let p = faces[face * 3 + corner]
+                let q = faces[face * 3 + (corner + 1) % 3]
+                let key = UInt64(min(p, q)) << 32 | UInt64(max(p, q))
+                if let other = firstOnEdge[key] {
+                    neighbours[position].append(other)
+                    neighbours[other].append(position)
+                } else {
+                    firstOnEdge[key] = position
+                }
+            }
+        }
+        let core = neighbours.map { $0.count >= 3 }
+        var parent = Array(0..<kept.count)
+        func root(_ node: Int) -> Int {
+            var node = node
+            while parent[node] != node {
+                parent[node] = parent[parent[node]]
+                node = parent[node]
+            }
+            return node
+        }
+        for position in kept.indices where core[position] {
+            for other in neighbours[position] where core[other] {
+                let x = root(position), y = root(other)
+                if x != y { parent[x] = y }
+            }
+        }
+        var area = [Float](repeating: 0, count: kept.count)
+        for (position, face) in kept.enumerated() where core[position] {
+            let a = world[Int(faces[face * 3])], b = world[Int(faces[face * 3 + 1])], c = world[Int(faces[face * 3 + 2])]
+            area[root(position)] += simd_length(simd_cross(b - a, c - a)) / 2
+        }
+        var keep = kept.indices.map { core[$0] && area[root($0)] >= minimum }
+        var front = kept.indices.filter { keep[$0] }
+        for _ in 0..<max(0, rings) {
+            var next: [Int] = []
+            for position in front {
+                for other in neighbours[position] where !keep[other] {
+                    keep[other] = true
+                    next.append(other)
+                }
+            }
+            if next.isEmpty { break }
+            front = next
+        }
+        return kept.indices.filter { keep[$0] }.map { kept[$0] }
     }
 
     static func pieceKeep(faces: [UInt32], world: [SIMD3<Float>], kept: [Int], minimum: Float = pieceMinArea) -> [Int] {

@@ -67,6 +67,51 @@ final class MeshCleanupTests: XCTestCase {
         XCTAssertGreaterThan(result.kept.count, floor.count * 9 / 10)
     }
 
+    func testPiecesOutsideTheRoomWallsAreLeftOutButNotAtAWindowOrFarAway() {
+        XCTAssertFalse(room.isOutside(SIMD3<Float>(2, 1, 2)))
+        XCTAssertFalse(room.isOutside(SIMD3<Float>(4.1, 1, 2)))
+        XCTAssertTrue(room.isOutside(SIMD3<Float>(4.4, 1, 2)))
+        XCTAssertFalse(room.isOutside(SIMD3<Float>(5.5, 1, 2)))
+        let window = LidarRoomBox(kind: "window", category: "window", transform: [0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0, 4, 1, 2, 1], dimensions: [1, 1, 0])
+        let withWindow = MeshCleanup.Room(boxes: boxes + [window])
+        XCTAssertFalse(withWindow.isOutside(SIMD3<Float>(4.4, 1, 2)))
+        XCTAssertTrue(withWindow.isOutside(SIMD3<Float>(4.4, 1, 3.5)))
+        XCTAssertFalse(MeshCleanup.Room(boxes: []).isOutside(SIMD3<Float>(9, 1, 9)))
+        var sheet = Sheet()
+        let floor = sheet.add(x: 0...2, z: 0...2, y: 0, classId: 2)
+        let outside = sheet.add(x: 4.3...4.8, z: 1...1.5, y: 1, classId: 0)
+        let result = MeshCleanup.keep(sheet.part, kept: Array(0..<(sheet.faces.count / 3)), room: room)
+        XCTAssertEqual(result.removed.outsideRoom, outside.count)
+        XCTAssertTrue(result.kept.allSatisfy { floor.contains($0) })
+    }
+
+    func testASmallPieceHangingOnAThinStripIsLeftOut() {
+        var sheet = Sheet()
+        let floor = sheet.add(x: 0...2, z: 0...2, y: 0, classId: 2)
+        let floorBase = UInt32(0)
+        let small = sheet.add(x: 2.4...2.7, z: 0.9...1.2, y: 0, classId: 0, steps: 6)
+        let smallBase = UInt32(121)
+        let p0 = floorBase + 10 * 11 + 5
+        let q0 = floorBase + 10 * 11 + 6
+        let p2 = smallBase + 2
+        let q2 = smallBase + 3
+        let p1 = UInt32(sheet.vertices.count / 3)
+        sheet.vertices.append(contentsOf: [2.2, 0, 1.0])
+        let q1 = p1 + 1
+        sheet.vertices.append(contentsOf: [2.2, 0, 1.1])
+        let strip = (sheet.faces.count / 3)..<(sheet.faces.count / 3 + 4)
+        sheet.faces.append(contentsOf: [p0, p1, q1, p0, q1, q0, p1, p2, q2, p1, q2, q1])
+        sheet.classes.append(contentsOf: [0, 0, 0, 0])
+        let all = Array(0..<(sheet.faces.count / 3))
+        XCTAssertEqual(MeshCleanup.pieceKeep(faces: sheet.faces, world: MeshCleanup.worldPoints(sheet.part), kept: all).count, all.count)
+        XCTAssertTrue(Set(strip).isSubset(of: Set(MeshCleanup.spurKeep(faces: sheet.faces, kept: all))))
+        let result = MeshCleanup.keep(sheet.part, kept: all, room: room)
+        XCTAssertTrue(result.kept.allSatisfy { !small.contains($0) })
+        XCTAssertGreaterThanOrEqual(result.removed.bridged, small.count - 4)
+        XCTAssertGreaterThanOrEqual(result.kept.filter { floor.contains($0) }.count, floor.count - 4)
+        XCTAssertLessThanOrEqual(result.kept.filter { strip.contains($0) }.count, 2)
+    }
+
     func testThinSpursArePeeledButAWholeSheetStays() {
         let faces: [UInt32] = [0, 1, 2, 1, 3, 2, 3, 4, 2]
         XCTAssertEqual(MeshCleanup.spurKeep(faces: faces, kept: [0, 1, 2]), [])

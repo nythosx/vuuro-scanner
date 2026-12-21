@@ -52,7 +52,7 @@ struct HeadroomGrid: Codable, Equatable {
     }
 }
 
-struct ScanCoverageFace {
+struct ScanCoverageFace: Sendable {
     let center: SIMD3<Float>
     let normalY: Float
     let classification: UInt8
@@ -961,6 +961,7 @@ final class ScanCoverageTracker: ObservableObject {
     static let maxFacesPerBatch = 150_000
     static let pathSpacingM: Float = 0.25
     static let maxPathPoints = 2000
+    static let maxDepthPatches = 240
 
     @Published private(set) var snapshot = ScanCoverageSnapshot()
     @Published private(set) var hasMesh = false
@@ -987,6 +988,9 @@ final class ScanCoverageTracker: ObservableObject {
     private var isWorking = false
     private var work: Task<Void, Never>?
     private var latestCamera: simd_float4x4?
+    private var depthPatchIds: [UUID] = []
+    private var depthPatchSet: Set<UUID> = []
+    private var depthUseLogged = false
 
     struct AnchorKey: Equatable, Sendable {
         let vertices: Int
@@ -1013,10 +1017,15 @@ final class ScanCoverageTracker: ObservableObject {
         }
     }
 
+    private enum JobSource: Sendable {
+        case mesh(ScanCoverageMeshCopy)
+        case depth([ScanCoverageFace])
+    }
+
     private struct Job: Sendable {
         let id: UUID
         let key: AnchorKey
-        let mesh: ScanCoverageMeshCopy
+        let source: JobSource
     }
 
     private struct Done: Sendable {
@@ -1053,6 +1062,9 @@ final class ScanCoverageTracker: ObservableObject {
         hasMesh = false
         roomIsDark = false
         summary = nil
+        depthPatchIds = []
+        depthPatchSet = []
+        depthUseLogged = false
     }
 
     func updateWalls(_ walls: [ScanCoverageWall], stairs: [ScanCoverageStair] = [], roomAreaM2: Double?) {
@@ -1073,6 +1085,9 @@ final class ScanCoverageTracker: ObservableObject {
         roomHeadroomShare = nil
         roomHeadroomGrid = nil
         guard hasMesh else { return summary }
+        if !depthPatchSet.isEmpty {
+            DiagnosticsLog.shared.record("Room coverage numbers come from LiDAR depth (\(depthPatchIds.count) depth pieces): ARKit gave no mesh for this room", category: .state)
+        }
         var finished = grid.snapshot(cameraTransform: latestCamera, path: path, walls: walls, roomAreaM2: roomAreaM2, stairs: stairs, skipFloorNear: floorWatch.skipped)
         finished.oneSided = views.oneSided(in: finished.wall.union(finished.furniture))
         snapshot = finished
@@ -1102,16 +1117,24 @@ final class ScanCoverageTracker: ObservableObject {
             current.append((anchor: anchor, key: key))
         }
         let ids = Set(current.map(\.anchor.identifier))
-        grid.keepOnly(ids)
-        anchorKeys = anchorKeys.filter { ids.contains($0.key) }
         guard !current.isEmpty else {
-            if hasMesh {
+            grid.keepOnly(depthPatchSet)
+            anchorKeys = [:]
+            if ingestDepth(frame) { return }
+            if hasMesh, depthPatchSet.isEmpty {
                 hasMesh = false
                 snapshot = ScanCoverageSnapshot()
                 DiagnosticsLog.shared.record("Coverage map hidden: the session reported no new LiDAR mesh for this room (\(meshAnchors.count) mesh pieces, all from an earlier room or none)", category: .state)
             }
             return
         }
+        if !depthPatchSet.isEmpty {
+            DiagnosticsLog.shared.record("Coverage map: LiDAR mesh arrived, the map built from depth is replaced by the mesh (\(depthPatchIds.count) depth pieces dropped)", category: .state)
+            depthPatchIds = []
+            depthPatchSet = []
+        }
+        grid.keepOnly(ids)
+        anchorKeys = anchorKeys.filter { ids.contains($0.key) }
         var unseen: [(anchor: ARMeshAnchor, key: AnchorKey)] = []
         var changed: [(anchor: ARMeshAnchor, key: AnchorKey)] = []
         for item in current {
@@ -1134,9 +1157,33 @@ final class ScanCoverageTracker: ObservableObject {
                 anchorKeys[item.anchor.identifier] = item.key
                 continue
             }
-            jobs.append(Job(id: item.anchor.identifier, key: item.key, mesh: mesh))
+            jobs.append(Job(id: item.anchor.identifier, key: item.key, source: .mesh(mesh)))
             facesLeft -= item.key.faces
         }
+        startWork(jobs, frame: frame)
+    }
+
+    private func ingestDepth(_ frame: ARFrame) -> Bool {
+        guard let faces = ScanCoverageDepth.faces(frame: frame) else { return false }
+        let id = UUID()
+        depthPatchIds.append(id)
+        depthPatchSet.insert(id)
+        if depthPatchIds.count > Self.maxDepthPatches {
+            let dropped = depthPatchIds.removeFirst()
+            depthPatchSet.remove(dropped)
+            grid.keepOnly(depthPatchSet)
+        }
+        if !depthUseLogged {
+            depthUseLogged = true
+            DiagnosticsLog.shared.record("Coverage map built from LiDAR depth: ARKit gave no mesh for this room yet", category: .state)
+        }
+        let position = SIMD3<Float>(frame.camera.transform.columns.3.x, frame.camera.transform.columns.3.y, frame.camera.transform.columns.3.z)
+        let key = AnchorKey(vertices: 0, faces: faces.count, position: position)
+        startWork([Job(id: id, key: key, source: .depth(faces))], frame: frame)
+        return true
+    }
+
+    private func startWork(_ jobs: [Job], frame: ARFrame) {
         let base = grid
         let walls = walls
         let roomAreaM2 = roomAreaM2
@@ -1152,7 +1199,14 @@ final class ScanCoverageTracker: ObservableObject {
             var done: [Done] = []
             for job in jobs {
                 if Task.isCancelled { return }
-                let cells = ScanCoverageGrid.cells(from: job.mesh.faces())
+                let faces: [ScanCoverageFace]
+                switch job.source {
+                case .mesh(let mesh):
+                    faces = mesh.faces()
+                case .depth(let depthFaces):
+                    faces = depthFaces
+                }
+                let cells = ScanCoverageGrid.cells(from: faces)
                 working.set(job.id, cells: cells)
                 done.append(Done(id: job.id, key: job.key, cells: cells))
             }
@@ -1169,7 +1223,9 @@ final class ScanCoverageTracker: ObservableObject {
         work = nil
         for item in done {
             grid.set(item.id, cells: item.cells)
-            anchorKeys[item.id] = item.key
+            if !depthPatchSet.contains(item.id) {
+                anchorKeys[item.id] = item.key
+            }
         }
         rotation += done.count
         var current = latestCamera.map { ScanCoverageGrid.moved(snapshot, to: $0) } ?? snapshot

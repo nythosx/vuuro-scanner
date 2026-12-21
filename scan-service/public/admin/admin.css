@@ -543,3 +543,17 @@ select { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
 .render-log-bar input { flex: 1 1 220px; min-width: 0; padding: 6px 10px; font-size: 13px; }
 .render-log-bar button { padding: 6px 12px; font-size: 13px; }
 .render-log pre { margin: 0; padding: 12px; max-height: 360px; overflow: auto; font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+.render-photos { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); padding: 12px; }
+.render-photos[hidden] { display: none; }
+.render-photos h3 { margin: 0 0 4px; font-size: 15px; }
+.render-photo-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-top: 8px; }
+.render-photo-column { min-width: 0; }
+.render-photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin-top: 8px; max-height: 520px; overflow: auto; }
+.render-photo { margin: 0; min-width: 0; }
+.render-photo button { display: block; width: 100%; padding: 0; border: 2px solid transparent; border-radius: 6px; background: #ddd; overflow: hidden; cursor: pointer; }
+.render-photo button[aria-pressed="true"] { border-color: var(--accent); }
+.render-photo img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.render-photo figcaption { font-size: 11px; line-height: 1.35; margin-top: 2px; color: var(--muted, #666); word-break: break-word; }
+.render-frame-picture { display: block; width: 100%; aspect-ratio: 4 / 3; background: #ddd; border-radius: 6px; overflow: hidden; }
+.render-frame-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.render-frame-stand { padding: 0 6px; min-height: 0; line-height: 1.6; font-size: 14px; cursor: pointer; }

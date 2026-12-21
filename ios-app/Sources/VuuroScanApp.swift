@@ -472,6 +472,7 @@ private struct RoomCaptureFlowStep: View {
     @State private var captureGroupId: String = ""
     @State private var roomTypeGuessOn = RoomTypeGuessSettings.isEnabled
     @State private var showsLiveMesh = false
+    @State private var liveMeshMissing = false
     @State private var didStart = false
     @State private var showCorrectionDialog = false
     @State private var showRoomNamePrompt = false
@@ -659,6 +660,7 @@ private struct RoomCaptureFlowStep: View {
                 }
                 .captureInterruptionWarnings(isScanning: coordinator.state == .scanning)
                 .onReceive(coordinator.lidarRecorder.status.$meshUnavailable) { unavailable in
+                    liveMeshMissing = unavailable
                     guard unavailable, showsLiveMesh, showsSingleCaptureChrome else { return }
                     VuuroToast.shared.show(vuuroLocalized(LidarRecordingStatus.meshUnavailableText), duration: 6)
                 }
@@ -780,7 +782,7 @@ private struct RoomCaptureFlowStep: View {
                 }
                 .accessibilityIdentifier("capture.cancel")
                 Spacer(minLength: 0)
-                VuuroLiveMeshPill(isOn: showsLiveMesh) {
+                VuuroLiveMeshPill(isOn: showsLiveMesh, noMesh: liveMeshMissing) {
                     showsLiveMesh.toggle()
                     if showsLiveMesh && coordinator.lidarRecorder.status.meshUnavailable {
                         VuuroToast.shared.show(vuuroLocalized(LidarRecordingStatus.meshUnavailableText), duration: 6)

@@ -30,9 +30,12 @@ struct MeshViewer: View {
     @State private var hasFilledFloor = false
     @State private var photoTextured = false
     @State private var photoNote: String?
+    @State private var photoHeatHint: String?
     @State private var photoMonitor: MeshPhotoTexturer.Monitor?
     @State private var photoProgress: Double = 0
     @State private var photoStopping = false
+    @State private var photoCooling: TimeInterval?
+    @State private var photoRun: UUID?
     @State private var exporting = false
     @State private var exportError: String?
     @State private var photoBuild: MeshPhotoTexturer.Output?
@@ -129,14 +132,27 @@ struct MeshViewer: View {
                 VStack(spacing: 12) {
                     if photoMonitor != nil {
                         ProgressView(value: photoProgress) {
-                            Text(photoStopping ? "Stopping the photo texture" : "Building the photo texture from the keyframe photos")
+                            Text(photoStopping ? "Stopping the photo texture" : photoCooling != nil ? "Letting the phone cool down. Please wait…" : "Building the photo texture from the keyframe photos")
                         } currentValueLabel: {
                             Text("\(Int((photoProgress * 100).rounded()))%")
                                 .monospacedDigit()
                         }
                         .frame(width: 260)
                         .accessibilityIdentifier("meshViewer.photoProgress")
-                        Button("Cancel") { cancelPhotoTexture() }
+                        if let photoCooling, !photoStopping {
+                            Text(Self.coolingText(photoCooling))
+                                .font(.footnote)
+                                .multilineTextAlignment(.center)
+                                .frame(width: 260)
+                                .accessibilityIdentifier("meshViewer.photoCooling")
+                        } else if let photoHeatHint {
+                            Text(photoHeatHint)
+                                .font(.footnote)
+                                .multilineTextAlignment(.center)
+                                .frame(width: 260)
+                                .accessibilityIdentifier("meshViewer.photoHeatHint")
+                        }
+                        Button(photoCooling != nil ? "Back" : "Cancel") { cancelPhotoTexture() }
                             .disabled(photoStopping)
                             .accessibilityIdentifier("meshViewer.cancelPhoto")
                     } else {
@@ -334,6 +350,23 @@ struct MeshViewer: View {
             }
         }
         .ignoresSafeArea(edges: .bottom)
+    }
+
+    nonisolated static func coolingText(_ seconds: TimeInterval) -> String {
+        let whole = max(0, Int(seconds.rounded(.down)))
+        let time = String(format: "%d:%02d", whole / 60, whole % 60)
+        return String(format: vuuroLocalized("The phone got too hot, so the Photo model is paused until it cools down and then goes on by itself. Waiting %@. Tap Back to stop."), time)
+    }
+
+    nonisolated static func photoHeatHint(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .fair, .serious, .critical:
+            return vuuroLocalized("The phone is already warm. The Photo model builds more slowly to go easy on it, but it still warms the phone, so let it cool for a few minutes before you scan again.")
+        case .nominal:
+            return vuuroLocalized("Building the Photo model works the phone hard and warms it up. Let it cool for a few minutes before you scan again.")
+        @unknown default:
+            return vuuroLocalized("Building the Photo model works the phone hard and warms it up. Let it cool for a few minutes before you scan again.")
+        }
     }
 
     static let startViewNote = "Send to web tour opens the web 3D scan from the view you see now."
@@ -713,7 +746,12 @@ struct MeshViewer: View {
             DiagnosticsLog.shared.record("Photo texture not started: \(block.text)", category: .error)
             return
         }
+        let thermal = ProcessInfo.processInfo.thermalState
+        photoHeatHint = Self.photoHeatHint(thermal)
+        DiagnosticsLog.shared.record("Photo model started, thermal state \(thermal.rawValue), heat note shown", category: .state)
         texturing = true
+        let run = UUID()
+        photoRun = run
         CrashWatch.shared.beginStep("Photo model")
         defer { CrashWatch.shared.endStep("Photo model") }
         let monitor = MeshPhotoTexturer.Monitor()
@@ -731,7 +769,10 @@ struct MeshViewer: View {
         }
         let poll = Task { @MainActor in
             while !Task.isCancelled {
-                photoProgress = monitor.fraction
+                if photoRun == run {
+                    photoProgress = monitor.fraction
+                    photoCooling = monitor.coolingFor
+                }
                 do {
                     try await Task.sleep(nanoseconds: 250_000_000)
                 } catch {
@@ -746,9 +787,16 @@ struct MeshViewer: View {
             work.cancel()
         }
         poll.cancel()
+        guard photoRun == run else {
+            DiagnosticsLog.shared.record("Photo model finished stopping in the background after Back was tapped", category: .state)
+            logPhotoBuild(.cancelled, started: started, monitor: monitor, stages: monitor.stages, triangles: built.triangles, photosUsed: 0)
+            return
+        }
+        photoRun = nil
         texturing = false
         photoMonitor = nil
         photoStopping = false
+        photoCooling = nil
         switch result {
         case .success(let output):
             guard !Task.isCancelled, mode == .photo else {
@@ -879,8 +927,13 @@ struct MeshViewer: View {
     }
 
     private func cancelPhotoTexture() {
-        photoStopping = true
         photoMonitor?.cancel()
+        DiagnosticsLog.shared.record("Photo model: Back tapped, the viewer is free again while the build stops in the background", category: .state)
+        photoRun = nil
+        texturing = false
+        photoMonitor = nil
+        photoStopping = false
+        photoCooling = nil
         mode = .clay
     }
 
@@ -1595,6 +1648,8 @@ enum MeshSceneBuilder {
                     removed.outwardWall += result.removed.outwardWall
                     removed.fragments += result.removed.fragments
                     removed.spurs += result.removed.spurs
+                    removed.outsideRoom += result.removed.outsideRoom
+                    removed.bridged += result.removed.bridged
                     guard result.removed.total > 0 else { continue }
                     let faces = MeshHoleFill.uint32s(raw[position].faces)
                     let world = MeshCleanup.worldPoints(raw[position])
@@ -1611,12 +1666,11 @@ enum MeshSceneBuilder {
                 edgePointsTotal = edgePoints
                 flatPointsTotal = flat.snapped
                 cleanupSeconds = Date().timeIntervalSince(started)
-                DiagnosticsLog.shared.record("Mesh cleanup: \(removed.belowFloor) triangles below the floor, \(removed.outwardWall) wall triangles facing out of the room, \(removed.fragments) in pieces under 0.3 m² and \(removed.spurs) in thin spurs left out, \(edgePoints) edge points smoothed, \(flat.snapped) points on \(flat.planes) floors and table tops made flat, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
+                DiagnosticsLog.shared.record("Mesh cleanup: \(removed.belowFloor) triangles below the floor, \(removed.outwardWall) wall triangles facing out of the room, \(removed.fragments) in pieces under 0.3 m², \(removed.spurs) in thin spurs, \(removed.bridged) in small pieces hanging on a thin strip and \(removed.outsideRoom) outside the room walls left out, \(edgePoints) edge points smoothed, \(flat.snapped) points on \(flat.planes) floors and table tops made flat, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
             }
             if scanned, !raw.isEmpty {
                 let started = Date()
                 var points: [SIMD3<Float>] = []
-                var below: [SIMD3<Float>] = []
                 for (position, part) in raw.enumerated() {
                     let floats = MeshHoleFill.floats(part.vertices)
                     let faces = MeshHoleFill.uint32s(part.faces)
@@ -1627,7 +1681,6 @@ enum MeshSceneBuilder {
                         let moved = part.transform * SIMD4<Float>(floats[vertex * 3], floats[vertex * 3 + 1], floats[vertex * 3 + 2], 1)
                         world.append(SIMD3<Float>(moved.x, moved.y, moved.z))
                     }
-                    below.append(contentsOf: world)
                     var used = [Bool](repeating: false, count: count)
                     for face in (position < cleaned.count ? cleaned[position] : []) {
                         for corner in 0..<3 where face * 3 + corner < faces.count {
@@ -1639,7 +1692,8 @@ enum MeshSceneBuilder {
                         points.append(world[vertex])
                     }
                 }
-                let planes = MeshPlaneFill.fill(points: points, boxes: roomBoxes, below: below)
+                let seenViews = roomBoxes.contains { $0.kind == "floor" } ? MeshSeenPast.views(captureURL: captureURL) : []
+                let planes = MeshPlaneFill.fill(points: points, boxes: roomBoxes, backing: true, seenPast: seenViews.isEmpty ? nil : { MeshSeenPast.counts($0, views: seenViews) })
                 if let piece = planes.piece {
                     raw.append(MeshRawPart(
                         vertices: piece.vertices.withUnsafeBufferPointer { Data(buffer: $0) },
@@ -1654,7 +1708,7 @@ enum MeshSceneBuilder {
                     planeFillFaces = piece.faceCount
                 }
                 planeSeconds = Date().timeIntervalSince(started)
-                DiagnosticsLog.shared.record("Mesh planes: \(planes.floorCells) floor cells and \(planes.wallCells) wall cells on \(planes.walls) walls filled, \(planeFillFaces) triangles, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
+                DiagnosticsLog.shared.record("Mesh planes: backing \(planes.floorCells) floor cells and \(planes.wallCells) wall cells on \(planes.walls) walls, \(planes.wallCellsBehindFurniture) wall cells behind furniture, \(planes.wallTopNotchCells) notch cells at wall tops, \(planes.doorCellsSeenSolid) door cells seen solid, \(seenViews.count) depth frames checked, \(planeFillFaces) triangles, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
             }
             let scene = SCNScene()
             var triangles = 0
@@ -1806,7 +1860,8 @@ enum MeshSceneBuilder {
     static func photoMaterial(classId: UInt8, image: CGImage?, whiteBase: Bool = false) -> SCNMaterial {
         let material = SCNMaterial()
         material.name = String(classId)
-        material.isDoubleSided = true
+        material.isDoubleSided = false
+        material.cullMode = .back
         material.lightingModel = .constant
         material.diffuse.contents = image.map { UIImage(cgImage: $0) } ?? UIColor(white: whiteBase ? 1 : 0.6, alpha: 1)
         material.diffuse.wrapS = .clamp

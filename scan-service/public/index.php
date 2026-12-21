@@ -128,7 +128,7 @@ if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticP
         ];
         header('Content-Type: ' . ($mimeMap[$ext] ?? 'application/octet-stream'));
         if ($ext === 'html') {
-            header("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none';");
+            header("Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none';");
         }
         readfile($adminFile);
         return;
@@ -3369,6 +3369,60 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/lidar-capture$#', 
         return;
     }
     respond(200, ['lidar_capture' => lidarCaptureInfo($session['id']), 'received_bytes' => lidarCaptureStore()->receivedBytes($session['id'])]);
+    return;
+}
+
+if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/lidar-capture/frames$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'read_test_renders');
+    if ($session === null) {
+        return;
+    }
+    $store = lidarCaptureStore();
+    $zipPath = $store->zipPath($session['id']);
+    if ($zipPath === null) {
+        respondError(404, 'no_lidar_capture', 'No LiDAR capture has been uploaded for this session yet.');
+        return;
+    }
+    respond(200, [
+        'lidar_capture' => $store->meta($session['id']),
+        'frames' => \VuuroScan\Export\CaptureFrames::list($zipPath, $store->cacheDir($session['id'])),
+    ]);
+    return;
+}
+
+if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/lidar-capture/frame-pictures$#', $path, $m)) {
+    $session = authorizeSession($repo, $m[1], 'read_test_renders');
+    if ($session === null) {
+        return;
+    }
+    $store = lidarCaptureStore();
+    $zipPath = $store->zipPath($session['id']);
+    if ($zipPath === null) {
+        respondError(404, 'no_lidar_capture', 'No LiDAR capture has been uploaded for this session yet.');
+        return;
+    }
+    $large = ($_GET['size'] ?? '') === 'large';
+    $indices = [];
+    foreach (explode(',', (string) ($_GET['indices'] ?? '')) as $item) {
+        if (preg_match('/^\d{1,7}$/', $item) === 1) {
+            $indices[(int) $item] = true;
+        }
+    }
+    $indices = array_keys($indices);
+    $limit = $large ? 1 : \VuuroScan\Export\CaptureFrames::MAX_PER_REQUEST;
+    if ($indices === [] || count($indices) > $limit) {
+        respondError(422, 'bad_frame_indices', 'Ask for 1 to ' . $limit . ' frame numbers, separated by commas.');
+        return;
+    }
+    $cacheDir = $store->cacheDir($session['id']);
+    $frames = \VuuroScan\Export\CaptureFrames::list($zipPath, $cacheDir);
+    $side = $large ? \VuuroScan\Export\CaptureFrames::LARGE_SIDE : (($_GET['size'] ?? '') === 'small' ? \VuuroScan\Export\CaptureFrames::SMALL_SIDE : \VuuroScan\Export\CaptureFrames::THUMB_SIDE);
+    $pictures = [];
+    foreach ($indices as $index) {
+        $bytes = \VuuroScan\Export\CaptureFrames::picture($zipPath, $cacheDir, $frames, $index, $side);
+        $pictures[(string) $index] = $bytes === null ? null : 'data:image/jpeg;base64,' . base64_encode($bytes);
+    }
+    respond(200, ['pictures' => $pictures]);
     return;
 }
 

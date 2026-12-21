@@ -3041,6 +3041,102 @@
                 }
             }
         },
+        "Mesh on": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Mesh on"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Mesh aan"
+                    }
+                }
+            }
+        },
+        "Mesh off": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Mesh off"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Mesh uit"
+                    }
+                }
+            }
+        },
+        "No live mesh": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "No live mesh"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Geen live mesh"
+                    }
+                }
+            }
+        },
+        "The scan stopped because the phone got too hot and lost track of the room. Let the phone cool down for a few minutes, off the charger and out of the sun, then scan again.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "The scan stopped because the phone got too hot and lost track of the room. Let the phone cool down for a few minutes, off the charger and out of the sun, then scan again."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "De scan is gestopt omdat de telefoon te warm werd en de ruimte niet meer kon volgen. Laat de telefoon een paar minuten afkoelen, niet aan de lader en uit de zon, en scan dan opnieuw."
+                    }
+                }
+            }
+        },
+        "The phone is already warm. The Photo model builds more slowly to go easy on it, but it still warms the phone, so let it cool for a few minutes before you scan again.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "The phone is already warm. The Photo model builds more slowly to go easy on it, but it still warms the phone, so let it cool for a few minutes before you scan again."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "De telefoon is al warm. Het Photo-model wordt langzamer gebouwd om hem te sparen, maar hij wordt toch warmer, dus laat hem een paar minuten afkoelen voordat je opnieuw scant."
+                    }
+                }
+            }
+        },
+        "Building the Photo model works the phone hard and warms it up. Let it cool for a few minutes before you scan again.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Building the Photo model works the phone hard and warms it up. Let it cool for a few minutes before you scan again."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Het Photo-model bouwen vraagt veel van de telefoon en maakt hem warm. Laat hem een paar minuten afkoelen voordat je opnieuw scant."
+                    }
+                }
+            }
+        },
         "The scan stopped because the phone lost track of the room. This happens when the app goes to the background, a call comes in, the screen locks, or the camera is covered or in the dark. Keep Vuuro Scan open and on screen while you scan.": {
             "localizations": {
                 "en": {
@@ -10471,6 +10567,38 @@
                     "stringUnit": {
                         "state": "translated",
                         "value": "Vloer: richt de telefoon recht omlaag en beweeg hem over de vloer"
+                    }
+                }
+            }
+        },
+        "Letting the phone cool down. Please wait…": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Letting the phone cool down. Please wait…"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "De telefoon koelt af. Even geduld…"
+                    }
+                }
+            }
+        },
+        "The phone got too hot, so the Photo model is paused until it cools down and then goes on by itself. Waiting %@. Tap Back to stop.": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "The phone got too hot, so the Photo model is paused until it cools down and then goes on by itself. Waiting %@. Tap Back to stop."
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "De telefoon werd te warm, dus het fotomodel pauzeert tot hij is afgekoeld en gaat dan vanzelf verder. Wachten %@. Tik op Terug om te stoppen."
                     }
                 }
             }

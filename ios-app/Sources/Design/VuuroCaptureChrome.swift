@@ -377,7 +377,15 @@ struct VuuroCaptureTogglePill: View {
 
 struct VuuroLiveMeshPill: View {
     let isOn: Bool
+    var noMesh = false
     let action: () -> Void
+
+    private var showsNoMesh: Bool { isOn && noMesh }
+
+    nonisolated static func label(isOn: Bool, noMesh: Bool) -> String {
+        if isOn && noMesh { return "No live mesh" }
+        return isOn ? "Mesh on" : "Mesh off"
+    }
 
     static func toast(isOn: Bool) -> String {
         isOn ? "Live mesh on: blue lines show what LiDAR has seen. Holes are places still to scan." : "Live mesh off"
@@ -386,9 +394,9 @@ struct VuuroLiveMeshPill: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: isOn ? "cube.fill" : "cube")
+                Image(systemName: showsNoMesh ? "cube.transparent" : (isOn ? "cube.fill" : "cube"))
                     .font(.system(size: 12, weight: .semibold))
-                Text(isOn ? "Mesh on" : "Mesh off")
+                Text(vuuroLocalized(Self.label(isOn: isOn, noMesh: noMesh)))
                     .font(.system(size: 13, weight: .bold))
                     .tracking(-0.1)
                     .lineLimit(1)
@@ -397,10 +405,10 @@ struct VuuroLiveMeshPill: View {
             .padding(.horizontal, 12)
             .frame(minHeight: 44)
             .background(.ultraThinMaterial, in: Capsule())
-            .background(isOn ? Color.cyan.opacity(0.35) : Color.white.opacity(0.12), in: Capsule())
+            .background(showsNoMesh ? Color.orange.opacity(0.35) : (isOn ? Color.cyan.opacity(0.35) : Color.white.opacity(0.12)), in: Capsule())
         }
         .buttonStyle(VuuroCapturePressStyle())
-        .accessibilityLabel(isOn ? "Hide live mesh" : "Show live mesh")
+        .accessibilityLabel(showsNoMesh ? "No live mesh from LiDAR in this room. Hide live mesh" : (isOn ? "Hide live mesh" : "Show live mesh"))
     }
 }
 

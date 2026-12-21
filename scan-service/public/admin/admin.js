@@ -2821,6 +2821,8 @@ const TEST_RENDER_STATS = [
   ['outward_wall_removed', 'Left out walls facing out'],
   ['fragments_removed', 'Left out small pieces'],
   ['spurs_removed', 'Left out thin spurs'],
+  ['bridged_removed', 'Left out small pieces on a thin strip'],
+  ['outside_room_removed', 'Left out outside the room walls'],
   ['edge_points_smoothed', 'Edge points smoothed'],
   ['flat_points', 'Points made flat'],
   ['hole_fix', 'Photo hole fix'],
@@ -2830,6 +2832,15 @@ const TEST_RENDER_STATS = [
   ['loose_faces_removed', 'Loose triangles removed'],
   ['gain_lowest', 'Lowest photo brightness fix'],
   ['gain_highest', 'Highest photo brightness fix'],
+  ['brightened_faces', 'Triangles brightened in place'],
+  ['brightened_most', 'Most brightening in place'],
+  ['rest_seconds', 'Rest for heat (s)'],
+  ['main_photos', 'Main photos'],
+  ['main_photo_faces', 'Triangles from a main photo'],
+  ['cool_waits', 'Waits for the phone to cool'],
+  ['cool_seconds', 'Cool-down wait (s)'],
+  ['heat_at_photo_start', 'Phone heat when the Photo model started'],
+  ['heat_at_photo_end', 'Phone heat when the Photo model ended'],
   ['frames', 'Frames in the capture'],
   ['photo_seconds', 'Photo model time (s)'],
   ['cleanup_seconds', 'Mesh cleanup time (s)'],
@@ -3042,6 +3053,8 @@ async function openTestRenderCompare(sessionId, pair) {
         '<button type="button" data-mode="swipe" aria-pressed="true">Swipe</button>' +
         '<button type="button" data-mode="side" aria-pressed="false">Side by side</button>' +
         '<button type="button" data-mode="flip" aria-pressed="false">Flip A/B</button>' +
+        '<button type="button" data-mode="onlyA" aria-pressed="false">Only A</button>' +
+        '<button type="button" data-mode="onlyB" aria-pressed="false">Only B</button>' +
       '</div>' +
       '<button type="button" id="renderWalkView" aria-pressed="false">Walk-through</button>' +
       '<button type="button" id="renderNextRoom" hidden>Next spot</button>' +
@@ -3057,8 +3070,10 @@ async function openTestRenderCompare(sessionId, pair) {
       '<span class="render-tag render-tag-b" id="renderTagB">B ' + escapeHtml(testRenderCommit(pair[1])) + '</span>' +
       '<div class="render-divider" id="renderDivider" role="slider" aria-label="Swipe between A and B" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" tabindex="0"></div>' +
     '</div>' +
-    '<p class="muted render-hint">Drag to turn, scroll or pinch to zoom, right-drag to move. In Swipe, drag the line. In Flip, press Space or tap Flip A/B. Walk-through stands inside the rooms at eye height on a dark background so gaps show: drag to look around, scroll or W/S to walk, A/D to step sideways, Next spot to go to the next room.</p>' +
+    '<p class="muted render-hint">Drag to turn, scroll or pinch to zoom, right-drag to move. In Swipe, drag the line. In Flip, press Space or tap Flip A/B. Walk-through stands inside the rooms at eye height on a dark background so gaps show: drag to look around, click the floor where the ring shows to walk there, scroll or W/S to walk, A/D to step sideways, Next spot to go to the next room. When the two renders come from different captures, each side starts in its own room and a floor click moves only that side.</p>' +
     '<div class="render-compare-stats table-wrap">' + testRenderStatsHtml(pair) + '</div>' +
+    '<div class="render-photos"><h3>Camera photos</h3><div id="renderFrames"><button type="button" id="renderFramesLoad">Show the camera photos</button></div></div>' +
+    '<div id="renderPhotos" class="render-photos" hidden></div>' +
     '<div class="actions">' + pair.map((render, index) => '<button type="button" data-model-download="' + index + '">Download ' + (index === 0 ? 'A' : 'B') + ' model</button>' +
       (render.log_lines > 0 ? '<button type="button" data-log-view="' + index + '">App log ' + (index === 0 ? 'A' : 'B') + ' (' + escapeHtml(String(render.log_lines)) + ' lines)</button>' : '')).join('') + '</div>' +
     '<div id="renderLogBox" class="render-log" hidden><div class="render-log-bar"><strong id="renderLogTitle"></strong><input type="search" id="renderLogFilter" placeholder="Filter lines, for example Photo model or ERROR" aria-label="Filter the log"><button type="button" id="renderLogDownload">Download log</button></div><pre id="renderLogText"></pre></div>';
@@ -3138,7 +3153,15 @@ async function openTestRenderCompare(sessionId, pair) {
     scene.add(new THREE.AmbientLight(0xffffff, 1.0));
     return scene;
   });
-  const view = { mode: 'swipe', split: 0.5, showB: false, disposed: false, home: null, walking: false, spot: 0 };
+  const view = { mode: 'swipe', split: 0.5, showB: false, only: false, disposed: false, home: null, walking: false, spot: 0 };
+  const offsets = pair.map(() => new THREE.Vector3());
+  const renderSide = (index) => {
+    camera.position.add(offsets[index]);
+    camera.updateMatrixWorld();
+    renderer.render(scenes[index], camera);
+    camera.position.sub(offsets[index]);
+    camera.updateMatrixWorld();
+  };
   const draw = () => {
     if (view.disposed) return;
     const width = Math.max(1, stage.clientWidth);
@@ -3150,25 +3173,25 @@ async function openTestRenderCompare(sessionId, pair) {
       camera.updateProjectionMatrix();
       renderer.setViewport(0, 0, half, height);
       renderer.setScissor(0, 0, half, height);
-      renderer.render(scenes[0], camera);
+      renderSide(0);
       renderer.setViewport(half, 0, width - half, height);
       renderer.setScissor(half, 0, width - half, height);
-      renderer.render(scenes[1], camera);
+      renderSide(1);
     } else if (view.mode === 'flip') {
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setViewport(0, 0, width, height);
       renderer.setScissor(0, 0, width, height);
-      renderer.render(scenes[view.showB ? 1 : 0], camera);
+      renderSide(view.showB ? 1 : 0);
     } else {
       const cut = Math.round(width * view.split);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setViewport(0, 0, width, height);
       renderer.setScissor(0, 0, cut, height);
-      renderer.render(scenes[0], camera);
+      renderSide(0);
       renderer.setScissor(cut, 0, width - cut, height);
-      renderer.render(scenes[1], camera);
+      renderSide(1);
     }
   };
   const layout = () => {
@@ -3179,7 +3202,8 @@ async function openTestRenderCompare(sessionId, pair) {
     tagB.hidden = view.mode === 'flip' && !view.showB;
     tagB.classList.toggle('render-tag-left', view.mode === 'flip');
     tagB.style.left = view.mode === 'side' ? 'calc(50% + 8px)' : (view.mode === 'swipe' ? 'calc(' + (view.split * 100) + '% + 8px)' : '');
-    overlay.querySelectorAll('[data-mode]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.mode === view.mode)));
+    const pressedMode = view.mode === 'flip' && view.only ? (view.showB ? 'onlyB' : 'onlyA') : view.mode;
+    overlay.querySelectorAll('[data-mode]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.mode === pressedMode)));
     draw();
   };
   const resize = () => {
@@ -3190,8 +3214,17 @@ async function openTestRenderCompare(sessionId, pair) {
   window.addEventListener('resize', resize);
   overlay.querySelectorAll('[data-mode]').forEach((button) => {
     button.addEventListener('click', () => {
-      if (button.dataset.mode === 'flip' && view.mode === 'flip') view.showB = !view.showB;
-      view.mode = button.dataset.mode;
+      const mode = button.dataset.mode;
+      if (mode === 'onlyA' || mode === 'onlyB') {
+        view.mode = 'flip';
+        view.only = true;
+        view.showB = mode === 'onlyB';
+        layout();
+        return;
+      }
+      if (mode === 'flip' && view.mode === 'flip' && !view.only) view.showB = !view.showB;
+      view.only = false;
+      view.mode = mode;
       layout();
     });
   });
@@ -3253,6 +3286,7 @@ async function openTestRenderCompare(sessionId, pair) {
     },
     dispose() {
       view.disposed = true;
+      photoUrls.forEach((url) => URL.revokeObjectURL(url));
       window.removeEventListener('resize', resize);
       controls.dispose();
       scenes.forEach((scene) => scene.traverse((node) => {
@@ -3269,14 +3303,18 @@ async function openTestRenderCompare(sessionId, pair) {
   const loader = new three.GLTFLoader();
   const bounds = new THREE.Box3();
   const problems = [];
+  const loaded = [];
+  const photoUrls = [];
   await Promise.all(pair.map(async (render, index) => {
     try {
       const response = await api(testRenderModelPath(sessionId, render), { timeoutMs: 180000 });
       const bytes = await response.arrayBuffer();
       const gltf = await new Promise((resolve, reject) => loader.parse(bytes, '', resolve, reject));
       if (view.disposed) return;
+      testRenderPlainBacks(gltf.scene, THREE);
       scenes[index].add(gltf.scene);
       bounds.expandByObject(gltf.scene);
+      loaded[index] = gltf;
     } catch (err) {
       problems.push((index === 0 ? 'A' : 'B') + ' could not be loaded: ' + (err && err.message ? err.message : String(err)));
     }
@@ -3295,6 +3333,8 @@ async function openTestRenderCompare(sessionId, pair) {
   const walkButton = overlay.querySelector('#renderWalkView');
   const leaveWalk = () => {
     view.walking = false;
+    offsets.forEach((offset) => offset.set(0, 0, 0));
+    rings.forEach((ring) => { ring.visible = false; });
     controls.enableZoom = true;
     controls.enablePan = true;
     controls.rotateSpeed = 1;
@@ -3309,9 +3349,33 @@ async function openTestRenderCompare(sessionId, pair) {
     controls.update();
   };
   const spots = testRenderWalkSpots(scenes, THREE, bounds.isEmpty() ? 0 : bounds.min.y, centre);
+  const sideSpots = scenes.map((scene, index) => {
+    if (!loaded[index]) return [];
+    const own = new THREE.Box3().setFromObject(loaded[index].scene);
+    return testRenderWalkSpots([scene], THREE, own.isEmpty() ? 0 : own.min.y, own.isEmpty() ? centre : own.getCenter(new THREE.Vector3()), true);
+  });
+  const rings = scenes.map((scene) => {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.2, 0.28, 48),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthTest: false })
+    );
+    ring.renderOrder = 10;
+    ring.userData.walkRing = true;
+    ring.visible = false;
+    scene.add(ring);
+    return ring;
+  });
   const standAt = (index) => {
     view.spot = index % spots.length;
     const spot = spots[view.spot];
+    offsets.forEach((offset) => offset.set(0, 0, 0));
+    if (!sameCapture && sideSpots[0].length > 0 && sideSpots[1].length > 0) {
+      const first = sideSpots[0][view.spot % sideSpots[0].length];
+      const second = sideSpots[1][view.spot % sideSpots[1].length];
+      offsets[1].copy(second.position).sub(first.position);
+      spot.position.copy(first.position);
+      spot.target.copy(first.target);
+    }
     view.walking = true;
     controls.enableZoom = false;
     controls.enablePan = false;
@@ -3324,10 +3388,161 @@ async function openTestRenderCompare(sessionId, pair) {
     const look = spot.target.clone().sub(spot.position);
     look.y = 0;
     if (look.lengthSq() < 1e-6) look.set(1, 0, 0);
+    look.normalize();
+    look.y = -0.35;
     controls.target.copy(spot.position).add(look.normalize().multiplyScalar(0.01));
     controls.update();
     layout();
   };
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  const hover = { side: -1, point: null, pickedAt: 0, downX: 0, downY: 0 };
+  const sideAt = (clientX, clientY) => {
+    const box = stage.getBoundingClientRect();
+    const x = clientX - box.left;
+    const y = clientY - box.top;
+    if (x < 0 || y < 0 || x > box.width || y > box.height) return null;
+    let side;
+    let left = 0;
+    let width = box.width;
+    if (view.mode === 'side') {
+      side = x < box.width / 2 ? 0 : 1;
+      left = side === 0 ? 0 : Math.floor(box.width / 2);
+      width = side === 0 ? Math.floor(box.width / 2) : box.width - Math.floor(box.width / 2);
+    } else if (view.mode === 'flip') {
+      side = view.showB ? 1 : 0;
+    } else {
+      side = x < box.width * view.split ? 0 : 1;
+    }
+    return { side, ndcX: ((x - left) / Math.max(1, width)) * 2 - 1, ndcY: -(y / Math.max(1, box.height)) * 2 + 1 };
+  };
+  const floorNormal = new THREE.Vector3();
+  const pick = (clientX, clientY) => {
+    const at = sideAt(clientX, clientY);
+    rings.forEach((ring) => { ring.visible = false; });
+    hover.side = -1;
+    hover.point = null;
+    if (!at || !loaded[at.side]) return;
+    pointer.set(at.ndcX, at.ndcY);
+    camera.aspect = view.mode === 'side' ? (stage.clientWidth / 2) / Math.max(1, stage.clientHeight) : stage.clientWidth / Math.max(1, stage.clientHeight);
+    camera.updateProjectionMatrix();
+    camera.position.add(offsets[at.side]);
+    camera.updateMatrixWorld();
+    raycaster.setFromCamera(pointer, camera);
+    const hits = raycaster.intersectObject(loaded[at.side].scene, true);
+    camera.position.sub(offsets[at.side]);
+    camera.updateMatrixWorld();
+    const hit = hits.find((item) => item.face);
+    if (!hit) return;
+    floorNormal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld);
+    if (Math.abs(floorNormal.y) < 0.6 || hit.point.y > camera.position.y + offsets[at.side].y - 0.4) return;
+    const ring = rings[at.side];
+    ring.position.copy(hit.point).add(new THREE.Vector3(0, 0.02, 0));
+    ring.rotation.set(-Math.PI / 2, 0, 0);
+    ring.visible = true;
+    hover.side = at.side;
+    hover.point = hit.point.clone();
+  };
+  stage.addEventListener('pointermove', (event) => {
+    if (!view.walking || event.buttons !== 0) return;
+    const now = performance.now();
+    if (now - hover.pickedAt < 50) return;
+    hover.pickedAt = now;
+    pick(event.clientX, event.clientY);
+    draw();
+  });
+  stage.addEventListener('pointerleave', () => {
+    rings.forEach((ring) => { ring.visible = false; });
+    hover.point = null;
+    draw();
+  });
+  stage.addEventListener('pointerdown', (event) => {
+    hover.downX = event.clientX;
+    hover.downY = event.clientY;
+  });
+  stage.addEventListener('pointerup', (event) => {
+    if (!view.walking || Math.hypot(event.clientX - hover.downX, event.clientY - hover.downY) > 5) return;
+    pick(event.clientX, event.clientY);
+    if (!hover.point || hover.side < 0) return;
+    const eye = hover.point.clone().sub(offsets[hover.side]);
+    eye.y = camera.position.y;
+    const move = eye.sub(camera.position);
+    if (sameCapture) {
+      camera.position.add(move);
+      controls.target.add(move);
+      controls.update();
+    } else {
+      offsets[hover.side].add(move);
+    }
+    rings.forEach((ring) => { ring.visible = false; });
+    draw();
+  });
+  const framesBox = overlay.querySelector('#renderFrames');
+  const framePose = new THREE.Matrix4();
+  const frameLook = new THREE.Vector3();
+  const standAtFrame = (frame) => {
+    framePose.fromArray(frame.transform);
+    offsets.forEach((offset) => offset.set(0, 0, 0));
+    view.walking = true;
+    controls.enableZoom = false;
+    controls.enablePan = false;
+    controls.rotateSpeed = -0.4;
+    nextRoom.hidden = true;
+    walkButton.setAttribute('aria-pressed', 'true');
+    scenes.forEach((scene) => scene.background.set(0x2a2a33));
+    if (view.mode === 'swipe') view.mode = 'side';
+    camera.position.setFromMatrixPosition(framePose);
+    frameLook.set(-framePose.elements[8], -framePose.elements[9], -framePose.elements[10]).normalize();
+    controls.target.copy(camera.position).add(frameLook.multiplyScalar(0.01));
+    controls.update();
+    layout();
+    stage.scrollIntoView({ block: 'nearest' });
+  };
+  const showFrames = async () => {
+    framesBox.innerHTML = '<p class="muted">Loading the camera photos…</p>';
+    let frames;
+    try {
+      const response = await api('/scan-sessions/' + encodeURIComponent(sessionId) + '/lidar-capture/frames', { allowNonOk: true, timeoutMs: 120000 });
+      if (response.status === 404) {
+        framesBox.innerHTML = '<p class="muted">No LiDAR capture was uploaded for this scan, so there are no camera photos to show.</p>';
+        return;
+      }
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      frames = (await response.json()).frames || [];
+    } catch (err) {
+      framesBox.innerHTML = '<p class="muted">The camera photos could not be read: ' + escapeHtml(err.message) + '</p>';
+      return;
+    }
+    if (view.disposed) return;
+    framesBox.innerHTML = '<p class="muted render-hint">' + frames.length + ' camera photos from the capture of this scan. Tap the camera on a photo to stand where it was taken, looking the same way, then compare it with A and B.</p>' +
+      '<div class="render-photo-grid">' + frames.map((frame, index) =>
+        '<figure class="render-photo"><span class="render-frame-picture"><img alt="Camera photo ' + frame.index + '" data-frame-img="' + frame.index + '" decoding="async" loading="lazy"></span>' +
+        '<figcaption><button type="button" class="render-frame-stand" data-frame-stand="' + index + '" title="Stand where this photo was taken" aria-label="Stand where photo ' + frame.index + ' was taken">📷</button> #' + frame.index +
+        (Number.isFinite(frame.blur_px) ? ' · blur ' + frame.blur_px.toFixed(0) + ' px' : '') + '</figcaption></figure>').join('') + '</div>';
+    framesBox.querySelectorAll('[data-frame-stand]').forEach((button) => {
+      button.addEventListener('click', () => standAtFrame(frames[Number(button.dataset.frameStand)]));
+    });
+    for (let start = 0; start < frames.length; start += 16) {
+      if (view.disposed) return;
+      const batch = frames.slice(start, start + 16).map((frame) => frame.index);
+      try {
+        const data = await apiJson('/scan-sessions/' + encodeURIComponent(sessionId) + '/lidar-capture/frame-pictures?size=small&indices=' + batch.join(','));
+        const pictures = data && data.pictures ? data.pictures : {};
+        batch.forEach((frameIndex) => {
+          const img = framesBox.querySelector('[data-frame-img="' + frameIndex + '"]');
+          const picture = pictures[String(frameIndex)];
+          if (img && typeof picture === 'string' && picture.startsWith('data:image/jpeg;base64,')) img.src = picture;
+        });
+      } catch (err) {
+        showToast('Some camera photos could not be loaded: ' + err.message);
+        return;
+      }
+    }
+  };
+  overlay.querySelector('#renderFramesLoad').addEventListener('click', (event) => {
+    event.currentTarget.remove();
+    showFrames();
+  });
   walkButton.addEventListener('click', () => standAt(0));
   nextRoom.addEventListener('click', () => standAt(view.spot + 1));
   overlay.querySelector('#renderResetView').addEventListener('click', home);
@@ -3340,9 +3555,128 @@ async function openTestRenderCompare(sessionId, pair) {
   home();
   resize();
   layout();
+  const photosBox = overlay.querySelector('#renderPhotos');
+  const columns = await Promise.all(pair.map(async (render, index) => {
+    const gltf = loaded[index];
+    if (!gltf) return null;
+    try {
+      return await testRenderPhotoInfo(gltf, photoUrls);
+    } catch (err) {
+      return { error: err && err.message ? err.message : String(err) };
+    }
+  }));
+  if (view.disposed || columns.every((column) => !column)) return;
+  photosBox.innerHTML = '<h3>Photos in each model</h3>' +
+    '<p class="muted render-hint">Each picture is a photo texture inside the model. A newer app build packs parts of several photos onto one page, so one picture can hold many photos. Click a picture to light up where it is used in the 3D view, click it again to show everything.</p>' +
+    '<div class="render-photo-columns">' + columns.map((column, index) => {
+      const label = index === 0 ? 'A' : 'B';
+      if (!column) return '<div class="render-photo-column"><strong>' + label + '</strong><p class="muted">Model not loaded.</p></div>';
+      if (column.error) return '<div class="render-photo-column"><strong>' + label + '</strong><p class="muted">Photos could not be read: ' + escapeHtml(column.error) + '</p></div>';
+      return '<div class="render-photo-column"><strong>' + label + ': ' + escapeHtml(String(column.photos.length)) + ' pictures, ' + escapeHtml(column.totalFaces.toLocaleString()) + ' triangles</strong>' +
+        '<div class="render-photo-grid">' + column.photos.map((photo, photoIndex) =>
+          '<figure class="render-photo"><button type="button" data-photo-model="' + index + '" data-photo-index="' + photoIndex + '" aria-pressed="false" title="Show where this picture is used"><img src="' + escapeHtml(photo.url) + '" alt="Picture ' + (photoIndex + 1) + ' of model ' + label + '" loading="lazy"></button>' +
+          '<figcaption>#' + (photoIndex + 1) + ' · ' + escapeHtml(photo.faces.toLocaleString()) + ' tri (' + escapeHtml(column.totalFaces > 0 ? (photo.faces * 100 / column.totalFaces).toFixed(1) : '0') + '%)' +
+          (photo.width ? ' · ' + escapeHtml(String(photo.width)) + '×' + escapeHtml(String(photo.height)) : '') +
+          ' · <a href="' + escapeHtml(photo.url) + '" target="_blank" rel="noopener">open</a></figcaption></figure>').join('') + '</div></div>';
+    }).join('') + '</div>';
+  photosBox.hidden = false;
+  const chosen = [null, null];
+  photosBox.querySelectorAll('[data-photo-model]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const model = Number(button.dataset.photoModel);
+      const photoIndex = Number(button.dataset.photoIndex);
+      chosen[model] = chosen[model] === photoIndex ? null : photoIndex;
+      photosBox.querySelectorAll('[data-photo-model="' + model + '"]').forEach((other) => {
+        other.setAttribute('aria-pressed', String(chosen[model] !== null && Number(other.dataset.photoIndex) === chosen[model]));
+      });
+      testRenderHighlightPhoto(scenes[model], chosen[model]);
+      draw();
+    });
+  });
 }
 
-function testRenderWalkSpots(scenes, THREE, floorY, centre) {
+function testRenderPlainBacks(root, THREE) {
+  root.traverse((node) => {
+    if (!node.isMesh) return;
+    const list = Array.isArray(node.material) ? node.material : [node.material];
+    list.forEach((material) => {
+      if (!material) return;
+      material.side = THREE.FrontSide;
+      material.needsUpdate = true;
+    });
+  });
+}
+
+async function testRenderPhotoInfo(gltf, photoUrls) {
+  const json = gltf.parser.json || {};
+  const images = Array.isArray(json.images) ? json.images : [];
+  const textures = Array.isArray(json.textures) ? json.textures : [];
+  const materials = Array.isArray(json.materials) ? json.materials : [];
+  const imageOfMaterial = (materialIndex) => {
+    const entry = materials[materialIndex];
+    const textureIndex = entry && entry.pbrMetallicRoughness && entry.pbrMetallicRoughness.baseColorTexture ? entry.pbrMetallicRoughness.baseColorTexture.index : null;
+    const texture = Number.isInteger(textureIndex) ? textures[textureIndex] : null;
+    return texture && Number.isInteger(texture.source) ? texture.source : null;
+  };
+  const materialIndexByName = new Map();
+  materials.forEach((entry, index) => {
+    if (entry && typeof entry.name === 'string' && !materialIndexByName.has(entry.name)) materialIndexByName.set(entry.name, index);
+  });
+  const faces = images.map(() => 0);
+  let totalFaces = 0;
+  gltf.scene.traverse((node) => {
+    if (!node.isMesh || !node.geometry) return;
+    const geometry = node.geometry;
+    const count = geometry.index ? geometry.index.count / 3 : (geometry.attributes.position ? geometry.attributes.position.count / 3 : 0);
+    totalFaces += count;
+    const material = Array.isArray(node.material) ? node.material[0] : node.material;
+    if (!material) return;
+    const association = gltf.parser.associations ? gltf.parser.associations.get(material) : null;
+    const materialIndex = association && Number.isInteger(association.materials) ? association.materials : materialIndexByName.get(material.name);
+    const image = Number.isInteger(materialIndex) ? imageOfMaterial(materialIndex) : null;
+    material.userData.photoImage = image;
+    if (Number.isInteger(image) && image < faces.length) faces[image] += count;
+  });
+  const photos = [];
+  for (let index = 0; index < images.length; index += 1) {
+    const entry = images[index];
+    let url = '';
+    if (entry && Number.isInteger(entry.bufferView)) {
+      const buffer = await gltf.parser.getDependency('bufferView', entry.bufferView);
+      url = URL.createObjectURL(new Blob([buffer], { type: entry.mimeType || 'image/jpeg' }));
+      photoUrls.push(url);
+    } else if (entry && typeof entry.uri === 'string' && entry.uri.startsWith('data:')) {
+      url = entry.uri;
+    }
+    const textureIndex = textures.findIndex((item) => item && item.source === index);
+    let width = 0;
+    let height = 0;
+    if (textureIndex >= 0) {
+      const texture = await gltf.parser.getDependency('texture', textureIndex).catch(() => null);
+      if (texture && texture.image) {
+        width = texture.image.width || 0;
+        height = texture.image.height || 0;
+      }
+    }
+    photos.push({ url, width, height, faces: faces[index] || 0 });
+  }
+  return { photos, totalFaces };
+}
+
+function testRenderHighlightPhoto(scene, chosen) {
+  scene.traverse((node) => {
+    if (!node.isMesh || node.userData.walkRing) return;
+    const list = Array.isArray(node.material) ? node.material : [node.material];
+    list.forEach((material) => {
+      if (!material || !material.color) return;
+      if (!material.userData.photoBaseColor) material.userData.photoBaseColor = material.color.clone();
+      material.color.copy(material.userData.photoBaseColor);
+      if (chosen !== null && material.userData.photoImage !== chosen) material.color.multiplyScalar(0.03);
+    });
+  });
+}
+
+function testRenderWalkSpots(scenes, THREE, floorY, centre, skipStart) {
   const eye = floorY + 1.5;
   const spots = [];
   const extras = scenes.map((scene) => {
@@ -3353,7 +3687,7 @@ function testRenderWalkSpots(scenes, THREE, floorY, centre) {
     return found || {};
   });
   const start = (extras.find((item) => item.start_view) || {}).start_view;
-  if (start && Array.isArray(start.position) && Array.isArray(start.target) && start.position.every(Number.isFinite) && start.target.every(Number.isFinite)) {
+  if (!skipStart && start && Array.isArray(start.position) && Array.isArray(start.target) && start.position.every(Number.isFinite) && start.target.every(Number.isFinite)) {
     spots.push({ position: new THREE.Vector3(start.position[0], eye, start.position[2]), target: new THREE.Vector3(start.target[0], eye, start.target[2]) });
   }
   const rooms = (extras.find((item) => Array.isArray(item.rooms)) || {}).rooms || [];

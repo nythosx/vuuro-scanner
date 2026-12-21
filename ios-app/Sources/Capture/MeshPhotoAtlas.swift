@@ -150,7 +150,7 @@ enum MeshPhotoAtlas {
         return (pu, pv)
     }
 
-    static func draw(plan: Plan, sizes: [(width: Int, height: Int)], load: (Int) -> CGImage?, isCancelled: () -> Bool, lowMemory: () -> Bool) -> Result<(pages: [CGImage], photosDrawn: Int), Error> {
+    static func draw(plan: Plan, sizes: [(width: Int, height: Int)], load: (Int) -> CGImage?, isCancelled: () -> Bool, lowMemory: () -> Bool, finish: (Int, CGContext) -> Void = { _, _ in }) -> Result<(pages: [CGImage], photosDrawn: Int), Error> {
         var bySlot: [Int: [Int]] = [:]
         for (index, rect) in plan.rects.enumerated() {
             bySlot[rect.slot, default: []].append(index)
@@ -198,7 +198,9 @@ enum MeshPhotoAtlas {
             return .failure(PlainError(message: "None of the chosen frame photos could be opened for the texture."))
         }
         var pages: [CGImage] = []
-        for context in contexts {
+        for (index, context) in contexts.enumerated() {
+            if isCancelled() { return .failure(CancellationError()) }
+            finish(index, context)
             guard let page = context.makeImage() else {
                 return .failure(PlainError(message: "The phone could not finish a photo texture page."))
             }
