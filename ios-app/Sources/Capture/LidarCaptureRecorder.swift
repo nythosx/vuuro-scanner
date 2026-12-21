@@ -134,6 +134,9 @@ struct LidarRoomRunReport: Codable, Equatable {
     var averageCpuPercent: Double? = nil
     var peakCpuPercent: Double? = nil
     var secondsEased: Double? = nil
+    var cpuSeconds: Double? = nil
+    var workS: [String: Double]? = nil
+    var smoothedDepthDroppedS: Double? = nil
 
     var meshGrew: Bool { newMeshAnchors > 0 || meshFacesMax > meshFacesAtStart }
 
@@ -168,6 +171,9 @@ struct LidarRoomRunReport: Codable, Equatable {
         case averageCpuPercent = "average_cpu_percent"
         case peakCpuPercent = "peak_cpu_percent"
         case secondsEased = "seconds_eased"
+        case cpuSeconds = "cpu_s"
+        case workS = "work_s"
+        case smoothedDepthDroppedS = "smoothed_depth_dropped_s"
     }
 }
 
@@ -423,6 +429,7 @@ final class LidarCaptureRecorder {
     static let depthOnlyMinIntervalS: TimeInterval = LidarHeatPlan.normalDepthOnlyIntervalS
 
     private(set) var directory: URL?
+    private var folderGoneLogged = false
     private(set) var manifest: LidarCaptureManifest?
     private weak var session: ARSession?
     private var pollTask: Task<Void, Never>?
@@ -514,6 +521,11 @@ final class LidarCaptureRecorder {
     private var roomCpuSum: Double = 0
     private var roomCpuSamples = 0
     private var roomCpuPeak: Double = 0
+    private var roomCpuSeconds: Double = 0
+    private var smoothedDepthDropped = false
+    private var roomConfigPrepared = false
+    private var smoothedSwitchedAt: TimeInterval = -.infinity
+    private var roomSecondsSmoothedDropped: Double = 0
     private var lastPaceHapticAt: TimeInterval = -.infinity
     private var paceBlur: Float = 0
     private var paceWalk: Float = 0
@@ -553,13 +565,20 @@ final class LidarCaptureRecorder {
             updated.frameSemantics.insert(.sceneDepth)
             changed = true
         }
-        if ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth), !updated.frameSemantics.contains(.smoothedSceneDepth) {
+        let smoothedSupported = ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth)
+        smoothedDepthDropped = smoothedSupported && heatEased && !current.frameSemantics.contains(.smoothedSceneDepth)
+        if smoothedSupported, !smoothedDepthDropped, !updated.frameSemantics.contains(.smoothedSceneDepth) {
             updated.frameSemantics.insert(.smoothedSceneDepth)
             changed = true
         }
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification), !updated.sceneReconstruction.contains(.meshWithClassification) {
             updated.sceneReconstruction.insert(.meshWithClassification)
             changed = true
+        }
+        roomConfigPrepared = true
+        if smoothedDepthDropped {
+            smoothedSwitchedAt = ProcessInfo.processInfo.systemUptime
+            notes.append("Smoothed depth left off because the phone is hot")
         }
         if changed {
             session.run(updated)
@@ -633,6 +652,11 @@ final class LidarCaptureRecorder {
         roomCpuSum = 0
         roomCpuSamples = 0
         roomCpuPeak = 0
+        roomCpuSeconds = 0
+        roomSecondsSmoothedDropped = 0
+        smoothedDepthDropped = false
+        roomConfigPrepared = false
+        LidarWorkMeter.shared.reset()
         UIDevice.current.isBatteryMonitoringEnabled = true
         roomHeldKeyframes = 0
         roomHeldStillBlurry = 0
@@ -712,7 +736,7 @@ final class LidarCaptureRecorder {
         }
         storeGaps()
         endRoomReport()
-        if !latestMeshAnchors.isEmpty {
+        if !latestMeshAnchors.isEmpty, !captureFolderGone() {
             if meshWriteInFlight {
                 finalMeshPending = latestMeshAnchors
             } else {
@@ -815,6 +839,8 @@ final class LidarCaptureRecorder {
 
     private func sample() {
         guard let session, let directory, manifest != nil else { return }
+        let workStarted = LidarWorkMeter.threadSeconds()
+        defer { LidarWorkMeter.shared.add(.mainLoop, since: workStarted) }
         let uptime = ProcessInfo.processInfo.systemUptime
         gaps.tick(at: uptime)
         if let due = augmentDueAt, uptime >= due {
@@ -850,7 +876,7 @@ final class LidarCaptureRecorder {
         }
         let meshAnchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
         lastFrameMeshPieces = meshAnchors.count
-        coverage.ingest(frame: frame, meshAnchors: meshAnchors, intervalS: LidarHeatPlan.coverageIntervalS(warm: heatWarm))
+        coverage.ingest(frame: frame, meshAnchors: meshAnchors, intervalS: LidarHeatPlan.coverageIntervalS(warm: heatWarm, hot: heatEased))
         updateRoomReport(meshAnchors: meshAnchors, depthSeen: frame.sceneDepth != nil || frame.smoothedSceneDepth != nil)
         if !meshAnchors.isEmpty {
             latestMeshAnchors = meshAnchors
@@ -955,7 +981,7 @@ final class LidarCaptureRecorder {
             depthSupported: ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth),
             hasDepth: current.frameSemantics.contains(.sceneDepth),
             smoothedSupported: ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth),
-            hasSmoothed: current.frameSemantics.contains(.smoothedSceneDepth),
+            hasSmoothed: current.frameSemantics.contains(.smoothedSceneDepth) || smoothedDepthDropped,
             meshSupported: ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification),
             hasMesh: current.sceneReconstruction.contains(.meshWithClassification)
         )
@@ -1065,6 +1091,8 @@ final class LidarCaptureRecorder {
         let frames = stats.frames - roomStartFrames
         let depthOnly = (stats.depthOnlyFrames ?? 0) - roomStartDepthOnly
         let configAtEnd = (session?.configuration as? ARWorldTrackingConfiguration).map(Self.report)
+        let work = LidarWorkMeter.shared.read()
+        let cpuSeconds = roomCpuSamples > 0 ? roomCpuSeconds : nil
         updateLastRoomReport { report in
             report.configAtEnd = configAtEnd
             report.keyframes = frames
@@ -1091,12 +1119,15 @@ final class LidarCaptureRecorder {
             if roomCpuSamples > 0 {
                 report.averageCpuPercent = (roomCpuSum / Double(roomCpuSamples)).rounded()
                 report.peakCpuPercent = roomCpuPeak.rounded()
+                report.cpuSeconds = roomCpuSeconds.rounded()
             }
+            report.workS = LidarWorkMeter.keyed(work)
+            report.smoothedDepthDroppedS = roomSecondsSmoothedDropped.rounded()
             if let started { report.durationS = Date().timeIntervalSince(started) }
         }
         if let report = manifest?.roomReports?.last {
             DiagnosticsLog.shared.record(
-                "LiDAR room \(report.room): mesh \(report.configAtEnd?.sceneReconstruction ?? report.configAfter?.sceneReconstruction ?? "unknown"), \(report.newMeshAnchors) new mesh pieces, triangles \(report.meshFacesAtStart) to \(report.meshFacesMax), depth \(report.depthSeen ? "yes" : "no"), \(report.keyframes) keyframes, \(report.blurryKeyframes ?? 0) with blur above \(Int(LidarMotionSpeed.blurryPx)) px, median blur \(String(format: "%.1f", report.medianBlurPx ?? 0)) px, median exposure \(String(format: "%.1f", report.medianExposureMs ?? 0)) ms, \(report.heldKeyframes ?? 0) waited for a steadier moment, \(report.heldStillBlurry ?? 0) still blurry when the wait ended, \(report.heldSharperKept ?? 0) used a sharper frame from the wait, wait ends \(report.holdEnds ?? [:]), hold still note \(report.holdNoteShown ?? 0) time(s), median light \(String(format: "%.0f", report.medianLightLumens ?? 0)) lm, median subject distance \(String(format: "%.2f", report.medianSubjectDistanceM ?? 0)) m, high resolution photos \(report.highResTaken ?? 0) taken, \(report.highResFailed ?? 0) failed, skipped \(report.highResSkipped ?? [:]), hottest \(LidarHeatPlan.name(report.worstThermalState ?? 0)), \(Int(report.secondsWarm ?? 0)) s warm, \(Int(report.secondsHot ?? 0)) s hot, \(Int(report.secondsEased ?? 0)) s with less work for heat, CPU average \(Int(report.averageCpuPercent ?? 0))% peak \(Int(report.peakCpuPercent ?? 0))%",
+                "LiDAR room \(report.room): mesh \(report.configAtEnd?.sceneReconstruction ?? report.configAfter?.sceneReconstruction ?? "unknown"), \(report.newMeshAnchors) new mesh pieces, triangles \(report.meshFacesAtStart) to \(report.meshFacesMax), depth \(report.depthSeen ? "yes" : "no"), \(report.keyframes) keyframes, \(report.blurryKeyframes ?? 0) with blur above \(Int(LidarMotionSpeed.blurryPx)) px, median blur \(String(format: "%.1f", report.medianBlurPx ?? 0)) px, median exposure \(String(format: "%.1f", report.medianExposureMs ?? 0)) ms, \(report.heldKeyframes ?? 0) waited for a steadier moment, \(report.heldStillBlurry ?? 0) still blurry when the wait ended, \(report.heldSharperKept ?? 0) used a sharper frame from the wait, wait ends \(report.holdEnds ?? [:]), hold still note \(report.holdNoteShown ?? 0) time(s), median light \(String(format: "%.0f", report.medianLightLumens ?? 0)) lm, median subject distance \(String(format: "%.2f", report.medianSubjectDistanceM ?? 0)) m, high resolution photos \(report.highResTaken ?? 0) taken, \(report.highResFailed ?? 0) failed, skipped \(report.highResSkipped ?? [:]), hottest \(LidarHeatPlan.name(report.worstThermalState ?? 0)), \(Int(report.secondsWarm ?? 0)) s warm, \(Int(report.secondsHot ?? 0)) s hot, \(Int(report.secondsEased ?? 0)) s with less work for heat, CPU average \(Int(report.averageCpuPercent ?? 0))% peak \(Int(report.peakCpuPercent ?? 0))%, smoothed depth off for heat \(Int(report.smoothedDepthDroppedS ?? 0)) s, \(LidarWorkMeter.summary(work, cpuSeconds: cpuSeconds))",
                 category: .state
             )
         }
@@ -1409,6 +1440,7 @@ final class LidarCaptureRecorder {
             manifest?.stats.highResFrames = frames
             manifest?.stats.highResBytes = bytes
         case .failure(let error):
+            guard !captureFolderGone() else { return }
             manifest?.stats.writeFailures += 1
             roomHighResFailures += 1
             DiagnosticsLog.shared.record("High resolution photo write failed: \(error.localizedDescription)", category: .error)
@@ -1458,6 +1490,7 @@ final class LidarCaptureRecorder {
             }
             frameSaved(mark)
         case .failure(let error):
+            guard !captureFolderGone() else { return }
             manifest?.stats.writeFailures += 1
             gaps.skipped(.writeFailed)
             DiagnosticsLog.shared.record("LiDAR depth frame write failed: \(error.localizedDescription)", category: .error)
@@ -1474,6 +1507,7 @@ final class LidarCaptureRecorder {
             if pollTask == nil || (manifest?.stats.frames ?? 0) % 25 == 0 { persistManifest() }
             frameSaved(mark)
         case .failure(let error):
+            guard !captureFolderGone() else { return }
             manifest?.stats.writeFailures += 1
             gaps.skipped(.writeFailed)
             DiagnosticsLog.shared.record("LiDAR keyframe write failed: \(error.localizedDescription)", category: .error)
@@ -1482,6 +1516,8 @@ final class LidarCaptureRecorder {
 
     private func snapshotMesh(_ anchors: [ARMeshAnchor], at timestamp: TimeInterval) {
         guard let directory, !meshWriteInFlight else { return }
+        let workStarted = LidarWorkMeter.threadSeconds()
+        defer { LidarWorkMeter.shared.add(.meshCopy, since: workStarted) }
         let current = anchors.compactMap(Self.copyMesh)
         guard !current.isEmpty else { return }
         let faces = meshKeep.update(current)
@@ -1514,6 +1550,7 @@ final class LidarCaptureRecorder {
             manifest?.stats.meshFaces = copies.reduce(0) { $0 + $1.faceCount }
             persistManifest()
         case .failure(let error):
+            guard !captureFolderGone() else { return }
             manifest?.stats.writeFailures += 1
             DiagnosticsLog.shared.record("LiDAR mesh write failed: \(error.localizedDescription)", category: .error)
         }
@@ -1540,16 +1577,39 @@ final class LidarCaptureRecorder {
         sampleStorage(now)
     }
 
+    private func setSmoothedDepthForHeat(dropped: Bool) {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        guard dropped != smoothedDepthDropped, roomConfigPrepared, augmentDueAt == nil,
+              dropped || uptime - smoothedSwitchedAt >= LidarHeatPlan.smoothedBackAfterS,
+              ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth),
+              manifest?.roomPlanConfig?.smoothedSceneDepth != true,
+              let session, let current = session.configuration as? ARWorldTrackingConfiguration,
+              let updated = current.copy() as? ARWorldTrackingConfiguration else { return }
+        smoothedDepthDropped = dropped
+        smoothedSwitchedAt = uptime
+        if dropped {
+            updated.frameSemantics.remove(.smoothedSceneDepth)
+        } else {
+            updated.frameSemantics.insert(.smoothedSceneDepth)
+        }
+        guard updated.frameSemantics != current.frameSemantics else { return }
+        session.run(updated)
+        recordAppEvent(dropped ? "smoothed depth turned off for heat, depth frames use the raw depth" : "smoothed depth turned back on, the phone is cooler")
+    }
+
     private func sampleHeat(_ state: ProcessInfo.ThermalState, step: TimeInterval, now: Date) {
         let thermal = state.rawValue
         roomWorstThermal = max(roomWorstThermal, thermal)
         if LidarHeatPlan.isWarm(state) { roomSecondsWarm += step }
         if LidarHeatPlan.isHot(state) { roomSecondsHot += step }
         if heatEased { roomSecondsEased += step }
+        if smoothedDepthDropped { roomSecondsSmoothedDropped += step }
         let clockNow = clock()
         var cpu: Double?
         if let lastCpuClock, let lastCpuAt, clockNow >= lastCpuClock {
-            cpu = LidarHeatPlan.cpuPercent(cpuSeconds: Double(clockNow - lastCpuClock) / Double(CLOCKS_PER_SEC), wallSeconds: now.timeIntervalSince(lastCpuAt))
+            let cpuSeconds = Double(clockNow - lastCpuClock) / Double(CLOCKS_PER_SEC)
+            cpu = LidarHeatPlan.cpuPercent(cpuSeconds: cpuSeconds, wallSeconds: now.timeIntervalSince(lastCpuAt))
+            if cpu != nil { roomCpuSeconds += cpuSeconds }
         }
         lastCpuClock = clockNow
         lastCpuAt = now
@@ -1562,6 +1622,7 @@ final class LidarCaptureRecorder {
         let easedChanged = eased != heatEased
         heatEased = eased
         heatWarm = LidarHeatPlan.isWarm(state)
+        if eased != smoothedDepthDropped { setSmoothedDepthForHeat(dropped: eased) }
         status.setTooHot(LidarHeatPlan.endsRoom(state))
         guard thermal != lastThermalState || easedChanged else { return }
         let first = lastThermalState == nil
@@ -1585,7 +1646,7 @@ final class LidarCaptureRecorder {
         var events = manifest?.stats.thermalEvents ?? []
         events.append(event)
         manifest?.stats.thermalEvents = events
-        DiagnosticsLog.shared.record("LiDAR heat \(LidarHeatPlan.name(thermal)) at \(Int(event.atS)) s: CPU \(cpu.map { "\(Int($0))%" } ?? "not known"), battery \(battery.map { "\($0)%" } ?? "not known"), charging \(charging.map { $0 ? "yes" : "no" } ?? "not known"), Low Power Mode \(event.lowPowerMode ? "on" : "off"), \(frameIndex) photos, \(depthIndex) depth frames, \(event.highResFrames) high resolution\(heatWarm ? ", photos every \(LidarHeatPlan.warmKeyframeIntervalS) s, coverage map every \(LidarHeatPlan.warmCoverageIntervalS) s" : "")\(easedChanged ? (eased ? ", less work for heat on: depth every \(LidarHeatPlan.hotDepthOnlyIntervalS) s, mesh every \(Int(LidarHeatPlan.hotMeshIntervalS)) s, no high resolution photos" : ", less work for heat off") : "")\(LidarHeatPlan.endsRoom(state) ? ", the room is finished for heat" : "")", category: .state)
+        DiagnosticsLog.shared.record("LiDAR heat \(LidarHeatPlan.name(thermal)) at \(Int(event.atS)) s: CPU \(cpu.map { "\(Int($0))%" } ?? "not known"), battery \(battery.map { "\($0)%" } ?? "not known"), charging \(charging.map { $0 ? "yes" : "no" } ?? "not known"), Low Power Mode \(event.lowPowerMode ? "on" : "off"), \(frameIndex) photos, \(depthIndex) depth frames, \(event.highResFrames) high resolution\(heatWarm ? ", photos every \(LidarHeatPlan.warmKeyframeIntervalS) s, coverage map every \(LidarHeatPlan.warmCoverageIntervalS) s" : "")\(easedChanged ? (eased ? ", less work for heat on: depth every \(LidarHeatPlan.hotDepthOnlyIntervalS) s, mesh every \(Int(LidarHeatPlan.hotMeshIntervalS)) s, coverage map every \(Int(LidarHeatPlan.hotCoverageIntervalS)) s, live mesh \(LidarHeatPlan.hotLiveMeshFps) fps\(smoothedDepthDropped ? ", no smoothed depth" : ""), no high resolution photos" : ", less work for heat off") : "")\(LidarHeatPlan.endsRoom(state) ? ", the room is finished for heat" : "")", category: .state)
     }
 
     private func sampleStorage(_ now: Date) {
@@ -1628,6 +1689,15 @@ final class LidarCaptureRecorder {
     }
 
     @discardableResult
+    private func captureFolderGone() -> Bool {
+        guard let directory, LidarCaptureWriter.folderGone(directory) else { return false }
+        if !folderGoneLogged {
+            folderGoneLogged = true
+            DiagnosticsLog.shared.record("LiDAR capture folder was removed while the recorder was open (the scan was discarded or deleted), nothing more is written to it", category: .state)
+        }
+        return true
+    }
+
     private func persistManifest(touch: Bool = true) -> Bool {
         guard let directory, var manifest else { return false }
         if touch {
@@ -1635,6 +1705,7 @@ final class LidarCaptureRecorder {
             if let startedAt { manifest.durationS = Date().timeIntervalSince(startedAt) }
         }
         self.manifest = manifest
+        guard !captureFolderGone() else { return false }
         let url = directory.appendingPathComponent(LidarCaptureLibrary.manifestName)
         do {
             let encoder = JSONEncoder()
@@ -1849,10 +1920,19 @@ final class LidarCaptureRecorder {
 
 actor LidarCaptureWriter {
     private let ciContext = CIContext()
+
+    static func folderGone(_ url: URL) -> Bool {
+        !FileManager.default.fileExists(atPath: url.path)
+    }
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     func writeDepthFrame(_ record: LidarDepthFrame, to folder: URL) -> Result<Int64, Error> {
+        let workStarted = LidarWorkMeter.threadSeconds()
+        defer { LidarWorkMeter.shared.add(.depth, since: workStarted) }
         let stem = String(format: "%06d", record.index)
+        guard !Self.folderGone(folder.deletingLastPathComponent()) else {
+            return .failure(PlainError(message: "The capture folder was removed, depth frame \(stem) was not written"))
+        }
         guard let depth = LidarCaptureRecorder.copyDepth(record.depthData) else {
             return .failure(PlainError(message: "Could not read depth frame \(stem)"))
         }
@@ -1890,6 +1970,8 @@ actor LidarCaptureWriter {
     }
 
     func writeKeyframe(_ keyframe: LidarKeyframe, to framesDirectory: URL) -> Result<LidarKeyframeWrite, Error> {
+        let workStarted = LidarWorkMeter.threadSeconds()
+        defer { LidarWorkMeter.shared.add(.photos, since: workStarted) }
         let stem = String(format: "%06d", keyframe.index)
         let options: [CIImageRepresentationOption: Any] = [
             CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.8
@@ -1946,6 +2028,11 @@ actor LidarCaptureWriter {
     }
 
     func writeMesh(_ anchors: [LidarMeshAnchorCopy], to captureDirectory: URL, folder: String) -> Result<Int64, Error> {
+        let workStarted = LidarWorkMeter.threadSeconds()
+        defer { LidarWorkMeter.shared.add(.meshSave, since: workStarted) }
+        guard !Self.folderGone(captureDirectory) else {
+            return .failure(PlainError(message: "The capture folder was removed, the mesh was not written"))
+        }
         let fileManager = FileManager.default
         let target = captureDirectory.appendingPathComponent(folder, isDirectory: true)
         let staging = captureDirectory.appendingPathComponent(folder + ".tmp", isDirectory: true)

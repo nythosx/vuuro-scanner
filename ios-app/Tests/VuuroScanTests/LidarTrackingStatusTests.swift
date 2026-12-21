@@ -402,6 +402,33 @@ final class LidarHeatPlanTests: XCTestCase {
         XCTAssertTrue(LidarHeatPlan.endsRoom(.critical))
     }
 
+    func testAHotPhoneSlowsTheCoverageMapAndTheLiveMesh() {
+        XCTAssertGreaterThan(LidarHeatPlan.coverageIntervalS(warm: true, hot: true), LidarHeatPlan.coverageIntervalS(warm: true))
+        XCTAssertEqual(LidarHeatPlan.liveMeshFps(.nominal), 30)
+        XCTAssertEqual(LidarHeatPlan.liveMeshFps(.fair), 15)
+        XCTAssertEqual(LidarHeatPlan.liveMeshFps(.serious), 10)
+        XCTAssertEqual(LidarHeatPlan.liveMeshFps(.critical), 10)
+        XCTAssertLessThan(LidarHeatPlan.liveMeshRebuildS(.nominal), LidarHeatPlan.liveMeshRebuildS(.fair))
+        XCTAssertLessThan(LidarHeatPlan.liveMeshRebuildS(.fair), LidarHeatPlan.liveMeshRebuildS(.serious))
+    }
+
+    func testTheWorkMeterAddsThreadTimeAndLeavesTheNestedMeshCopyOutOfTheTotal() {
+        let meter = LidarWorkMeter()
+        let start = LidarWorkMeter.threadSeconds()
+        var sum = 0.0
+        for index in 0..<200_000 { sum += Double(index).squareRoot() }
+        XCTAssertGreaterThan(sum, 0)
+        meter.add(.photos, since: start)
+        XCTAssertGreaterThan(meter.read()[.photos] ?? 0, 0)
+        meter.reset()
+        XCTAssertTrue(meter.read().isEmpty)
+        let summary = LidarWorkMeter.summary([.mainLoop: 10, .meshCopy: 4, .photos: 5], cpuSeconds: 60)
+        XCTAssertTrue(summary.hasPrefix("our work 15.0 s (25%) of the app's 60 s CPU"))
+        XCTAssertTrue(summary.contains("mesh copy 4.0 s"))
+        XCTAssertTrue(LidarWorkMeter.summary([:], cpuSeconds: nil).contains("of the app's not known CPU"))
+        XCTAssertEqual(LidarWorkMeter.keyed([.meshSave: 1.26]), ["mesh_save": 1.3])
+    }
+
     func testCpuPercentIsCpuTimeOverWallTime() {
         XCTAssertEqual(LidarHeatPlan.cpuPercent(cpuSeconds: 2.5, wallSeconds: 1) ?? 0, 250, accuracy: 1e-9)
         XCTAssertNil(LidarHeatPlan.cpuPercent(cpuSeconds: 1, wallSeconds: 0))

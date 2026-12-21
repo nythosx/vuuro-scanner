@@ -519,6 +519,7 @@ select { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
 .render-modes { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .render-modes button { border: 0; border-radius: 0; padding: 6px 12px; font-size: 13px; background: var(--card); color: var(--text); }
 .render-modes button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+#renderWalkView[aria-pressed="true"] { background: var(--accent); color: #fff; }
 .render-compare-bar > button { padding: 6px 12px; font-size: 13px; }
 .render-compare-bar > #testRenderClose { margin-left: auto; }
 .render-warning { margin: 0; padding: 8px 12px; border-radius: 8px; background: #fff4e5; color: #7a3d00; font-size: 13px; }

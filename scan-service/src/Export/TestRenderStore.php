@@ -10,6 +10,8 @@ final class TestRenderStore
     public const MAX_STATS = 60;
     public const MAX_TEXT = 200;
     public const MAX_LOG_BYTES = 512 * 1024;
+    public const PARTIAL_MAX_AGE_S = 3600;
+    public const MAX_PARTIALS = 2;
     private const MODEL = 'model.glb';
     private const PART = 'model.part';
     private const META = 'meta.json';
@@ -47,6 +49,9 @@ final class TestRenderStore
             return ['ok' => false, 'status' => 422, 'code' => 'chunk_past_total', 'message' => 'This chunk goes past the total size of the upload.'];
         }
         $dir = $this->dir($sessionId, $renderId);
+        if ($offset === 0) {
+            $this->sweepPartials($sessionId, $renderId);
+        }
         if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
             return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not create storage for the test render.'];
         }
@@ -149,6 +154,38 @@ final class TestRenderStore
     public function deleteSession(string $sessionId): void
     {
         self::removeTree($this->sessionDir($sessionId));
+    }
+
+    public function sweepPartials(string $sessionId, string $keepRenderId = '', ?int $now = null): int
+    {
+        $base = $this->sessionDir($sessionId);
+        $now ??= time();
+        $partials = [];
+        foreach (is_dir($base) ? (scandir($base) ?: []) : [] as $entry) {
+            if (!self::validId($entry) || $entry === $keepRenderId || !is_dir($base . '/' . $entry)) {
+                continue;
+            }
+            if (is_file($base . '/' . $entry . '/' . self::MODEL) && is_file($base . '/' . $entry . '/' . self::META)) {
+                continue;
+            }
+            $part = $base . '/' . $entry . '/' . self::PART;
+            clearstatcache(true, $part);
+            $touched = is_file($part) ? (int) filemtime($part) : (int) filemtime($base . '/' . $entry);
+            $partials[$entry] = $touched;
+        }
+        arsort($partials);
+        $removed = 0;
+        $kept = 0;
+        foreach ($partials as $entry => $touched) {
+            if ($now - $touched < self::PARTIAL_MAX_AGE_S && $kept < self::MAX_PARTIALS) {
+                $kept++;
+                continue;
+            }
+            if (self::removeTree($base . '/' . $entry)) {
+                $removed++;
+            }
+        }
+        return $removed;
     }
 
     private function prune(string $sessionId): void

@@ -51,6 +51,14 @@ final class MeshTestRenderTests: XCTestCase {
         XCTAssertEqual(decoded["c"] as? String, "E")
     }
 
+    func testANumberThatIsNotFiniteIsSentAsNullInsteadOfFailingTheWholeRender() throws {
+        let data = try JSONEncoder().encode(["gain": TestRenderStat.number(.nan), "far": .number(.infinity), "ok": .int(2)])
+        let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertTrue(decoded["gain"] is NSNull)
+        XCTAssertTrue(decoded["far"] is NSNull)
+        XCTAssertEqual(decoded["ok"] as? Int, 2)
+    }
+
     func testPhoneStatsNameEachStepAndTheHeat() throws {
         let stages = [MeshPhotoBuildLog.Stage(name: "photo depth", seconds: 3.456), MeshPhotoBuildLog.Stage(name: "3D scene", seconds: 1)]
         let stats = MeshTestRender.phoneStats(stages: stages, frames: 240, thermal: .fair, freeBytes: 2_000 * 1_048_576)
@@ -85,5 +93,7 @@ final class MeshTestRenderTests: XCTestCase {
 
     func testLabelNamesTheBuildAndHoleFix() {
         XCTAssertEqual(MeshTestRender.label(build: "1.0 (20)", holeFix: .computerLike), "Build 1.0 (20), hole fix \(PhotoHoleFix.computerLike.title)")
+        XCTAssertTrue(MeshTestRender.appBuild().hasSuffix(" · " + MeshTestRender.commit()))
+        XCTAssertFalse(MeshTestRender.commit().isEmpty)
     }
 }

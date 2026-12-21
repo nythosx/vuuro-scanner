@@ -76,8 +76,12 @@ if ($adminStaticPath !== false && str_starts_with((string) $adminStaticPath, '/a
         return;
     }
 }
-if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticPath !== false && ($adminStaticPath === '/' || str_starts_with((string) $adminStaticPath, '/home/'))) {
-    $relative = $adminStaticPath === '/' ? 'index.html' : ltrim(substr((string) $adminStaticPath, strlen('/home/')), '/');
+if (in_array($_SERVER['REQUEST_METHOD'], ['GET', 'HEAD'], true) && $adminStaticPath !== false && ($adminStaticPath === '/' || $adminStaticPath === '/privacy' || str_starts_with((string) $adminStaticPath, '/home/'))) {
+    $relative = match ($adminStaticPath) {
+        '/' => 'index.html',
+        '/privacy' => 'privacy.html',
+        default => ltrim(substr((string) $adminStaticPath, strlen('/home/')), '/'),
+    };
     if ($relative === '') {
         $relative = 'index.html';
     }

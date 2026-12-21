@@ -954,6 +954,15 @@ struct ResultSummaryView: View {
                 unit: exportUnit,
                 client: client
             ).value
+            if data == nil, FloorPlanImageCache.shared.lastError(sessionId: session.id, unit: exportUnit) == nil, !Task.isCancelled {
+                DiagnosticsLog.shared.record("Floor plan image load was stopped by a newer change to the scan, loading it again", category: .info)
+                data = await FloorPlanImageCache.shared.prefetch(
+                    sessionId: session.id,
+                    accessToken: session.accessToken,
+                    unit: exportUnit,
+                    client: client
+                ).value
+            }
         }
         let decodedImage: UIImage?
         if let data {

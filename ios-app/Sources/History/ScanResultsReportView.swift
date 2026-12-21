@@ -1363,12 +1363,21 @@ struct ScanResultsReportView: View {
         isLoadingImage = !alreadyCached
         defer { isLoadingImage = false }
 
-        let data = await FloorPlanImageCache.shared.prefetch(
+        var data = await FloorPlanImageCache.shared.prefetch(
             sessionId: entry.sessionId,
             accessToken: entry.accessToken,
             unit: exportUnit,
             client: client
         ).value
+        if data == nil, FloorPlanImageCache.shared.lastError(sessionId: entry.sessionId, unit: exportUnit) == nil, !Task.isCancelled {
+            DiagnosticsLog.shared.record("Floor plan image load was stopped by a newer change to the scan, loading it again", category: .info)
+            data = await FloorPlanImageCache.shared.prefetch(
+                sessionId: entry.sessionId,
+                accessToken: entry.accessToken,
+                unit: exportUnit,
+                client: client
+            ).value
+        }
 
         let decodedImage: UIImage?
         if let data {
@@ -1378,7 +1387,7 @@ struct ScanResultsReportView: View {
         }
         guard let image = decodedImage else {
             PerfTrace.cancel(.resultPlanImage)
-            if floorPlanImage == nil {
+            if floorPlanImage == nil, revision == planRevision {
                 appError = AppError(
                     site: .resultImageLoad,
                     underlying: FloorPlanImageCache.shared.lastError(

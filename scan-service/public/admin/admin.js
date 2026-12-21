@@ -2804,6 +2804,7 @@ async function setupScanStorage(sessionId) {
 }
 
 const TEST_RENDER_STATS = [
+  ['commit', 'Commit (SHA)'],
   ['triangles', 'Triangles'],
   ['photos_used', 'Photos chosen'],
   ['photos_in_texture', 'Photos in the texture'],
@@ -2847,6 +2848,20 @@ function testRenderStat(render, key) {
   return stats[key];
 }
 
+function testRenderCommit(render) {
+  if (!render || render.render_id === 'tour') return '';
+  const fromStats = render.stats && typeof render.stats.commit === 'string' ? render.stats.commit : '';
+  if (fromStats) return fromStats;
+  const build = String(render.app_build || '');
+  const cut = build.lastIndexOf(' · ');
+  return cut >= 0 ? build.slice(cut + 3) : '';
+}
+
+function testRenderTitle(render) {
+  const commit = testRenderCommit(render);
+  return testRenderName(render) + (commit ? ' (' + commit + ')' : '');
+}
+
 function testRenderName(render) {
   if (render.render_id === 'tour') return 'Web tour model';
   return render.label || ('Render ' + String(render.render_id).slice(0, 8));
@@ -2878,6 +2893,7 @@ async function setupTestRenders(sessionId) {
     return '<tr>' +
       '<td><input type="checkbox" class="test-render-pick" value="' + escapeHtml(render.render_id) + '" aria-label="Pick ' + escapeHtml(testRenderName(render)) + '"></td>' +
       '<td>' + escapeHtml(testRenderName(render)) + (render.app_build ? '<br><span class="muted">' + escapeHtml(render.app_build) + '</span>' : '') + '</td>' +
+      '<td><code>' + escapeHtml(testRenderCommit(render) || (isTour ? 'web tour' : 'not sent')) + '</code></td>' +
       '<td>' + escapeHtml(render.uploaded_at ? new Date(render.uploaded_at).toLocaleString() : '') + '</td>' +
       '<td>' + escapeHtml(String(testRenderStat(render, 'triangles') ?? '')) + '</td>' +
       '<td>' + escapeHtml(String(testRenderStat(render, 'photos_in_texture') ?? render.photos ?? '')) + '</td>' +
@@ -2888,7 +2904,7 @@ async function setupTestRenders(sessionId) {
   }).join('');
   container.innerHTML =
     '<p class="muted">Renders the app built again from the same capture. Pick two to compare: the older one shows as A, the newer as B. The newest ' + escapeHtml(String(data.keep || 10)) + ' are kept.</p>' +
-    wrapTable('<table><thead><tr><th></th><th>Render</th><th>Sent</th><th>Triangles</th><th>Photos</th><th>Photo size %</th><th>Size</th><th></th></tr></thead><tbody>' + body + '</tbody></table>') +
+    wrapTable('<table><thead><tr><th></th><th>Render</th><th>Commit</th><th>Sent</th><th>Triangles</th><th>Photos</th><th>Photo size %</th><th>Size</th><th></th></tr></thead><tbody>' + body + '</tbody></table>') +
     '<div class="actions"><button type="button" id="testRenderCompareBtn" disabled>Compare the two picked</button></div>' +
     '<p id="testRenderResult" class="build-row-result hidden"></p>';
   const compare = container.querySelector('#testRenderCompareBtn');
@@ -2955,7 +2971,7 @@ function testRenderStatsHtml(pair) {
     }
     return '<tr' + (a !== b ? ' class="stat-differs"' : '') + '><td>' + escapeHtml(known.get(key) || (key.startsWith('seconds_') ? 'Time: ' + key.slice(8).replace(/_/g, ' ') + ' (s)' : key)) + '</td><td>' + escapeHtml(String(a ?? '–')) + '</td><td>' + escapeHtml(String(b ?? '–')) + '</td><td>' + escapeHtml(change) + '</td></tr>';
   }).join('');
-  return '<table><thead><tr><th></th><th>A: ' + escapeHtml(testRenderName(pair[0])) + '</th><th>B: ' + escapeHtml(testRenderName(pair[1])) + '</th><th>B against A</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  return '<table><thead><tr><th></th><th>A: ' + escapeHtml(testRenderTitle(pair[0])) + '</th><th>B: ' + escapeHtml(testRenderTitle(pair[1])) + '</th><th>B against A</th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
 
 function closeTestRenderCompare() {
@@ -2969,6 +2985,12 @@ function closeTestRenderCompare() {
 
 function testRenderKeydown(event) {
   if (event.key === 'Escape') closeTestRenderCompare();
+  else if (testRenderState.viewer && testRenderState.viewer.walking() && event.target === document.body && ['w', 's', 'a', 'd', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+    event.preventDefault();
+    const forward = event.key === 'w' || event.key === 'ArrowUp' ? 0.3 : (event.key === 's' || event.key === 'ArrowDown' ? -0.3 : 0);
+    const side = event.key === 'd' ? 0.3 : (event.key === 'a' ? -0.3 : 0);
+    testRenderState.viewer.walk(forward, side);
+  }
   else if (testRenderState.viewer && (event.key === ' ' || event.key === 'f') && event.target === document.body) {
     event.preventDefault();
     testRenderState.viewer.flip();
@@ -3015,12 +3037,14 @@ async function openTestRenderCompare(sessionId, pair) {
   overlay.setAttribute('aria-label', 'Compare test renders');
   overlay.innerHTML =
     '<div class="render-compare-bar">' +
-      '<strong>A: ' + escapeHtml(testRenderName(pair[0])) + ' · B: ' + escapeHtml(testRenderName(pair[1])) + '</strong>' +
+      '<strong>A: ' + escapeHtml(testRenderTitle(pair[0])) + ' · B: ' + escapeHtml(testRenderTitle(pair[1])) + '</strong>' +
       '<div class="render-modes" role="group" aria-label="How to compare">' +
         '<button type="button" data-mode="swipe" aria-pressed="true">Swipe</button>' +
         '<button type="button" data-mode="side" aria-pressed="false">Side by side</button>' +
         '<button type="button" data-mode="flip" aria-pressed="false">Flip A/B</button>' +
       '</div>' +
+      '<button type="button" id="renderWalkView" aria-pressed="false">Walk-through</button>' +
+      '<button type="button" id="renderNextRoom" hidden>Next spot</button>' +
       '<button type="button" id="renderTopView">Top view</button>' +
       '<button type="button" id="renderResetView">Reset view</button>' +
       '<button type="button" id="renderStatsJson">Download numbers</button>' +
@@ -3029,11 +3053,11 @@ async function openTestRenderCompare(sessionId, pair) {
     (sameCapture ? '' : '<p class="render-warning">These two renders come from different captures, so the difference is not only the build.</p>') +
     '<div class="render-stage" id="renderStage">' +
       '<p class="muted render-status" id="renderStatus">Loading the two models…</p>' +
-      '<span class="render-tag render-tag-a" id="renderTagA">A</span>' +
-      '<span class="render-tag render-tag-b" id="renderTagB">B</span>' +
+      '<span class="render-tag render-tag-a" id="renderTagA">A ' + escapeHtml(testRenderCommit(pair[0])) + '</span>' +
+      '<span class="render-tag render-tag-b" id="renderTagB">B ' + escapeHtml(testRenderCommit(pair[1])) + '</span>' +
       '<div class="render-divider" id="renderDivider" role="slider" aria-label="Swipe between A and B" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" tabindex="0"></div>' +
     '</div>' +
-    '<p class="muted render-hint">Drag to turn, scroll or pinch to zoom, right-drag to move. In Swipe, drag the line. In Flip, press Space or tap Flip A/B.</p>' +
+    '<p class="muted render-hint">Drag to turn, scroll or pinch to zoom, right-drag to move. In Swipe, drag the line. In Flip, press Space or tap Flip A/B. Walk-through stands inside the rooms at eye height on a dark background so gaps show: drag to look around, scroll or W/S to walk, A/D to step sideways, Next spot to go to the next room.</p>' +
     '<div class="render-compare-stats table-wrap">' + testRenderStatsHtml(pair) + '</div>' +
     '<div class="actions">' + pair.map((render, index) => '<button type="button" data-model-download="' + index + '">Download ' + (index === 0 ? 'A' : 'B') + ' model</button>' +
       (render.log_lines > 0 ? '<button type="button" data-log-view="' + index + '">App log ' + (index === 0 ? 'A' : 'B') + ' (' + escapeHtml(String(render.log_lines)) + ' lines)</button>' : '')).join('') + '</div>' +
@@ -3114,7 +3138,7 @@ async function openTestRenderCompare(sessionId, pair) {
     scene.add(new THREE.AmbientLight(0xffffff, 1.0));
     return scene;
   });
-  const view = { mode: 'swipe', split: 0.5, showB: false, disposed: false, home: null };
+  const view = { mode: 'swipe', split: 0.5, showB: false, disposed: false, home: null, walking: false, spot: 0 };
   const draw = () => {
     if (view.disposed) return;
     const width = Math.max(1, stage.clientWidth);
@@ -3197,7 +3221,31 @@ async function openTestRenderCompare(sessionId, pair) {
       layout();
     }
   });
+  const walkLook = new THREE.Vector3();
+  const walkStep = (forward, side) => {
+    if (!view.walking) return;
+    camera.getWorldDirection(walkLook);
+    walkLook.y = 0;
+    if (walkLook.lengthSq() < 1e-6) return;
+    walkLook.normalize();
+    const across = new THREE.Vector3(-walkLook.z, 0, walkLook.x);
+    const move = walkLook.clone().multiplyScalar(forward).add(across.multiplyScalar(side));
+    camera.position.add(move);
+    controls.target.add(move);
+    controls.update();
+  };
+  stage.addEventListener('wheel', (event) => {
+    if (!view.walking) return;
+    event.preventDefault();
+    walkStep(event.deltaY < 0 ? 0.3 : -0.3, 0);
+  }, { passive: false });
   testRenderState.viewer = {
+    walking() {
+      return view.walking;
+    },
+    walk(forward, side) {
+      walkStep(forward, side);
+    },
     flip() {
       view.mode = 'flip';
       view.showB = !view.showB;
@@ -3243,13 +3291,48 @@ async function openTestRenderCompare(sessionId, pair) {
   const centre = bounds.isEmpty() ? new THREE.Vector3() : bounds.getCenter(new THREE.Vector3());
   const size = bounds.isEmpty() ? new THREE.Vector3(4, 3, 4) : bounds.getSize(new THREE.Vector3());
   const reach = Math.max(size.x, size.y, size.z, 1);
+  const nextRoom = overlay.querySelector('#renderNextRoom');
+  const walkButton = overlay.querySelector('#renderWalkView');
+  const leaveWalk = () => {
+    view.walking = false;
+    controls.enableZoom = true;
+    controls.enablePan = true;
+    controls.rotateSpeed = 1;
+    nextRoom.hidden = true;
+    walkButton.setAttribute('aria-pressed', 'false');
+    scenes.forEach((scene) => scene.background.set(0xeeeef2));
+  };
   const home = () => {
+    leaveWalk();
     camera.position.set(centre.x + reach * 0.6, centre.y + reach * 0.9, centre.z + reach * 0.6);
     controls.target.copy(centre);
     controls.update();
   };
+  const spots = testRenderWalkSpots(scenes, THREE, bounds.isEmpty() ? 0 : bounds.min.y, centre);
+  const standAt = (index) => {
+    view.spot = index % spots.length;
+    const spot = spots[view.spot];
+    view.walking = true;
+    controls.enableZoom = false;
+    controls.enablePan = false;
+    controls.rotateSpeed = -0.4;
+    nextRoom.hidden = spots.length < 2;
+    walkButton.setAttribute('aria-pressed', 'true');
+    scenes.forEach((scene) => scene.background.set(0x2a2a33));
+    if (view.mode === 'swipe') view.mode = 'side';
+    camera.position.copy(spot.position);
+    const look = spot.target.clone().sub(spot.position);
+    look.y = 0;
+    if (look.lengthSq() < 1e-6) look.set(1, 0, 0);
+    controls.target.copy(spot.position).add(look.normalize().multiplyScalar(0.01));
+    controls.update();
+    layout();
+  };
+  walkButton.addEventListener('click', () => standAt(0));
+  nextRoom.addEventListener('click', () => standAt(view.spot + 1));
   overlay.querySelector('#renderResetView').addEventListener('click', home);
   overlay.querySelector('#renderTopView').addEventListener('click', () => {
+    leaveWalk();
     camera.position.set(centre.x, centre.y + reach * 1.4, centre.z + 0.001);
     controls.target.copy(centre);
     controls.update();
@@ -3257,6 +3340,32 @@ async function openTestRenderCompare(sessionId, pair) {
   home();
   resize();
   layout();
+}
+
+function testRenderWalkSpots(scenes, THREE, floorY, centre) {
+  const eye = floorY + 1.5;
+  const spots = [];
+  const extras = scenes.map((scene) => {
+    let found = null;
+    scene.traverse((node) => {
+      if (!found && node.userData && (node.userData.start_view || node.userData.rooms)) found = node.userData;
+    });
+    return found || {};
+  });
+  const start = (extras.find((item) => item.start_view) || {}).start_view;
+  if (start && Array.isArray(start.position) && Array.isArray(start.target) && start.position.every(Number.isFinite) && start.target.every(Number.isFinite)) {
+    spots.push({ position: new THREE.Vector3(start.position[0], eye, start.position[2]), target: new THREE.Vector3(start.target[0], eye, start.target[2]) });
+  }
+  const rooms = (extras.find((item) => Array.isArray(item.rooms)) || {}).rooms || [];
+  rooms.forEach((room) => {
+    if (!Array.isArray(room.center) || !room.center.every(Number.isFinite)) return;
+    const position = new THREE.Vector3(room.center[0], eye, room.center[2]);
+    spots.push({ position, target: position.clone().add(new THREE.Vector3(1, 0, 0)) });
+  });
+  if (spots.length === 0) {
+    spots.push({ position: new THREE.Vector3(centre.x, eye, centre.z), target: new THREE.Vector3(centre.x + 1, eye, centre.z) });
+  }
+  return spots;
 }
 
 function init() {
@@ -3293,6 +3402,7 @@ function init() {
     else showSearch();
   });
   window.addEventListener('popstate', () => {
+    closeTestRenderCompare();
     if (!state.adminKey) return;
     routeFromUrl(true);
   });

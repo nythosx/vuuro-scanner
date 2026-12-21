@@ -16,7 +16,7 @@ def write_capture(root, new_logs):
     if new_logs:
         config.update({"video_width": 1920, "video_height": 1440, "video_fps": 60, "four_k_available": True, "high_res_recommended": True})
         stats.update({"high_res_frames": 1, "high_res_bytes": 2_500_000, "thermal_events": [{"at_s": 300, "state": 2, "cpu_percent": 280, "battery_percent": 55, "charging": True, "low_power_mode": False, "keyframes": 2, "depth_only_frames": 10, "high_res_frames": 1, "eased": True}]})
-        room.update({"hold_ends": {"timed_out": 1, "steady": 1}, "high_res_taken": 1, "high_res_failed": 0, "high_res_skipped": {"hot": 2}, "worst_thermal_state": 2, "seconds_warm": 40, "seconds_hot": 10, "seconds_eased": 10, "average_cpu_percent": 150, "peak_cpu_percent": 280})
+        room.update({"hold_ends": {"timed_out": 1, "steady": 1}, "high_res_taken": 1, "high_res_failed": 0, "high_res_skipped": {"hot": 2}, "worst_thermal_state": 2, "seconds_warm": 40, "seconds_hot": 10, "seconds_eased": 10, "average_cpu_percent": 150, "peak_cpu_percent": 280, "cpu_s": 90, "work_s": {"main_loop": 4.0, "mesh_copy": 1.5, "photos": 6.0}, "smoothed_depth_dropped_s": 10})
     with open(os.path.join(root, "capture.json"), "w") as handle:
         json.dump({"device": "iPhone17,1", "system_version": "27.2", "duration_s": 60, "config_after": config, "stats": stats, "room_reports": [room]}, handle)
     frames = [
@@ -48,6 +48,7 @@ class CaptureReportTests(unittest.TestCase):
         self.assertIn("waits ended: steady 1, timed_out 1; sharper frame from the wait used 1", text)
         self.assertIn("300 s: serious, CPU 280%, battery 55%, charging True", text)
         self.assertIn("the phone was charging when it got hot", text)
+        self.assertIn("our work 10.0 s of 90 s CPU (main_loop 4.0 s, mesh_copy 1.5 s, photos 6.0 s), smoothed depth off 10 s", text)
         self.assertIn("the room is dim (310 lm median)", text)
         self.assertIn("photos are taken far from the surface (2.9 m median)", text)
 

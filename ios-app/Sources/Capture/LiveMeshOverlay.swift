@@ -3,7 +3,6 @@ import SceneKit
 import UIKit
 
 final class LiveMeshOverlayView: SCNView {
-    static let rebuildIntervalS: TimeInterval = 0.5
     static let nearM: CGFloat = 0.05
     static let farM: CGFloat = 20
 
@@ -49,7 +48,7 @@ final class LiveMeshOverlayView: SCNView {
         isOpaque = false
         backgroundColor = .clear
         antialiasingMode = .none
-        preferredFramesPerSecond = 30
+        preferredFramesPerSecond = LidarHeatPlan.normalLiveMeshFps
         autoenablesDefaultLighting = false
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         let scene = SCNScene()
@@ -72,7 +71,7 @@ final class LiveMeshOverlayView: SCNView {
         guard link == nil else { return }
         let target = LinkTarget(owner: self)
         let link = CADisplayLink(target: target, selector: #selector(LinkTarget.tick))
-        link.preferredFramesPerSecond = 30
+        link.preferredFramesPerSecond = LidarHeatPlan.liveMeshFps(ProcessInfo.processInfo.thermalState)
         link.add(to: .main, forMode: .common)
         self.link = link
     }
@@ -88,9 +87,17 @@ final class LiveMeshOverlayView: SCNView {
         cameraNode.simdTransform = frame.camera.viewMatrix(for: orientation).inverse
         let projection = frame.camera.projectionMatrix(for: orientation, viewportSize: bounds.size, zNear: Self.nearM, zFar: Self.farM)
         cameraNode.camera?.projectionTransform = SCNMatrix4(projection)
-        if frame.timestamp - lastRebuildAt >= Self.rebuildIntervalS {
+        let heat = ProcessInfo.processInfo.thermalState
+        let fps = LidarHeatPlan.liveMeshFps(heat)
+        if link?.preferredFramesPerSecond != fps {
+            link?.preferredFramesPerSecond = fps
+            preferredFramesPerSecond = fps
+        }
+        if frame.timestamp - lastRebuildAt >= LidarHeatPlan.liveMeshRebuildS(heat) {
             lastRebuildAt = frame.timestamp
+            let workStarted = LidarWorkMeter.threadSeconds()
             rebuild(frame.anchors.compactMap { $0 as? ARMeshAnchor })
+            LidarWorkMeter.shared.add(.liveMesh, since: workStarted)
         }
     }
 

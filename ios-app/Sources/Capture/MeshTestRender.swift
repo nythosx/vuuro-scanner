@@ -6,7 +6,12 @@ enum MeshTestRender {
     static func appBuild(bundle: Bundle = .main) -> String {
         let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
         let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
-        return "\(version) (\(build))"
+        return "\(version) (\(build)) · \(commit(bundle: bundle))"
+    }
+
+    static func commit(bundle: Bundle = .main) -> String {
+        let sha = (bundle.object(forInfoDictionaryKey: "GitCommitSHA") as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return sha.isEmpty ? "unknown" : sha
     }
 
     static func label(build: String, holeFix: PhotoHoleFix) -> String {
@@ -49,6 +54,7 @@ enum MeshTestRender {
     static func phoneStats(stages: [MeshPhotoBuildLog.Stage], frames: Int, thermal: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState, freeBytes: Int = Int(os_proc_available_memory())) -> [String: TestRenderStat] {
         var stats: [String: TestRenderStat] = [
             "frames": .int(frames),
+            "commit": .text(commit()),
             "phone": .text(DiagnosticsReport.modelIdentifier()),
             "ios": .text(UIDevice.current.systemVersion),
             "heat_at_send": .text(thermalName(thermal)),

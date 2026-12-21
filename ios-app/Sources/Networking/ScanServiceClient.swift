@@ -108,7 +108,12 @@ enum TestRenderStat: Encodable, Equatable {
         var container = encoder.singleValueContainer()
         switch self {
         case .int(let value): try container.encode(value)
-        case .number(let value): try container.encode(value)
+        case .number(let value):
+            if value.isFinite {
+                try container.encode(value)
+            } else {
+                try container.encodeNil()
+            }
         case .text(let value): try container.encode(value)
         }
     }
@@ -1272,7 +1277,8 @@ struct ScanServiceClient {
         }
     }
     static func leavesPlanAlone(_ pathAfterSession: String) -> Bool {
-        pathAfterSession == "lidar-capture/chunks"
+        ["lidar-capture/chunks", "lidar-model/chunks", "lidar-model/complete", "client-events"].contains(pathAfterSession)
+            || pathAfterSession.hasPrefix("test-renders/")
     }
 
     private func unreachableError(_ request: URLRequest, underlying: Error) -> Error {

@@ -1147,6 +1147,7 @@ final class ScanCoverageTracker: ObservableObject {
         let generation = generation
         isWorking = true
         work = Task.detached(priority: .userInitiated) { [weak self] in
+            let workStarted = LidarWorkMeter.threadSeconds()
             var working = base
             var done: [Done] = []
             for job in jobs {
@@ -1157,6 +1158,7 @@ final class ScanCoverageTracker: ObservableObject {
             }
             if Task.isCancelled { return }
             let snapshot = working.snapshot(cameraTransform: transform, path: path, walls: walls, roomAreaM2: roomAreaM2, stairs: stairs, skipFloorNear: skipFloorNear)
+            LidarWorkMeter.shared.add(.coverage, since: workStarted)
             await self?.apply(done, snapshot: snapshot, generation: generation)
         }
     }

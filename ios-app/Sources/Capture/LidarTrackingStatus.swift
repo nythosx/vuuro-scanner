@@ -188,6 +188,14 @@ enum LidarHeatPlan {
     static let warmKeyframeIntervalS: TimeInterval = 0.5
     static let normalCoverageIntervalS: TimeInterval = 0.5
     static let warmCoverageIntervalS: TimeInterval = 1.5
+    static let hotCoverageIntervalS: TimeInterval = 3
+    static let smoothedBackAfterS: TimeInterval = 60
+    static let normalLiveMeshFps = 30
+    static let warmLiveMeshFps = 15
+    static let hotLiveMeshFps = 10
+    static let normalLiveMeshRebuildS: TimeInterval = 0.5
+    static let warmLiveMeshRebuildS: TimeInterval = 1.5
+    static let hotLiveMeshRebuildS: TimeInterval = 3
 
     static func isHot(_ state: ProcessInfo.ThermalState) -> Bool {
         state == .serious || state == .critical
@@ -213,8 +221,19 @@ enum LidarHeatPlan {
         warm ? warmKeyframeIntervalS : normalKeyframeIntervalS
     }
 
-    static func coverageIntervalS(warm: Bool) -> TimeInterval {
-        warm ? warmCoverageIntervalS : normalCoverageIntervalS
+    static func coverageIntervalS(warm: Bool, hot: Bool = false) -> TimeInterval {
+        if hot { return hotCoverageIntervalS }
+        return warm ? warmCoverageIntervalS : normalCoverageIntervalS
+    }
+
+    static func liveMeshFps(_ state: ProcessInfo.ThermalState) -> Int {
+        if isHot(state) { return hotLiveMeshFps }
+        return isWarm(state) ? warmLiveMeshFps : normalLiveMeshFps
+    }
+
+    static func liveMeshRebuildS(_ state: ProcessInfo.ThermalState) -> TimeInterval {
+        if isHot(state) { return hotLiveMeshRebuildS }
+        return isWarm(state) ? warmLiveMeshRebuildS : normalLiveMeshRebuildS
     }
 
     static func depthOnlyIntervalS(eased: Bool) -> TimeInterval {

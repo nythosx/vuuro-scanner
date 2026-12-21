@@ -150,6 +150,11 @@ def report(path, measure=0):
             add(f"  high resolution {room.get('high_res_taken')} taken, {room.get('high_res_failed')} failed, skipped {room.get('high_res_skipped')}")
         if room.get("worst_thermal_state") is not None:
             add(f"  hottest {HEAT_NAMES.get(room.get('worst_thermal_state'), '?')}, {room.get('seconds_warm')} s warm, {room.get('seconds_hot')} s hot, {room.get('seconds_eased')} s with less work, CPU average {room.get('average_cpu_percent')}% peak {room.get('peak_cpu_percent')}%")
+        if room.get("work_s") is not None:
+            work = room.get("work_s") or {}
+            ours = sum(value for key, value in work.items() if key != "mesh_copy")
+            parts = ", ".join(f"{key} {value} s" for key, value in sorted(work.items()))
+            add(f"  our work {ours:.1f} s of {number(room.get('cpu_s'), 0, ' s')} CPU ({parts}), smoothed depth off {room.get('smoothed_depth_dropped_s', 0)} s")
 
     events = stats.get("thermal_events") or []
     if events:
