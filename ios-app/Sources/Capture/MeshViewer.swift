@@ -898,10 +898,12 @@ struct MeshViewer: View {
                 }
             } catch {
                 exportError = "Could not replace the old 3D model file: \(error.localizedDescription)"
+                DiagnosticsLog.shared.record("Mesh viewer: \(exportError ?? "")", category: .error)
                 return
             }
             guard built.scene.write(to: url, options: nil, delegate: nil, progressHandler: nil) else {
                 exportError = "The 3D model could not be saved as USDZ."
+                DiagnosticsLog.shared.record("Mesh viewer: \(exportError ?? "")", category: .error)
                 return
             }
             if !ShareSheetPresenter.present(items: [url], failureToast: false) {
@@ -926,21 +928,25 @@ struct MeshViewer: View {
         sentModelURL = nil
         guard let output = photoBuild else {
             sendError = asTest ? "Open Photo first. The test render is the Photo model built by this app." : "Open Photo first and send from there. The web tour gets the Photo model."
+            DiagnosticsLog.shared.record("Mesh viewer: \(sendError ?? "")", category: .error)
             return
         }
         let sessionId: String
         do {
             guard let linked = try LidarCaptureLibrary.manifest(at: captureURL).sessionId else {
                 sendError = "This LiDAR capture is not linked to a saved scan, so there is no web tour to send it to."
+                DiagnosticsLog.shared.record("Mesh viewer: \(sendError ?? "")", category: .error)
                 return
             }
             sessionId = linked
         } catch {
             sendError = "Could not read this capture: \(error.localizedDescription)"
+            DiagnosticsLog.shared.record("Mesh viewer: \(sendError ?? "")", category: .error)
             return
         }
         guard let token = ScanHistoryStore.shared.all().first(where: { $0.sessionId == sessionId })?.accessToken, !token.isEmpty else {
             sendError = "The access token of this scan is not on this phone, so the 3D model cannot be sent."
+            DiagnosticsLog.shared.record("Mesh viewer: \(sendError ?? "")", category: .error)
             return
         }
         let parts = zip(built.parts, output.parts).map { LidarModelGlb.Part(output: $0.1, transform: $0.0.transform) }
@@ -965,6 +971,7 @@ struct MeshViewer: View {
         let start: @MainActor () -> Void = {
             guard let lockId = HeavyBuildLock.shared.tryAcquire(Self.sendName) else {
                 sendError = "Wait until \(HeavyBuildLock.shared.holder?.name ?? "the other 3D build") is done, then tap Send again."
+                DiagnosticsLog.shared.record("Mesh viewer: \(sendError ?? "")", category: .error)
                 return
             }
             sending = true
@@ -1095,6 +1102,7 @@ struct MeshViewer: View {
         guard showPhoto, let frameIndex, frames.indices.contains(frameIndex) else { return }
         guard let url = frames[frameIndex].imageURL else {
             photoError = "This frame has no photo."
+            DiagnosticsLog.shared.record("Mesh viewer: \(photoError ?? "")", category: .error)
             return
         }
         let result = await Task.detached(priority: .userInitiated) { () -> Result<UIImage, Error> in
@@ -1114,6 +1122,7 @@ struct MeshViewer: View {
             photo = image
         case .failure(let error):
             photoError = "Could not open the photo of this frame: \(error.localizedDescription)"
+            DiagnosticsLog.shared.record("Mesh viewer: \(photoError ?? "")", category: .error)
         }
     }
 
@@ -1204,6 +1213,7 @@ struct MeshViewer: View {
             built = loaded
         case .failure(let error):
             loadError = "Could not load the mesh: \(error.localizedDescription)"
+            DiagnosticsLog.shared.record("Mesh viewer: \(loadError ?? "")", category: .error)
         }
         let frameResult = await Task.detached(priority: .userInitiated) {
             MeshFrameIndex.load(captureURL: url)
@@ -1219,8 +1229,12 @@ struct MeshViewer: View {
             frames = loaded.frames.filter { $0.imageURL != nil }
             walkOrder = CaptureWalkFrames.indices(blurPx: frames.map { $0.blurPx })
             skippedFrames = loaded.skipped + loaded.frames.count - frames.count
+            if skippedFrames > 0 {
+                DiagnosticsLog.shared.record("Mesh viewer: \(skippedFrames) of \(loaded.skipped + loaded.frames.count) capture frames could not be read or have no photo", category: .state)
+            }
         case .failure(let error):
             frameError = "Could not read the capture frames: \(error.localizedDescription)"
+            DiagnosticsLog.shared.record("Mesh viewer: \(frameError ?? "")", category: .error)
         }
     }
 }

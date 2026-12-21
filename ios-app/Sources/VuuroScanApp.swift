@@ -108,8 +108,14 @@ struct OnboardingFlowView: View {
         switch stage {
         case .onboarding:
             OnboardingView(
-                onSkip: onComplete,
-                onGetStarted: { stage = .permissions }
+                onSkip: {
+                    DiagnosticsLog.shared.record("Onboarding skipped", category: .state)
+                    onComplete()
+                },
+                onGetStarted: {
+                    DiagnosticsLog.shared.record("Onboarding finished", category: .state)
+                    stage = .permissions
+                }
             )
         case .permissions:
             PermissionsView(
@@ -1289,10 +1295,13 @@ private struct RoomCaptureFlowStep: View {
             isUploading = false
             if !candidates.isEmpty {
                 let floor = captureFloor.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let bodyJSON = try? client.encodeCaptureBody(capture: export, location: capturedLocation, floor: floor.isEmpty ? nil : floor) {
+                do {
+                    let bodyJSON = try client.encodeCaptureBody(capture: export, location: capturedLocation, floor: floor.isEmpty ? nil : floor)
                     var pending = PendingUploadState(session: existingSession, identity: identity, captures: [.init(idempotencyKey: UUID().uuidString, bodyJSON: bodyJSON)], captureGroupId: export.captureGroupId)
                     pending.pendingRescan = StoredRescanChoice(roomIndex: 0, candidates: candidates)
                     PendingUploadStore.save(pending)
+                } catch {
+                    DiagnosticsLog.shared.record("The room waiting for the rescan choice was not saved, it is lost if the app closes now: \(error.localizedDescription)", category: .error)
                 }
                 rescanExport = export
                 pendingRescan = PendingRescanChoice(candidates: candidates)

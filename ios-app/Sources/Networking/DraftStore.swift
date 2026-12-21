@@ -47,10 +47,15 @@ enum DraftStore {
         lock.lock()
         defer { lock.unlock() }
         if let cached = cache[sessionId] { return cached }
-        if let data = try? Data(contentsOf: fileURL(sessionId: sessionId)),
-           let decoded = try? JSONDecoder().decode(SessionDrafts.self, from: data) {
-            cache[sessionId] = decoded
-            return decoded
+        let url = fileURL(sessionId: sessionId)
+        if FileManager.default.fileExists(atPath: url.path) {
+            do {
+                let decoded = try JSONDecoder().decode(SessionDrafts.self, from: Data(contentsOf: url))
+                cache[sessionId] = decoded
+                return decoded
+            } catch {
+                DiagnosticsLog.shared.record("Unsent notes for this scan could not be read back: \(error.localizedDescription)", category: .error)
+            }
         }
         let empty = SessionDrafts()
         cache[sessionId] = empty
@@ -71,8 +76,11 @@ enum DraftStore {
             return
         }
         ioQueue.async {
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            do {
+                let data = try JSONEncoder().encode(snapshot)
+                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            } catch {
+                DiagnosticsLog.shared.record("Unsent notes could not be saved on the phone: \(error.localizedDescription)", category: .error)
             }
         }
     }

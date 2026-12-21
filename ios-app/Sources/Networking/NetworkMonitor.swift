@@ -19,7 +19,11 @@ final class NetworkMonitor: ObservableObject {
         monitor.pathUpdateHandler = { [weak self] path in
             let connected = path.status == .satisfied
             Task { @MainActor in
-                self?.isConnected = connected
+                guard let self else { return }
+                if self.isConnected != connected {
+                    DiagnosticsLog.shared.record(connected ? "Network: back online" : "Network: offline", category: .state)
+                }
+                self.isConnected = connected
             }
         }
         monitor.start(queue: queue)

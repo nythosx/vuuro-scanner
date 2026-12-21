@@ -111,7 +111,10 @@ struct RoomPhotoCaptureOverlay: View {
             coordinator.stopStand()
         }
         .alert("Skip photos for this room?", isPresented: $showSkipConfirmation) {
-            Button("Skip", role: .destructive, action: onSkip)
+            Button("Skip", role: .destructive) {
+                recordPhotoStepEnd("skipped")
+                onSkip()
+            }
                 .accessibilityIdentifier("photoTour.skipConfirm")
             Button("Keep taking photos", role: .cancel) {}
                 .accessibilityIdentifier("photoTour.skipCancel")
@@ -119,7 +122,10 @@ struct RoomPhotoCaptureOverlay: View {
             Text(skipMessage)
         }
         .alert("Finish anyway?", isPresented: $showFinishAnywayAlert) {
-            Button("Finish", role: .destructive, action: onFinish)
+            Button("Finish", role: .destructive) {
+                recordPhotoStepEnd("finished before enough coverage")
+                onFinish()
+            }
                 .accessibilityIdentifier("photoTour.finishAnywayConfirm")
             Button("Keep taking photos", role: .cancel) {}
                 .accessibilityIdentifier("photoTour.finishAnywayCancel")
@@ -991,6 +997,7 @@ struct RoomPhotoCaptureOverlay: View {
 
             Button {
                 if coordinator.coverage.isReadyToFinish || coordinator.isMaximumReached {
+                    recordPhotoStepEnd(coordinator.isMaximumReached ? "finished at the photo limit" : "finished")
                     onFinish()
                 } else {
                     showFinishAnywayAlert = true
@@ -1058,6 +1065,10 @@ struct RoomPhotoCaptureOverlay: View {
         if coordinator.isMaximumReached {
             showToast("That's the maximum of \(coordinator.maximumPhotos) photos for this room.")
         }
+    }
+
+    private func recordPhotoStepEnd(_ how: String) {
+        DiagnosticsLog.shared.record("Tour photos \(how): \(coordinator.photoCount) photos, walls covered \(Int((coordinator.coveragePercent * 100).rounded()))%", category: .state)
     }
 
     private func showToast(_ message: String) {

@@ -194,10 +194,11 @@ struct DollhouseFullScreenView: View {
                     let fetched = await withTaskGroup(of: (String, Data)?.self) { group in
                         for photo in missing {
                             group.addTask {
-                                guard let data = try? await client.fetchPhotoData(url: photo.url, accessToken: session.accessToken) else {
+                                do {
+                                    return (photo.url, try await client.fetchPhotoData(url: photo.url, accessToken: session.accessToken))
+                                } catch {
                                     return nil
                                 }
-                                return (photo.url, data)
                             }
                         }
                         var results: [(String, Data)] = []
@@ -208,6 +209,9 @@ struct DollhouseFullScreenView: View {
                     }
                     for (url, data) in fetched {
                         photoBytesByURL[url] = data
+                    }
+                    if fetched.count < missing.count, !Task.isCancelled {
+                        DiagnosticsLog.shared.record("3D view: \(missing.count - fetched.count) of \(missing.count) wall photos could not be downloaded, those walls show without photos", category: .error)
                     }
                 }
             }
@@ -237,6 +241,7 @@ struct DollhouseFullScreenView: View {
                 isLoading = false
             } catch {
                 guard !Task.isCancelled else { return }
+                DiagnosticsLog.shared.record("3D view could not be built (\(roomsForBuild.count) rooms): \(error.localizedDescription)", category: .error)
                 errorMessage = error.localizedDescription
                 isLoading = false
             }

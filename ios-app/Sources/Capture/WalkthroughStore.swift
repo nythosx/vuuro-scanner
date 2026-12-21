@@ -26,9 +26,14 @@ enum WalkthroughStore {
     }
 
     static func save(_ state: WalkthroughState) {
-        guard let data = try? JSONEncoder().encode(state) else { return }
         let url = fileURL
-        try? data.write(to: url, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(state)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            DiagnosticsLog.shared.record("Multi-room scan progress save failed, it will not survive the app closing: \(error.localizedDescription)", category: .error, flush: true)
+            return
+        }
         try? FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
             ofItemAtPath: url.path
@@ -40,11 +45,24 @@ enum WalkthroughStore {
     }
 
     static func load() -> WalkthroughState? {
-        guard let data = try? Data(contentsOf: fileURL) else { return nil }
-        return try? JSONDecoder().decode(WalkthroughState.self, from: data)
+        let url = fileURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        do {
+            let data = try Data(contentsOf: url)
+            return try JSONDecoder().decode(WalkthroughState.self, from: data)
+        } catch {
+            DiagnosticsLog.shared.record("Multi-room scan progress could not be read back, the saved state is ignored: \(error.localizedDescription)", category: .error)
+            return nil
+        }
     }
 
     static func clear() {
-        try? FileManager.default.removeItem(at: fileURL)
+        let url = fileURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            DiagnosticsLog.shared.record("Multi-room scan progress could not be cleared: \(error.localizedDescription)", category: .error)
+        }
     }
 }

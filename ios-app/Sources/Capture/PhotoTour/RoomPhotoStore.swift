@@ -198,8 +198,13 @@ final class RoomPhotoStore {
 
     func loadWalkPaths(captureGroupId: String, roomKey: String) -> [[[Double]]] {
         let url = walkPathsURL(captureGroupId: captureGroupId, roomKey: roomKey)
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([[[Double]]].self, from: data)) ?? []
+        guard fileManager.fileExists(atPath: url.path) else { return [] }
+        do {
+            return try JSONDecoder().decode([[[Double]]].self, from: Data(contentsOf: url))
+        } catch {
+            DiagnosticsLog.shared.record("Walk path for \(roomKey) could not be read back: \(error.localizedDescription)", category: .error)
+            return []
+        }
     }
 
     func allBatches(captureGroupId: String) throws -> [RoomPhotoManifest] {
@@ -214,8 +219,10 @@ final class RoomPhotoStore {
         for url in entries {
             let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             guard isDirectory else { continue }
-            if let manifest = try? loadManifest(captureGroupId: captureGroupId, roomKey: url.lastPathComponent) {
-                manifests.append(manifest)
+            do {
+                manifests.append(try loadManifest(captureGroupId: captureGroupId, roomKey: url.lastPathComponent))
+            } catch {
+                DiagnosticsLog.shared.record("Room photos for \(url.lastPathComponent) were left out, their list could not be read: \(error.localizedDescription)", category: .error)
             }
         }
         return manifests.sorted { $0.capturedAt < $1.capturedAt }

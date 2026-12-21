@@ -63,6 +63,7 @@ final class ScanHistoryStore {
         defer { lock.unlock() }
         KeychainTokenStore.deleteToken(forSessionId: sessionId)
         save(readRedacted().filter { $0.sessionId != sessionId })
+        DiagnosticsLog.shared.record("Scan \(sessionId.prefix(8)) removed from this phone with its LiDAR captures and position maps", category: .state)
     }
 
     func updateNickname(sessionId: String, nickname: String?) {
@@ -175,7 +176,13 @@ final class ScanHistoryStore {
     }
 
     private func save(_ entries: [ScanHistoryEntry]) {
-        guard let data = try? JSONEncoder().encode(entries) else { return }
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(entries)
+        } catch {
+            DiagnosticsLog.shared.record("Scan history could not be saved (\(entries.count) scans): \(error.localizedDescription)", category: .error)
+            return
+        }
         defaults.set(data, forKey: key)
     }
 }

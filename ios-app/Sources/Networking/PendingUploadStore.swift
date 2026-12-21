@@ -24,9 +24,14 @@ enum PendingUploadStore {
     }
 
     static func save(_ state: PendingUploadState) {
-        guard let data = try? JSONEncoder().encode(state) else { return }
         let url = fileURL
-        try? data.write(to: url, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(state)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            DiagnosticsLog.shared.record("Pending upload save failed, it will not survive the app closing: \(error.localizedDescription)", category: .error, flush: true)
+            return
+        }
         try? FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
             ofItemAtPath: url.path
@@ -38,8 +43,15 @@ enum PendingUploadStore {
     }
 
     static func load() -> PendingUploadState? {
-        guard let data = try? Data(contentsOf: fileURL) else { return nil }
-        return try? JSONDecoder().decode(PendingUploadState.self, from: data)
+        let url = fileURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        do {
+            let data = try Data(contentsOf: url)
+            return try JSONDecoder().decode(PendingUploadState.self, from: data)
+        } catch {
+            DiagnosticsLog.shared.record("Pending upload could not be read back, the saved state is ignored: \(error.localizedDescription)", category: .error)
+            return nil
+        }
     }
 
     static func markSkipped() {
@@ -49,6 +61,12 @@ enum PendingUploadStore {
     }
 
     static func clear() {
-        try? FileManager.default.removeItem(at: fileURL)
+        let url = fileURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            DiagnosticsLog.shared.record("Pending upload could not be cleared: \(error.localizedDescription)", category: .error)
+        }
     }
 }

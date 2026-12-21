@@ -917,7 +917,13 @@ final class RoomPhotoCaptureCoordinator: ObservableObject {
     }
 
     private func loadExistingPhotos() {
-        guard let manifest = try? store.loadManifest(captureGroupId: captureGroupId, roomKey: roomKey) else {
+        let manifest: RoomPhotoManifest
+        do {
+            manifest = try store.loadManifest(captureGroupId: captureGroupId, roomKey: roomKey)
+        } catch {
+            if (error as? CocoaError)?.code != .fileReadNoSuchFile {
+                DiagnosticsLog.shared.record("Tour photos already taken in this room could not be read back: \(error.localizedDescription)", category: .error)
+            }
             return
         }
         photos = manifest.photos

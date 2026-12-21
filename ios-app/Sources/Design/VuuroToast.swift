@@ -33,6 +33,7 @@ final class VuuroToast: ObservableObject {
     }
 
     fileprivate func triggerUndo() {
+        DiagnosticsLog.shared.record("Toast undo tapped: \(content?.message ?? "")", category: .state)
         let action = undoAction
         undoAction = nil
         dismissNow()
@@ -40,6 +41,7 @@ final class VuuroToast: ObservableObject {
     }
 
     private func present(_ content: Content, undo: (() -> Void)?) {
+        DiagnosticsLog.shared.record("Toast shown: \(content.message)", category: .instruction)
         pendingPresentTask?.cancel()
         pendingPresentTask = nil
 

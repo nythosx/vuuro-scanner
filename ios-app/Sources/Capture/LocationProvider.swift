@@ -32,6 +32,7 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
 
         let status = manager.authorizationStatus
         if status == .denied || status == .restricted {
+            DiagnosticsLog.shared.record("Location: off for the app, the scan has no location", category: .state)
             return nil
         }
 
@@ -47,7 +48,8 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
             }
             timeoutTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
-                guard let self, token == self.callToken else { return }
+                guard let self, token == self.callToken, self.continuation != nil else { return }
+                DiagnosticsLog.shared.record("Location: no fix within 8 s, the scan has no location", category: .state)
                 self.finish(nil)
             }
         }
@@ -61,6 +63,7 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
                 self.pendingLocationRequest = false
                 manager.requestLocation()
             case .denied, .restricted:
+                DiagnosticsLog.shared.record("Location: not allowed, the scan has no location", category: .state)
                 self.pendingLocationRequest = false
                 self.finish(nil)
             default:
@@ -78,12 +81,18 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
             capturedAt: ISO8601DateFormatter().string(from: location.timestamp)
         )
         Task { @MainActor in
+            if self.continuation != nil {
+                DiagnosticsLog.shared.record("Location: found, accuracy \(Int(result.accuracyM.rounded())) m", category: .state)
+            }
             self.finish(result)
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         Task { @MainActor in
+            if self.continuation != nil {
+                DiagnosticsLog.shared.record("Location failed: \(error.localizedDescription)", category: .error)
+            }
             self.finish(nil)
         }
     }

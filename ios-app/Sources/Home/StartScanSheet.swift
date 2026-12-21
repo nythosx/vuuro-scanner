@@ -369,6 +369,7 @@ struct StartScanSheet: View {
                         }
                     },
                     onDecline: {
+                        DiagnosticsLog.shared.record("Updated terms declined, the scan did not start", category: .state)
                         pendingNoteOnlyIdentity = nil
                         showReagreeSheet = false
                     }

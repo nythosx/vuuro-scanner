@@ -70,9 +70,14 @@ final class WorldMapStore {
             let attrs = try? fileManager.attributesOfItem(atPath: url.path)
             let date = (attrs?[.modificationDate] as? Date) ?? .distantPast
             if let existing = best, existing.0 >= date { continue }
-            if let data = try? Data(contentsOf: url),
-               let map = try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: data) {
-                best = (date, map)
+            do {
+                if let map = try NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: Data(contentsOf: url)) {
+                    best = (date, map)
+                } else {
+                    DiagnosticsLog.shared.record("Saved room position map \(groupId.prefix(8)) is empty, it is not used to find where you were", category: .error)
+                }
+            } catch {
+                DiagnosticsLog.shared.record("Saved room position map \(groupId.prefix(8)) could not be read, it is not used to find where you were: \(error.localizedDescription)", category: .error)
             }
         }
         return best?.1

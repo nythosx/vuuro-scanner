@@ -16,10 +16,14 @@ final class HeadingProvider: NSObject, CLLocationManagerDelegate {
     func currentHeadingDeg() async -> Double? {
         finish(nil)
 
-        guard CLLocationManager.headingAvailable() else { return nil }
+        guard CLLocationManager.headingAvailable() else {
+            DiagnosticsLog.shared.record("Compass: not available on this phone, the plan has no north", category: .state)
+            return nil
+        }
 
         let status = manager.authorizationStatus
         if status == .denied || status == .restricted {
+            DiagnosticsLog.shared.record("Compass: location is off for the app, the plan has no north", category: .state)
             return nil
         }
         if status == .notDetermined {
@@ -33,7 +37,8 @@ final class HeadingProvider: NSObject, CLLocationManagerDelegate {
             manager.startUpdatingHeading()
             timeoutTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard let self, token == self.callToken else { return }
+                guard let self, token == self.callToken, self.continuation != nil else { return }
+                DiagnosticsLog.shared.record("Compass: no steady heading within 5 s, the plan has no north", category: .state)
                 self.finish(nil)
             }
         }
@@ -50,6 +55,9 @@ final class HeadingProvider: NSObject, CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         Task { @MainActor in
+            if self.continuation != nil {
+                DiagnosticsLog.shared.record("Compass failed: \(error.localizedDescription)", category: .error)
+            }
             self.finish(nil)
         }
     }

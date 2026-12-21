@@ -795,7 +795,13 @@ struct MultiRoomCaptureFlowView: View {
             var storedRooms: [WalkthroughState.StoredRoom] = []
             var storedRescan: StoredRescanChoice?
             for (index, item) in pending.enumerated() {
-                guard let data = try? JSONEncoder().encode(item.export) else { continue }
+                let data: Data
+                do {
+                    data = try JSONEncoder().encode(item.export)
+                } catch {
+                    DiagnosticsLog.shared.record("Room \(index + 1) was left out of the saved walkthrough, it could not be encoded: \(error.localizedDescription)", category: .error)
+                    continue
+                }
                 if item.isRescanTarget, let rescanCandidates {
                     storedRescan = StoredRescanChoice(roomIndex: storedRooms.count, candidates: rescanCandidates)
                 }

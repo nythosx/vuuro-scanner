@@ -49,8 +49,12 @@ struct CameraAccessDeniedScreen: View {
             .padding(.top, 20)
             .frame(maxWidth: 300)
         }
+        .onAppear {
+            DiagnosticsLog.shared.record("Camera access is off, the scan cannot start", category: .state)
+        }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active && !CameraAccess.isDenied {
+                DiagnosticsLog.shared.record("Camera access turned back on", category: .state)
                 onAccessRestored()
             }
         }

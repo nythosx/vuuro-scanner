@@ -76,13 +76,17 @@ struct PermissionsView: View {
 
                     VStack(spacing: 10) {
                         Button("Allow & continue") {
+                            DiagnosticsLog.shared.record("Permissions: location asked", category: .state)
                             requester.requestLocationOnce()
                             onContinue()
                         }
                         .accessibilityIdentifier("permissions.allow")
                         .buttonStyle(.vuuroPrimary)
 
-                        Button("Not now", action: onContinue)
+                        Button("Not now") {
+                            DiagnosticsLog.shared.record("Permissions: location not now", category: .state)
+                            onContinue()
+                        }
                             .accessibilityIdentifier("permissions.notNow")
                             .buttonStyle(.vuuroGhostSmall)
                     }

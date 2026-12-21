@@ -178,6 +178,7 @@ struct ScanHistoryView: View {
                 ImportScanView(
                     onCancel: { showImportView = false },
                     onImported: { entry in
+                        DiagnosticsLog.shared.record("Import scan: added \(entry.sessionId.prefix(8)) from an access code", category: .state)
                         ScanHistoryStore.shared.add(entry)
                         showImportView = false
                         reloadEntries()
@@ -1400,6 +1401,7 @@ private struct ImportScanView: View {
 
     private func importScan() {
         guard let decoded = ScanShareCode.decode(code) else {
+            DiagnosticsLog.shared.record("Import scan: the pasted access code could not be read (\(code.count) characters)", category: .error)
             error = "That code doesn't look right. Check that you copied the whole thing."
             return
         }

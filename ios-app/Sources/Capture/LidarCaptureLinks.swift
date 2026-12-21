@@ -93,6 +93,7 @@ extension LidarCaptureLibrary {
                         protected = overlaps(manifest, dates)
                     }
                 } catch {
+                    DiagnosticsLog.shared.record("LiDAR capture \(url.lastPathComponent) has no readable capture.json, it counts as not linked to a scan: \(error.localizedDescription)", category: .error)
                     protected = false
                 }
                 let keep: Bool
@@ -106,6 +107,7 @@ extension LidarCaptureLibrary {
                 if !keep {
                     try FileManager.default.removeItem(at: url)
                     MeshPhotoBuildLog.forget(capture: url)
+                    DiagnosticsLog.shared.record("Old LiDAR capture \(url.lastPathComponent) removed to free space (\(protected ? "linked to a scan" : "not linked"))", category: .state)
                 }
             }
         } catch {
@@ -119,10 +121,12 @@ extension LidarCaptureLibrary {
                 do {
                     guard try LidarCaptureLibrary.manifest(at: url).sessionId == sessionId else { continue }
                 } catch {
+                    DiagnosticsLog.shared.record("LiDAR capture \(url.lastPathComponent) was left on the phone, its capture.json could not be read: \(error.localizedDescription)", category: .error)
                     continue
                 }
                 try FileManager.default.removeItem(at: url)
                 MeshPhotoBuildLog.forget(capture: url)
+                DiagnosticsLog.shared.record("LiDAR capture \(url.lastPathComponent) removed with its scan", category: .state)
             }
         } catch {
             DiagnosticsLog.shared.record("LiDAR captures for scan \(sessionId) could not be removed: \(error.localizedDescription)", category: .error)

@@ -2985,7 +2985,7 @@ function closeTestRenderCompare() {
 
 function testRenderKeydown(event) {
   if (event.key === 'Escape') closeTestRenderCompare();
-  else if (testRenderState.viewer && testRenderState.viewer.walking() && event.target === document.body && ['w', 's', 'a', 'd', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+  else if (testRenderState.viewer && testRenderState.viewer.walking() && !event.ctrlKey && !event.metaKey && !event.altKey && (event.target === document.body || event.target.tagName === 'BUTTON') && ['w', 's', 'a', 'd', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
     event.preventDefault();
     const forward = event.key === 'w' || event.key === 'ArrowUp' ? 0.3 : (event.key === 's' || event.key === 'ArrowDown' ? -0.3 : 0);
     const side = event.key === 'd' ? 0.3 : (event.key === 'a' ? -0.3 : 0);

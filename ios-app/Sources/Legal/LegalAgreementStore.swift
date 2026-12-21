@@ -16,5 +16,6 @@ enum LegalAgreementStore {
     static func recordAgreement(version: String = LegalDocument.currentVersion, at date: Date = Date()) {
         UserDefaults.standard.set(version, forKey: versionKey)
         UserDefaults.standard.set(date, forKey: dateKey)
+        DiagnosticsLog.shared.record("Terms and privacy agreed, version \(version)", category: .state)
     }
 }

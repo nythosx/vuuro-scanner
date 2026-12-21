@@ -291,6 +291,17 @@ struct SettingsView: View {
                 darkModeLocal = newValue
             }
         }
+        .modifier(SettingsChangeLog(
+            walkthrough: walkthroughCaptureEnabled,
+            photosAfterRoom: photoTourAfterRoom,
+            modelQuality: modelQualityRaw,
+            roomTypeGuess: roomTypeGuess,
+            shortExposure: shortExposure,
+            highResPhotos: highResPhotos,
+            testerTools: testerTools,
+            holeFix: holeFixRaw,
+            unit: exportUnitRaw
+        ))
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .sheet(isPresented: $showCaptureStorage) {
             CaptureStorageView(onClose: { showCaptureStorage = false })
@@ -434,5 +445,38 @@ struct SettingsView: View {
         computeCacheSize()
         prepareDiagnosticsExport()
         VuuroToast.shared.show(vuuroLocalized("Cache cleared"))
+    }
+}
+
+private struct SettingsChangeLog: ViewModifier {
+    let walkthrough: Bool
+    let photosAfterRoom: Bool
+    let modelQuality: String
+    let roomTypeGuess: Bool
+    let shortExposure: Bool
+    let highResPhotos: Bool
+    let testerTools: Bool
+    let holeFix: String
+    let unit: String
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: walkthrough) { _, value in record("Walk-through capture", value) }
+            .onChange(of: photosAfterRoom) { _, value in record("Photos for the tour after each room", value) }
+            .onChange(of: modelQuality) { _, value in record("3D model quality", value) }
+            .onChange(of: roomTypeGuess) { _, value in record("Room type guessing", value) }
+            .onChange(of: shortExposure) { _, value in record("Short exposure", value) }
+            .onChange(of: highResPhotos) { _, value in record("High resolution photos", value) }
+            .onChange(of: testerTools) { _, value in record("Tester tools", value) }
+            .onChange(of: holeFix) { _, value in record("Photo hole fix", value) }
+            .onChange(of: unit) { _, value in record("Measurement unit", value) }
+    }
+
+    private func record(_ name: String, _ value: Bool) {
+        record(name, value ? "on" : "off")
+    }
+
+    private func record(_ name: String, _ value: String) {
+        DiagnosticsLog.shared.record("Settings: \(name) set to \(value)", category: .state)
     }
 }
