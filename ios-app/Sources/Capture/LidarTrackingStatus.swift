@@ -349,13 +349,14 @@ struct LidarPoseReset: Codable, Equatable, Sendable {
         case firstDepthFrameAfter = "first_depth_frame_after"
     }
 
-    static let mostlyLeftOutText = "Most of the photos were taken before the phone lost its position, so they are left out. Scan this room again for a full photo view."
+    static let mostlyLeftOutText = "Most of the photos do not line up because the phone lost its position, so they are left out. Scan this room again for a full photo view."
 
     static func mostlyLeftOut(dropped: Int, total: Int) -> Bool {
         total > 0 && dropped * 2 > total
     }
 
     static func usable(_ frames: [MeshFrame], resets: [LidarPoseReset]) -> (frames: [MeshFrame], dropped: Int) {
+        guard !resets.isEmpty else { return LidarTrackingJump.steadyRun(frames) }
         var cutoffs: [Int: (first: Int, before: Int)] = [:]
         for reset in resets {
             if let known = cutoffs[reset.room], known.before >= reset.firstKeyframeAfter { continue }
@@ -368,6 +369,7 @@ struct LidarPoseReset: Codable, Equatable, Sendable {
     }
 
     static func usableDepthFrames(_ depthFrames: [MeshFrame], resets: [LidarPoseReset], keyframes: [MeshFrame]) -> (frames: [MeshFrame], dropped: Int) {
+        guard !resets.isEmpty else { return LidarTrackingJump.within(depthFrames, keyframes: keyframes) }
         var latest: [Int: LidarPoseReset] = [:]
         for reset in resets {
             if let known = latest[reset.room], known.firstKeyframeAfter >= reset.firstKeyframeAfter { continue }
@@ -390,6 +392,48 @@ struct LidarPoseReset: Codable, Equatable, Sendable {
             return true
         }
         return (kept, depthFrames.count - kept.count)
+    }
+}
+
+enum LidarTrackingJump {
+    static let maxSpeedMS: Float = 5
+    static let maxTurnDegPerS: Float = 360
+
+    static func isJump(_ frame: MeshFrame) -> Bool {
+        frame.linearMPerS > maxSpeedMS || frame.motionDegPerS > maxTurnDegPerS
+    }
+
+    static func steadyRun(_ frames: [MeshFrame]) -> (frames: [MeshFrame], dropped: Int) {
+        var runs: [[MeshFrame]] = [[]]
+        for frame in frames {
+            if isJump(frame), !(runs[runs.count - 1].isEmpty) {
+                runs.append([])
+            }
+            runs[runs.count - 1].append(frame)
+        }
+        var kept = runs[0]
+        for run in runs.dropFirst() where run.count > kept.count {
+            kept = run
+        }
+        return (kept, frames.count - kept.count)
+    }
+
+    static func steadyTimes(_ keyframes: [MeshFrame]) -> Range<Double> {
+        let kept = steadyRun(keyframes).frames
+        guard let first = kept.first, let last = kept.last,
+              let firstAt = keyframes.firstIndex(where: { $0.index == first.index }),
+              let lastAt = keyframes.firstIndex(where: { $0.index == last.index }) else {
+            return -Double.infinity..<Double.infinity
+        }
+        let start = firstAt == 0 ? -Double.infinity : (first.timestamp ?? -Double.infinity)
+        let end = lastAt == keyframes.count - 1 ? Double.infinity : (keyframes[lastAt + 1].timestamp ?? Double.infinity)
+        return start..<max(start, end)
+    }
+
+    static func within(_ frames: [MeshFrame], keyframes: [MeshFrame]) -> (frames: [MeshFrame], dropped: Int) {
+        let window = steadyTimes(keyframes)
+        let kept = frames.filter { frame in frame.timestamp.map { window.contains($0) } ?? true }
+        return (kept, frames.count - kept.count)
     }
 }
 

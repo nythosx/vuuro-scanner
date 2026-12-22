@@ -159,10 +159,17 @@ enum DepthMeshFusion {
         }
         let resets = loadResets(captureURL: captureURL)
         let depthKeyframes = keyframes.filter { $0.depthURL != nil }
-        let plainKeyframes = LidarPoseReset.usable(depthKeyframes, resets: resets.events)
+        let plainKeyframes: (frames: [MeshFrame], dropped: Int)
+        if resets.events.isEmpty {
+            let steady = Set(LidarTrackingJump.steadyRun(keyframes).frames.map(\.index))
+            let kept = depthKeyframes.filter { steady.contains($0.index) }
+            plainKeyframes = (kept, depthKeyframes.count - kept.count)
+        } else {
+            plainKeyframes = LidarPoseReset.usable(depthKeyframes, resets: resets.events)
+        }
         let keptDepthOnly = LidarPoseReset.usableDepthFrames(depthOnly, resets: resets.events, keyframes: keyframes)
         var keptKeyframes = PoseResetRealigner.Outcome(frames: plainKeyframes.frames, dropped: plainKeyframes.dropped, realigned: 0)
-        if plainKeyframes.dropped > 0 {
+        if plainKeyframes.dropped > 0, !resets.events.isEmpty {
             if Task.isCancelled { return .failure(CancellationError()) }
             let target = PoseResetRealigner.depthTargetPoints(plainKeyframes.frames + keptDepthOnly.frames)
             keptKeyframes = PoseResetRealigner.realign(frames: depthKeyframes, resets: resets.events, meshPoints: target, isCancelled: { Task.isCancelled })
@@ -194,7 +201,7 @@ enum DepthMeshFusion {
             let detail = failedNames.first.map { " First error: \($0)" } ?? ""
             return .failure(PlainError(message: "No depth frames could be read, so no mesh could be built.\(detail)"))
         }
-        let loadedBoxes = loadBoxes(captureURL: captureURL)
+        let loadedBoxes = loadOriginalBoxes(captureURL: captureURL)
         let mesh: Mesh
         let voxel: Float
         switch fuse(usable, lower: lower, upper: upper, boxes: loadedBoxes.boxes, progress: progress) {
@@ -483,6 +490,19 @@ enum DepthMeshFusion {
     private static let nonObjectKinds: Set<String> = ["floor", "wall", "opening"]
 
     static func loadBoxes(captureURL: URL) -> (boxes: [LidarRoomBox], unreadable: Bool) {
+        let alignedURL = captureURL.appendingPathComponent(RoomBoxAlignment.alignedName)
+        if FileManager.default.fileExists(atPath: alignedURL.path) {
+            do {
+                let boxes = try JSONDecoder().decode([LidarRoomBox].self, from: Data(contentsOf: alignedURL))
+                return (boxes, false)
+            } catch {
+                DiagnosticsLog.shared.record("Room layout: the lined-up RoomPlan layout could not be read, so the original one is used: \(error.localizedDescription)", category: .error)
+            }
+        }
+        return loadOriginalBoxes(captureURL: captureURL)
+    }
+
+    static func loadOriginalBoxes(captureURL: URL) -> (boxes: [LidarRoomBox], unreadable: Bool) {
         let url = captureURL.appendingPathComponent(roomBoxesName)
         guard FileManager.default.fileExists(atPath: url.path) else { return ([], false) }
         do {
@@ -529,7 +549,14 @@ enum DepthMeshFusion {
         return prepared.filter(\.isOpening) + prepared.filter { !$0.isOpening }
     }
 
-    private static func finish(positions inputPositions: [SIMD3<Float>], normals inputNormals: [SIMD3<Float>], faces inputFaces: [UInt32], boxes roomBoxes: [LidarRoomBox]) -> Mesh {
+    private static func finish(positions inputPositions: [SIMD3<Float>], normals inputNormals: [SIMD3<Float>], faces inputFaces: [UInt32], boxes inputBoxes: [LidarRoomBox]) -> Mesh {
+        let alignment = inputBoxes.isEmpty ? (boxes: inputBoxes, report: RoomBoxAlignment.Report()) : RoomBoxAlignment.align(inputBoxes, surface: RoomBoxAlignment.surface(positions: inputPositions, faces: inputFaces))
+        let roomBoxes = alignment.boxes
+        if alignment.report.aligned {
+            DiagnosticsLog.shared.record("Depth mesh: the RoomPlan layout was \(String(format: "%.2f", alignment.report.misfitBefore ?? 0)) m off the mesh, so it was turned \(String(format: "%.0f", alignment.report.turnedDegrees))° and moved to fit (now \(String(format: "%.2f", alignment.report.misfitAfter ?? 0)) m)", category: .state)
+        } else if let before = alignment.report.misfitBefore, before >= RoomBoxAlignment.startMisfit {
+            DiagnosticsLog.shared.record("Depth mesh: the RoomPlan layout is \(String(format: "%.2f", before)) m off the mesh and could not be lined up, so it is used as it is", category: .state)
+        }
         var positions = inputPositions
         var normals = inputNormals
         var faces = inputFaces

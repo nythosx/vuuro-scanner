@@ -711,9 +711,9 @@ struct MeshViewer: View {
                 note += ", \(Self.photos(usable.realigned)) from before a position reset lined up with the mesh again and used"
             }
             if usable.dropped > 0 {
-                note += ", \(Self.photos(usable.dropped)) from before a position reset left out"
+                note += ", \(Self.photos(usable.dropped)) left out because the phone lost its position"
                 if LidarPoseReset.mostlyLeftOut(dropped: usable.dropped, total: frames.count) { note += ". " + LidarPoseReset.mostlyLeftOutText }
-                DiagnosticsLog.shared.record("Texture: \(usable.dropped) frames from before a position reset were left out", category: .state)
+                DiagnosticsLog.shared.record("Texture: \(usable.dropped) frames left out because the phone lost its position", category: .state)
             }
             if output.framesFailed > 0 {
                 note += ", \(Self.photos(output.framesFailed)) could not be opened"
@@ -805,7 +805,7 @@ struct MeshViewer: View {
             }
             let sceneStarted = Date()
             if usable.dropped > 0 {
-                DiagnosticsLog.shared.record("Photo texture: \(usable.dropped) frames from before a position reset were left out", category: .state)
+                DiagnosticsLog.shared.record("Photo texture: \(usable.dropped) frames left out because the phone lost its position", category: .state)
             }
             var cache: [Int: SCNMaterial] = [:]
             let slabs = FacingWallHide.slabs(from: DepthMeshFusion.loadBoxes(captureURL: captureURL).boxes)
@@ -880,7 +880,7 @@ struct MeshViewer: View {
             note += " \(photos(realigned)) from before a position reset lined up with the mesh again and \(realigned == 1 ? "is" : "are") among the lined up photos."
         }
         if dropped > 0 {
-            note += " \(photos(dropped)) from before a position reset \(dropped == 1 ? "was" : "were") left out."
+            note += " \(photos(dropped)) \(dropped == 1 ? "was" : "were") left out because the phone lost its position."
         }
         if LidarPoseReset.mostlyLeftOut(dropped: dropped, total: total) {
             note += " " + LidarPoseReset.mostlyLeftOutText
@@ -1308,6 +1308,7 @@ struct MeshFrame {
     let depthWidth: Int
     let depthHeight: Int
     var motionDegPerS: Float = 0
+    var linearMPerS: Float = 0
     var blurPx: Float? = nil
     var timestamp: Double? = nil
 
@@ -1336,6 +1337,7 @@ enum MeshFrameIndex {
         let depthWidth: Int?
         let depthHeight: Int?
         let motionDegPerS: Float?
+        let linearMPerS: Float?
         let blurPx: Float?
         let exposureS: Double?
         let timestamp: Double?
@@ -1352,6 +1354,7 @@ enum MeshFrameIndex {
             case depthWidth = "depth_width"
             case depthHeight = "depth_height"
             case motionDegPerS = "motion_deg_per_s"
+            case linearMPerS = "motion_m_per_s"
             case blurPx = "blur_px_estimate"
             case exposureS = "exposure_s"
             case timestamp
@@ -1422,6 +1425,7 @@ enum MeshFrameIndex {
             depthWidth: meta.depthWidth ?? 0,
             depthHeight: meta.depthHeight ?? 0,
             motionDegPerS: meta.motionDegPerS ?? 0,
+            linearMPerS: meta.linearMPerS.flatMap { $0.isFinite ? $0 : nil } ?? 0,
             blurPx: (meta.exposureS ?? 0) > 0 ? meta.blurPx.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } : nil,
             timestamp: meta.timestamp.flatMap { $0.isFinite ? $0 : nil }
         )
@@ -1625,7 +1629,32 @@ enum MeshSceneBuilder {
             let fillIndex = holeFillFaces > 0 ? raw.count - 1 : nil
             var planeFillFaces = 0
             let scanned = index.source != DepthMeshFusion.identifier
-            let roomBoxes = scanned ? DepthMeshFusion.loadBoxes(captureURL: captureURL).boxes : []
+            let originalBoxes = DepthMeshFusion.loadOriginalBoxes(captureURL: captureURL).boxes
+            var alignment = (boxes: originalBoxes, report: RoomBoxAlignment.Report())
+            if !originalBoxes.isEmpty {
+                var surface = RoomBoxAlignment.Surface()
+                for part in raw {
+                    let world = MeshCleanup.worldPoints(part)
+                    let partFaces = MeshHoleFill.uint32s(part.faces)
+                    for face in 0..<(partFaces.count / 3) {
+                        let a = Int(partFaces[face * 3])
+                        let b = Int(partFaces[face * 3 + 1])
+                        let c = Int(partFaces[face * 3 + 2])
+                        guard a < world.count, b < world.count, c < world.count else { continue }
+                        surface.add(world[a], world[b], world[c])
+                    }
+                }
+                alignment = RoomBoxAlignment.align(originalBoxes, surface: surface)
+                if let error = RoomBoxAlignment.store(alignment.report.aligned ? alignment.boxes : nil, captureURL: captureURL) {
+                    DiagnosticsLog.shared.record("Room layout: the lined-up RoomPlan layout could not be saved, so the wall hiding and room labels use the original one: \(error.localizedDescription)", category: .error)
+                }
+                if alignment.report.aligned {
+                    DiagnosticsLog.shared.record("Room layout: the RoomPlan layout was \(String(format: "%.2f", alignment.report.misfitBefore ?? 0)) m off the mesh, so it was turned \(String(format: "%.0f", alignment.report.turnedDegrees))° and moved to fit (now \(String(format: "%.2f", alignment.report.misfitAfter ?? 0)) m)", category: .state)
+                } else if let before = alignment.report.misfitBefore, before >= RoomBoxAlignment.startMisfit {
+                    DiagnosticsLog.shared.record("Room layout: the RoomPlan layout is \(String(format: "%.2f", before)) m off the mesh and could not be lined up, so it is used as it is", category: .state)
+                }
+            }
+            let roomBoxes = scanned ? alignment.boxes : []
             let roofFloors = MeshRoofSlope.floorLevels(raw)
             let centroids = raw.map(MeshLoosePieces.worldCentroids)
             let loose = MeshLoosePieces.keptFaces(centroids: centroids)

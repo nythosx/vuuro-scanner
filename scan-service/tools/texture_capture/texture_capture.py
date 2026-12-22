@@ -22,6 +22,8 @@ from scipy.spatial import QhullError
 from scipy.sparse.linalg import cg, lsqr
 
 MIN_DISTANCE = 0.1
+JUMP_M_PER_S = 5.0
+JUMP_DEG_PER_S = 360.0
 MAX_DISTANCE = 6.0
 MIN_FACING = 0.2
 RELAXED_FACING = 0.05
@@ -54,7 +56,7 @@ SEAM_WEIGHT = 1.0
 SMOOTH_WEIGHT = 1.0
 TARGET_WEIGHT = 0.2
 FREE_SPACE_MIN = 3
-FREE_SPACE_SHARE = 2.0
+FREE_SPACE_SHARE = 4.0
 OUTLIER_DISTANCE = 0.15
 OUTLIER_PENALTY = 6.0
 SEAM_BLEND_SCREEN = 0.05
@@ -139,6 +141,8 @@ def load_frames(folder):
             "image": image,
             "blur": reference_blur(meta.get("blur_px_estimate"), int(meta["image_width"])),
             "high_res": bool(meta.get("high_res")),
+            "m_s": float(meta.get("motion_m_per_s") or 0.0),
+            "deg_s": float(meta.get("motion_deg_per_s") or 0.0),
             "depth": None,
         }
         depth_name = meta.get("depth")
@@ -152,6 +156,28 @@ def load_frames(folder):
         frames.append(frame)
     frames.sort(key=lambda f: f["index"])
     return frames
+
+
+def photo_names(frames):
+    return [os.path.basename(frame["image"]) for frame in frames]
+
+
+def cache_photos(stored):
+    return [str(name) for name in stored["photos"]] if "photos" in stored.files else None
+
+
+def tracking_jump(frame):
+    return frame["m_s"] > JUMP_M_PER_S or frame["deg_s"] > JUMP_DEG_PER_S
+
+
+def steady_frames(frames):
+    runs = [[]]
+    for frame in frames:
+        if tracking_jump(frame) and runs[-1]:
+            runs.append([])
+        runs[-1].append(frame)
+    kept = max(runs, key=len)
+    return kept, len(frames) - len(kept)
 
 
 def reference_blur(blur, width):
@@ -1027,6 +1053,10 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
     frames = capture.frames
     if not frames:
         raise ValueError("the capture has no frame photos")
+    frames, jumped = steady_frames(frames)
+    report["photos_after_tracking_jump_left_out"] = jumped
+    if jumped:
+        log(f"{jumped} photos left out: the phone position jumped, so they do not line up with the mesh")
     sharpness.annotate(frames)
     if max_frames and len(frames) > max_frames:
         frames = sharpness.pick(frames, max_frames)
@@ -1040,6 +1070,9 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
     vertices, faces, all_classes = capture.vertices, capture.faces, capture.classes
     all_behind = np.zeros(len(faces), dtype=bool)
     boxes = plane_fill.load_boxes(capture_path) if fill_planes or clean else []
+    if boxes:
+        boxes, aligned = plane_fill.align_boxes(boxes, vertices, faces)
+        report.update(aligned)
     if clean:
         under = mesh_cleanup.below_floor_keep(vertices, faces, boxes)
         report["below_floor_faces_left_out"] = int((~under).sum())
@@ -1089,23 +1122,24 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         slots, costs = stored["slots"], stored["costs"]
         if len(slots) == len(attached):
             slots, costs = slots[attached], costs[attached]
-        if len(slots) != len(faces):
+        if len(slots) != len(faces) or cache_photos(stored) != photo_names(frames):
             slots, costs = collect_candidates(corners, normals, frames, active, log)
     else:
         slots, costs = collect_candidates(corners, normals, frames, active, log)
     if cache:
-        np.savez(cache, slots=slots, costs=costs)
+        np.savez(cache, slots=slots, costs=costs, photos=np.array(photo_names(frames)))
     votes = cache + ".votes.npz" if cache else None
     if not free_space:
         pass
-    elif votes and os.path.exists(votes) and len(np.load(votes)["support"]) == len(faces):
+    elif votes and os.path.exists(votes) and len(np.load(votes)["support"]) == len(faces) and cache_photos(np.load(votes)) == photo_names(frames):
         stored = np.load(votes)
         support, through = stored["support"], stored["through"]
     else:
         support, through = free_space_votes(corners, frames, log)
         if votes:
-            np.savez(votes, support=support, through=through)
-    solid = ~((through >= FREE_SPACE_MIN) & (through > FREE_SPACE_SHARE * support)) if free_space else np.ones(len(faces), dtype=bool)
+            np.savez(votes, support=support, through=through, photos=np.array(photo_names(frames)))
+    level = np.abs(normals[:, 1]) > FLOOR_NY
+    solid = ~((through >= FREE_SPACE_MIN) & (through > FREE_SPACE_SHARE * support) & ~level) if free_space else np.ones(len(faces), dtype=bool)
     faces, classes, corners, normals, active, slots, costs, behind = faces[solid], classes[solid], corners[solid], normals[solid], active[solid], slots[solid], costs[solid], behind[solid]
     src, dst = edge_neighbours(faces)
     attached = small_piece_keep(len(faces), src, dst)

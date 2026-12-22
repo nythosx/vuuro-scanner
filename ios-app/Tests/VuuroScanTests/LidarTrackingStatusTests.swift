@@ -101,6 +101,38 @@ final class LidarTrackingStatusTests: XCTestCase {
         XCTAssertEqual(result.dropped, 6)
     }
 
+    func testWithoutResetsTheFramesAfterAJumpAreLeftOutWhenMostCameBefore() {
+        var frames = (1...8).map(frame)
+        frames[5].linearMPerS = 9.7
+        let result = LidarPoseReset.usable(frames, resets: [])
+        XCTAssertEqual(result.frames.map(\.index), [1, 2, 3, 4, 5])
+        XCTAssertEqual(result.dropped, 3)
+    }
+
+    func testWithoutResetsTheFramesBeforeAFastTurnAreLeftOutWhenMostCameAfter() {
+        var frames = (1...7).map(frame)
+        frames[2].motionDegPerS = 400
+        let result = LidarPoseReset.usable(frames, resets: [])
+        XCTAssertEqual(result.frames.map(\.index), [3, 4, 5, 6, 7])
+        XCTAssertEqual(result.dropped, 2)
+    }
+
+    func testWithoutResetsASmallPositionFixIsNotAJump() {
+        var frames = (1...6).map(frame)
+        frames[2].linearMPerS = 4
+        let result = LidarPoseReset.usable(frames, resets: [])
+        XCTAssertEqual(result.dropped, 0)
+    }
+
+    func testWithoutResetsASteadyCaptureKeepsEveryFrame() {
+        var frames = (1...6).map(frame)
+        frames[3].linearMPerS = 1.0
+        frames[3].motionDegPerS = 99
+        let result = LidarPoseReset.usable(frames, resets: [])
+        XCTAssertEqual(result.frames.map(\.index), [1, 2, 3, 4, 5, 6])
+        XCTAssertEqual(result.dropped, 0)
+    }
+
     func testAResetInOneRoomKeepsTheOtherRoomsFrames() {
         let frames = (1...8).map(frame)
         let resets = [LidarPoseReset(room: 2, atS: 90, roomFirstKeyframe: 5, firstKeyframeAfter: 7)]
@@ -137,6 +169,24 @@ final class LidarTrackingStatusTests: XCTestCase {
         let resets = [LidarPoseReset(room: 1, atS: 20, roomFirstKeyframe: 1, firstKeyframeAfter: 3)]
         let result = LidarPoseReset.usableDepthFrames(depthFrames, resets: resets, keyframes: [frame(1), frame(3)])
         XCTAssertEqual(result.dropped, 0)
+    }
+
+    func testWithoutResetsDepthOnlyFramesAfterAJumpAreLeftOutByTime() {
+        var keyframes = (1...6).map { timedFrame($0, at: Double($0 * 10)) }
+        keyframes[4].linearMPerS = 9.7
+        let depthFrames = [timedFrame(1, at: 5), timedFrame(2, at: 35), timedFrame(3, at: 49.9), timedFrame(4, at: 50), timedFrame(5, at: 65), frame(6)]
+        let result = LidarPoseReset.usableDepthFrames(depthFrames, resets: [], keyframes: keyframes)
+        XCTAssertEqual(result.frames.map(\.index), [1, 2, 3, 6])
+        XCTAssertEqual(result.dropped, 2)
+    }
+
+    func testWithoutResetsDepthOnlyFramesBeforeAJumpAreLeftOutWhenMostCameAfter() {
+        var keyframes = (1...6).map { timedFrame($0, at: Double($0 * 10)) }
+        keyframes[1].linearMPerS = 9.7
+        let depthFrames = [timedFrame(1, at: 5), timedFrame(2, at: 19.9), timedFrame(3, at: 20), timedFrame(4, at: 90)]
+        let result = LidarPoseReset.usableDepthFrames(depthFrames, resets: [], keyframes: keyframes)
+        XCTAssertEqual(result.frames.map(\.index), [3, 4])
+        XCTAssertEqual(result.dropped, 2)
     }
 
     func testNoResetsKeepsEveryFrame() {

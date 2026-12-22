@@ -151,7 +151,7 @@ final class LidarModelGlbTests: XCTestCase {
         XCTAssertGreaterThan(values.max() ?? 0, 0.9)
     }
 
-    func testKeepsTheColourOfTheSeamTint() throws {
+    func testWritesTheSeamTintAsALinearColour() throws {
         let tinted = part(shift: .zero, colors: [0.75, 1, 0.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])
         let encoded = try LidarModelGlb.encode(parts: [tinted], images: [image()]).get()
         let (json, bin) = try parse(encoded.data)
@@ -162,7 +162,7 @@ final class LidarModelGlbTests: XCTestCase {
         let color = accessors[try XCTUnwrap(attributes["COLOR_0"])]
         let views = try XCTUnwrap(json["bufferViews"] as? [[String: Any]])
         let colorOffset = try XCTUnwrap(views[try XCTUnwrap(color["bufferView"] as? Int)]["byteOffset"] as? Int)
-        XCTAssertEqual(Array(bin.subdata(in: colorOffset..<(colorOffset + 4))), [191, 255, 128, 255])
+        XCTAssertEqual(Array(bin.subdata(in: colorOffset..<(colorOffset + 4))), [135, 255, 55, 255])
     }
 
     func testWritesAValidGlbWithWorldPositionsAndOnePhoto() throws {
@@ -189,7 +189,7 @@ final class LidarModelGlbTests: XCTestCase {
         }
         let colorView = views[try XCTUnwrap(color["bufferView"] as? Int)]
         let colorOffset = try XCTUnwrap(colorView["byteOffset"] as? Int)
-        XCTAssertEqual(Array(bin.subdata(in: colorOffset..<(colorOffset + 12))), [128, 128, 128, 255, 255, 255, 255, 255, 255, 255, 255, 255])
+        XCTAssertEqual(Array(bin.subdata(in: colorOffset..<(colorOffset + 12))), [55, 55, 55, 255, 255, 255, 255, 255, 255, 255, 255, 255])
         let images = try XCTUnwrap(json["images"] as? [[String: Any]])
         XCTAssertEqual(images.first?["mimeType"] as? String, "image/jpeg")
         let materials = try XCTUnwrap(json["materials"] as? [[String: Any]])

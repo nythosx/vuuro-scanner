@@ -113,6 +113,12 @@ class SelectTest(unittest.TestCase):
     def test_no_frames_gives_nothing(self):
         self.assertEqual(highlights.select([]), [])
 
+    def test_frames_after_a_tracking_jump_are_left_out(self):
+        metas = walk(30, step=0.3)
+        metas[25]["motion_m_per_s"] = 9.7
+        indexes = [f["index"] for f in self.frames(metas)]
+        self.assertEqual(indexes, list(range(25)))
+
     def test_missing_measurements_do_not_break_the_pick(self):
         metas = walk(30, step=0.3)
         for meta in metas:

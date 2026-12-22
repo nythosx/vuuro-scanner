@@ -3,6 +3,8 @@ import os
 
 import numpy as np
 
+import ceiling_line
+
 CELL = 0.05
 GAP = 0.06
 PLANE_REACH = 0.15
@@ -37,6 +39,13 @@ TOP_REACH = 0.08
 TOP_GROW_ROUNDS = 10
 TOP_BELOW = 0.003
 WALL_CLASS = 1
+FLOOR_REACH = 1.0
+FLOOR_SEEN_MIN = 2
+FLOOR_BLOCK_LOW = 0.15
+FLOOR_BLOCK_HIGH = 2.0
+FLOOR_UNDER_WALL_CELLS = 2
+CEILING_CLASS = 3
+CEILING_GAP = 0.12
 
 
 def load_boxes(capture):
@@ -46,6 +55,203 @@ def load_boxes(capture):
     with open(path, encoding="utf-8") as handle:
         boxes = json.load(handle)
     return boxes if isinstance(boxes, list) else []
+
+
+ALIGN_COARSE_SAMPLES = 400
+ALIGN_START = 0.08
+ALIGN_DONE = 0.06
+ALIGN_GAIN = 0.6
+ALIGN_ROUNDS = 15
+ALIGN_GATE_START = 0.3
+ALIGN_GATE_END = 0.06
+ALIGN_STEP = 0.2
+ALIGN_CELL = 0.05
+ALIGN_CLIP = 0.3
+ALIGN_TURN_STEP = 2.0
+ALIGN_REACH = 2.0
+ALIGN_SHIFT_STEP = 0.1
+ALIGN_FLOOR_BIN = 0.02
+ALIGN_FLOOR_SHARE = 0.3
+ALIGN_FLOOR_BAND = 0.04
+ALIGN_MIN_POINTS = 30
+ALIGN_UP_MIN = 0.9
+ALIGN_UPRIGHT_MAX = 0.3
+ALIGN_FLIP_SLACK = 1.3
+ALIGN_FLIP_OBJECTS = 1.3
+ALIGN_OBJECT_MARGIN = 0.05
+
+
+def box_matrix(box):
+    values = box.get("transform") if isinstance(box, dict) else None
+    if not isinstance(values, list) or len(values) != 16:
+        return None
+    return np.array(values, dtype=np.float64).reshape(4, 4).T
+
+
+def wall_samples(boxes, step=ALIGN_STEP):
+    points = []
+    for box in boxes:
+        matrix = box_matrix(box)
+        dims = box.get("dimensions") or []
+        if box.get("kind") != "wall" or matrix is None or len(dims) < 2:
+            continue
+        width, height = float(dims[0]), float(dims[1])
+        xs = np.arange(-0.4, 0.4 + 1e-9, step / max(width, step))
+        ys = np.arange(-0.4, 0.4 + 1e-9, step / max(height, step))
+        grid = np.array([[x * width, y * height, 0.0] for x in xs for y in ys])
+        points.append(grid @ matrix[:3, :3].T + matrix[:3, 3])
+    return np.concatenate(points) if points else np.zeros((0, 3))
+
+
+def moved_boxes(boxes, motion):
+    result = []
+    for box in boxes:
+        if not isinstance(box, dict):
+            result.append(box)
+            continue
+        moved = dict(box)
+        matrix = box_matrix(box)
+        if matrix is not None:
+            moved["transform"] = (motion @ matrix).T.reshape(-1).tolist()
+        corners = box.get("corners")
+        if isinstance(corners, list) and corners:
+            points = np.array(corners, dtype=np.float64)
+            moved["corners"] = (points @ motion[:3, :3].T + motion[:3, 3]).tolist()
+        result.append(moved)
+    return result
+
+
+def turn_matrix(angle):
+    c, s = np.cos(angle), np.sin(angle)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+
+
+def lowest_floor(centroids, normals, areas, outline):
+    up = normals[:, 1] > ALIGN_UP_MIN
+    inside = up & inside_polygon(centroids[:, [0, 2]], outline)
+    if inside.sum() < ALIGN_MIN_POINTS:
+        return None
+    heights = centroids[inside, 1]
+    weights = areas[inside]
+    edges = np.arange(heights.min(), heights.max() + 2 * ALIGN_FLOOR_BIN, ALIGN_FLOOR_BIN)
+    counts, edges = np.histogram(heights, bins=edges, weights=weights)
+    first = int(np.nonzero(counts >= counts.max() * ALIGN_FLOOR_SHARE)[0][0])
+    centre = (edges[first] + edges[first + 1]) / 2
+    near = np.abs(heights - centre) <= ALIGN_FLOOR_BAND
+    return float(np.average(heights[near], weights=weights[near]))
+
+
+def coarse_turn(samples, wall_points):
+    samples = samples[::max(1, len(samples) // ALIGN_COARSE_SAMPLES)]
+    from scipy.ndimage import distance_transform_edt
+    low = wall_points[:, [0, 2]].min(axis=0) - ALIGN_REACH
+    high = wall_points[:, [0, 2]].max(axis=0) + ALIGN_REACH
+    size = np.ceil((high - low) / ALIGN_CELL).astype(int) + 1
+    cells = np.floor((wall_points[:, [0, 2]] - low) / ALIGN_CELL).astype(int)
+    empty = np.ones(size, dtype=bool)
+    empty[cells[:, 0], cells[:, 1]] = False
+    distance = np.minimum(distance_transform_edt(empty) * ALIGN_CELL, ALIGN_CLIP)
+    centre = samples.mean(axis=0)
+    shifts = np.arange(-ALIGN_REACH, ALIGN_REACH + 1e-9, ALIGN_SHIFT_STEP)
+    grid = np.stack(np.meshgrid(shifts, shifts, indexing="ij"), axis=-1).reshape(-1, 2) + (wall_points[:, [0, 2]].mean(axis=0) - centre[[0, 2]])
+    best = (np.inf, 0.0, np.zeros(2))
+    for degrees in np.arange(0.0, 360.0, ALIGN_TURN_STEP):
+        angle = np.radians(degrees)
+        flat = ((samples - centre) @ turn_matrix(angle).T + centre)[:, [0, 2]]
+        spots = np.floor((flat[None, :, :] + grid[:, None, :] - low) / ALIGN_CELL).astype(int)
+        spots[..., 0] = np.clip(spots[..., 0], 0, size[0] - 1)
+        spots[..., 1] = np.clip(spots[..., 1], 0, size[1] - 1)
+        score = distance[spots[..., 0], spots[..., 1]].mean(axis=1)
+        pick = int(score.argmin())
+        if score[pick] < best[0]:
+            best = (float(score[pick]), angle, grid[pick])
+    return best[1], np.array([best[2][0], 0.0, best[2][1]]), centre
+
+
+def refine_turn(samples, tree, wall_points, wall_normals, centre, turn, shift):
+    for gate in np.linspace(ALIGN_GATE_START, ALIGN_GATE_END, ALIGN_ROUNDS):
+        moved = (samples - centre) @ turn_matrix(turn).T + centre + shift
+        distance, nearest = tree.query(moved)
+        normal = wall_normals[nearest]
+        residual = ((moved - wall_points[nearest]) * normal).sum(axis=1)
+        keep = (distance < gate) & (np.abs(residual) < gate)
+        if keep.sum() < ALIGN_MIN_POINTS:
+            break
+        offset = moved[keep] - centre
+        lever = offset[:, 2] * normal[keep, 0] - offset[:, 0] * normal[keep, 2]
+        system = np.stack([lever, normal[keep, 0], normal[keep, 2]], axis=1)
+        step = np.linalg.lstsq(system, -residual[keep], rcond=None)[0]
+        turn += step[0]
+        shift = shift @ turn_matrix(step[0]).T + np.array([step[1], 0.0, step[2]])
+    motion = np.eye(4)
+    motion[:3, :3] = turn_matrix(turn)
+    motion[:3, 3] = centre - motion[:3, :3] @ centre + shift
+    return motion
+
+
+def object_fit(boxes, vertices):
+    total = 0
+    for box in boxes:
+        matrix = box_matrix(box)
+        dims = box.get("dimensions") or []
+        if box.get("kind") != "object" or matrix is None or len(dims) != 3:
+            continue
+        local = (vertices - matrix[:3, 3]) @ matrix[:3, :3]
+        total += int((np.abs(local) <= np.asarray(dims, dtype=np.float64) / 2 + ALIGN_OBJECT_MARGIN).all(axis=1).sum())
+    return total
+
+
+def align_boxes(boxes, vertices, faces):
+    from scipy.spatial import cKDTree
+    report = {"boxes_aligned": False}
+    samples = wall_samples(boxes)
+    if len(samples) < ALIGN_MIN_POINTS or len(faces) == 0:
+        return boxes, report
+    corners = vertices[faces]
+    cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    areas = np.linalg.norm(cross, axis=1) / 2
+    normals = cross / np.maximum(2 * areas, 1e-12)[:, None]
+    centroids = corners.mean(axis=1)
+    upright = (np.abs(normals[:, 1]) < ALIGN_UPRIGHT_MAX) & (areas > 0)
+    if upright.sum() < ALIGN_MIN_POINTS:
+        return boxes, report
+    wall_points, wall_normals = centroids[upright], normals[upright]
+    tree = cKDTree(wall_points)
+    before = float(np.median(tree.query(samples)[0]))
+    report["wall_misfit_before_m"] = round(before, 3)
+    if before < ALIGN_START:
+        return boxes, report
+    turn, shift, centre = coarse_turn(samples, wall_points)
+    options = []
+    for flip in (0.0, np.pi):
+        motion = refine_turn(samples, tree, wall_points, wall_normals, centre, turn + flip, shift)
+        misfit = float(np.median(tree.query(samples @ motion[:3, :3].T + motion[:3, 3])[0]))
+        options.append((misfit, object_fit(moved_boxes(boxes, motion), vertices), motion))
+    best = min(options, key=lambda option: option[0])
+    for option in options:
+        if option is not best and option[0] <= best[0] * ALIGN_FLIP_SLACK and option[1] > best[1] * ALIGN_FLIP_OBJECTS:
+            best = option
+    after, _, motion = best
+    turn = float(np.arctan2(motion[0, 2], motion[0, 0]))
+    report["wall_misfit_after_m"] = round(after, 3)
+    if after > ALIGN_DONE or after > before * ALIGN_GAIN:
+        return boxes, report
+    aligned = moved_boxes(boxes, motion)
+    floors = [b for b in aligned if b.get("kind") == "floor" and len(b.get("corners") or []) >= 3]
+    lift = 0.0
+    if floors:
+        points = np.array(min(floors, key=lambda b: float(np.median(np.array(b["corners"], dtype=np.float64)[:, 1])))["corners"], dtype=np.float64)
+        level = lowest_floor(centroids, normals, areas, points[:, [0, 2]])
+        if level is not None:
+            lift = level - float(np.median(points[:, 1]))
+            motion[1, 3] += lift
+            aligned = moved_boxes(boxes, motion)
+    report.update({
+        "boxes_aligned": True,
+        "boxes_turned_deg": round(float(np.degrees(turn)) % 360, 1),
+        "boxes_moved_m": [round(float(v), 3) for v in motion[:3, 3]],
+    })
+    return aligned, report
 
 
 ROOM_MARK_MIN_AREA = 0.25
@@ -308,12 +514,41 @@ def stairs_footprints(boxes):
     return found
 
 
-def floor_fill(vertices, floor, boxes=(), backing=False):
+def floor_reach(vertices, level, low, size, inside, seen_past, others):
+    blocked = np.zeros(size, dtype=bool)
+    band = (vertices[:, 1] > level + FLOOR_BLOCK_LOW) & (vertices[:, 1] < level + FLOOR_BLOCK_HIGH)
+    cells = np.floor((vertices[band][:, [0, 2]] - low) / CELL).astype(int)
+    ok = (cells >= 0).all(axis=1) & (cells < size).all(axis=1)
+    blocked[cells[ok, 0], cells[ok, 1]] = True
+    i, j = np.mgrid[0:size[0], 0:size[1]]
+    centres = low + (np.stack([i, j], -1).reshape(-1, 2) + 0.5) * CELL
+    taken = np.zeros(size, dtype=bool)
+    for outline in others:
+        taken |= inside_polygon(centres, outline).reshape(size)
+    open_cells = ~inside & ~blocked & ~taken
+    if not open_cells.any():
+        return np.zeros(size, dtype=bool)
+    points = np.stack([centres[:, 0], np.full(len(centres), level), centres[:, 1]], -1)[open_cells.reshape(-1)]
+    through, hit = past_and_hit(seen_past, points)
+    seen = np.zeros(size, dtype=bool)
+    seen[open_cells] = (hit >= FLOOR_SEEN_MIN) & (through <= hit)
+    grown = inside.copy()
+    for _ in range(int(round(FLOOR_REACH / CELL))):
+        step = dilate(grown, 1) & (grown | seen)
+        if (step == grown).all():
+            break
+        grown = step
+    beyond = grown & ~inside
+    return beyond | (dilate(beyond, FLOOR_UNDER_WALL_CELLS) & blocked & ~taken & ~inside)
+
+
+def floor_fill(vertices, floor, boxes=(), backing=False, seen_past=None):
     corners = np.array(floor["corners"], dtype=np.float64)
     level = float(np.median(corners[:, 1]))
     outline = corners[:, [0, 2]]
-    low = outline.min(axis=0)
-    size = np.ceil((outline.max(axis=0) - low) / CELL).astype(int)
+    margin = FLOOR_REACH if seen_past is not None else 0.0
+    low = outline.min(axis=0) - margin
+    size = np.ceil((outline.max(axis=0) + margin - low) / CELL).astype(int)
     covered = np.zeros(size, dtype=bool)
     near = np.abs(vertices[:, 1] - level) < GAP
     cells = np.floor((vertices[near][:, [0, 2]] - low) / CELL).astype(int)
@@ -335,6 +570,11 @@ def floor_fill(vertices, floor, boxes=(), backing=False):
     gi, gj = np.mgrid[0:size[0] + 1, 0:size[1] + 1]
     corner_inside = inside_polygon(low + np.stack([gi, gj], -1).reshape(-1, 2) * CELL, outline).reshape(size[0] + 1, size[1] + 1)
     inside = inside_polygon(centres, outline).reshape(size)
+    beyond = np.zeros(size, dtype=bool)
+    if seen_past is not None:
+        others = [np.array(b["corners"], dtype=np.float64)[:, [0, 2]] for b in boxes if b.get("kind") == "floor" and len(b.get("corners") or []) >= 3 and b is not floor]
+        beyond = floor_reach(vertices, level, low, size, inside, seen_past, others)
+        inside = inside | beyond
     if backing:
         inside = inside | corner_inside[:-1, :-1] | corner_inside[1:, :-1] | corner_inside[:-1, 1:] | corner_inside[1:, 1:]
         tips = np.clip(np.floor((outline - low) / CELL).astype(int), 0, size - 1)
@@ -349,7 +589,7 @@ def floor_fill(vertices, floor, boxes=(), backing=False):
     origin = np.array([low[0], level - (BACKING if backing else BEHIND), low[1]])
     if not backing:
         return grid_quads(mask, origin, np.array([1.0, 0, 0]), np.array([0, 0, 1.0]), CELL, flip=True), int(mask.sum())
-    edge = edge_cells(mask, corner_inside)
+    edge = edge_cells(mask, corner_inside) & ~dilate(beyond, 1)
     gv, gf, gb = grid_quads(mask & ~edge, origin, np.array([1.0, 0, 0]), np.array([0, 0, 1.0]), CELL, flip=True, behind=erode(covered, 1))
     cv, cf = clipped_floor(edge, outline, low, origin[1])
     vertices_all = np.round(np.concatenate([gv, cv]), 9)
@@ -357,6 +597,49 @@ def floor_fill(vertices, floor, boxes=(), backing=False):
     inverse = inverse.reshape(-1)
     faces_all = inverse[np.concatenate([gf, cf + len(gv)])]
     return (welded, faces_all, np.concatenate([gb, np.zeros(len(cf), dtype=bool)])), int(mask.sum())
+
+
+def ceiling_fill(vertices, floor, boxes, seen_past):
+    empty = (np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64), np.zeros(0, dtype=bool)), 0
+    corners = np.array(floor["corners"], dtype=np.float64)
+    level = float(np.median(corners[:, 1]))
+    outline = corners[:, [0, 2]]
+    high = vertices[vertices[:, 1] > level + WALL_MIN_HEIGHT]
+    height = ceiling_line.ceiling_field(high)
+    if height is None:
+        return empty
+    margin = FLOOR_UNDER_WALL_CELLS * CELL
+    low = outline.min(axis=0) - margin
+    size = np.ceil((outline.max(axis=0) + margin - low) / CELL).astype(int)
+    i, j = np.mgrid[0:size[0], 0:size[1]]
+    centres = low + (np.stack([i, j], -1).reshape(-1, 2) + 0.5) * CELL
+    inside = inside_polygon(centres, outline).reshape(size)
+    taken = np.zeros(size, dtype=bool)
+    for b in boxes:
+        if b.get("kind") == "floor" and len(b.get("corners") or []) >= 3 and b is not floor:
+            taken |= inside_polygon(centres, np.array(b["corners"], dtype=np.float64)[:, [0, 2]]).reshape(size)
+    area = dilate(inside, FLOOR_UNDER_WALL_CELLS) & (inside | ~taken)
+    top = height(centres[:, 0], centres[:, 1]).reshape(size)
+    covered = np.zeros(size, dtype=bool)
+    on_top = np.abs(high[:, 1] - height(high[:, 0], high[:, 2])) < CEILING_GAP
+    cells = np.floor((high[on_top][:, [0, 2]] - low) / CELL).astype(int)
+    ok = (cells >= 0).all(axis=1) & (cells < size).all(axis=1)
+    covered[cells[ok, 0], cells[ok, 1]] = True
+    candidate = area & ~np.isnan(top) & ~erode(covered, 1)
+    if not candidate.any():
+        return empty
+    ci, cj = np.nonzero(candidate)
+    flat = centres.reshape(size[0], size[1], 2)[ci, cj]
+    through, hit = past_and_hit(seen_past, np.stack([flat[:, 0], top[ci, cj], flat[:, 1]], -1))
+    solid = (hit >= SEEN_PAST_MIN) & (through <= hit)
+    mask = np.zeros(size, dtype=bool)
+    mask[ci[solid], cj[solid]] = True
+    if not mask.any():
+        return empty
+    gv, gf, gb = grid_quads(mask, np.array([low[0], 0.0, low[1]]), np.array([1.0, 0, 0]), np.array([0, 0, 1.0]), CELL, flip=False, behind=covered)
+    lift = height(gv[:, 0], gv[:, 2])
+    gv[:, 1] = np.where(np.isnan(lift), float(np.median(top[mask])), lift) + BACKING
+    return (gv, gf, gb), int(mask.sum())
 
 
 def openings(boxes):
@@ -584,7 +867,7 @@ def plane_fill(vertices, boxes, backing=False, seen_past=None):
     report = {"floor_cells_filled": 0, "wall_cells_filled": 0, "walls_filled": 0, "wall_cells_behind_furniture": 0, "wall_top_notch_cells_filled": 0, "door_cells_backed_where_seen_solid": 0}
     offset = 0
     for floor in floors:
-        (fv, ff, fb), count = floor_fill(vertices, floor, boxes, backing)
+        (fv, ff, fb), count = floor_fill(vertices, floor, boxes, backing, seen_past)
         report["floor_cells_filled"] += count
         (wv, wf, wb), wall_count, walls, occluded, notched, closed_door = wall_fill(vertices, floor, boxes, backing, seen_past)
         report["wall_cells_behind_furniture"] += occluded
@@ -592,7 +875,12 @@ def plane_fill(vertices, boxes, backing=False, seen_past=None):
         report["door_cells_backed_where_seen_solid"] += closed_door
         report["wall_cells_filled"] += wall_count
         report["walls_filled"] += walls
-        for v, f, b, c in ((fv, ff, fb, FLOOR_CLASS), (wv, wf, wb, WALL_CLASS)):
+        parts = [(fv, ff, fb, FLOOR_CLASS), (wv, wf, wb, WALL_CLASS)]
+        if backing and seen_past is not None:
+            (cv, cf, cb), ceiling_count = ceiling_fill(vertices, floor, boxes, seen_past)
+            report["ceiling_cells_filled"] = report.get("ceiling_cells_filled", 0) + ceiling_count
+            parts.append((cv, cf, cb, CEILING_CLASS))
+        for v, f, b, c in parts:
             if len(f) == 0:
                 continue
             parts_vertices.append(v)

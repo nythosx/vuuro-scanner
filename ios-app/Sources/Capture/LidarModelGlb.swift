@@ -544,8 +544,10 @@ enum LidarModelGlb {
         return out
     }
 
+    static let shadeGamma: Float = 2.2
+
     static func shadeByte(_ shade: Float) -> UInt8 {
-        UInt8((min(max(shade.isFinite ? shade : 1, 0), 1) * 255).rounded())
+        UInt8((pow(min(max(shade.isFinite ? shade : 1, 0), 1), shadeGamma) * 255).rounded())
     }
 
     struct UVRect: Equatable {

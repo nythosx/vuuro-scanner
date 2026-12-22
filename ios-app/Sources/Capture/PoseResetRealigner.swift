@@ -351,6 +351,7 @@ extension MeshFrame {
             depthWidth: depthWidth,
             depthHeight: depthHeight,
             motionDegPerS: motionDegPerS,
+            linearMPerS: linearMPerS,
             blurPx: blurPx,
             timestamp: timestamp
         )

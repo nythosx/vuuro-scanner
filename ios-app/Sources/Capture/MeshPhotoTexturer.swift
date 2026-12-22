@@ -234,7 +234,7 @@ enum MeshPhotoTexturer {
     static let outlierPenalty: Float = 6
     static let seamBlendScreen: Float = 0.002
     static let seamDarkLevel: Float = 0.03
-    static let seamSoftRadius = 1
+    static let seamSoftRadius = 0
     static let liftPercentile: Float = 0.995
     static let liftCeiling: Float = 0.98
     static let minFloorFacesForMedian = 20

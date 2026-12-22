@@ -184,7 +184,7 @@ def default_paths(zip_path):
     return base + "-photo-model.glb", base + "-pc"
 
 
-def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_planes=True, free_space=False, log=print, clean=True, structure_planes=False, seam_cost=texture_capture.SEAM_COST):
+def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_planes=True, free_space=True, log=print, clean=True, structure_planes=False, seam_cost=texture_capture.SEAM_COST):
     default_out, default_work = default_paths(zip_path)
     out = os.path.abspath(out or default_out)
     work = os.path.abspath(work or default_work)
@@ -219,14 +219,14 @@ def main(argv=None):
     parser.add_argument("--no-fill-planes", action="store_true", help="leave the floor and wall holes open")
     parser.add_argument("--raw", action="store_true", help="keep the mesh as scanned: no clean-up under the floor, at the ceiling or in small holes")
     parser.add_argument("--structure-planes", action="store_true", help="draw the walls from the clean RoomPlan planes and leave out the scanned wall triangles that lie on them")
-    parser.add_argument("--free-space", action="store_true", help="leave out triangles that the depth sees through in many photos")
+    parser.add_argument("--no-free-space", action="store_true", help="keep triangles that the depth sees through in many photos")
     parser.add_argument("--seam-cost", type=float, default=texture_capture.SEAM_COST, help="higher keeps the photo of a neighbour more often, so there are fewer and larger photo patches")
     args = parser.parse_args(argv)
     if not os.path.isfile(args.zip):
         print(f"error: {args.zip} does not exist", file=sys.stderr)
         return 1
     try:
-        report = build(args.zip, args.out, args.work, args.max_frames, args.colour, not args.no_fill_planes, args.free_space, clean=not args.raw, structure_planes=args.structure_planes, seam_cost=args.seam_cost)
+        report = build(args.zip, args.out, args.work, args.max_frames, args.colour, not args.no_fill_planes, not args.no_free_space, clean=not args.raw, structure_planes=args.structure_planes, seam_cost=args.seam_cost)
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

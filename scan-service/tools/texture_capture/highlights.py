@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 import photo_model
+import texture_capture
 
 MIN_COUNT = 8
 MAX_COUNT = 40
@@ -87,7 +88,7 @@ def read_frames(zip_path):
                 "height": int(meta.get("image_height") or 0),
             })
     frames.sort(key=lambda f: f["index"])
-    return frames
+    return texture_capture.steady_frames(frames)[0]
 
 
 def path_length(frames):

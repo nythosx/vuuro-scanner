@@ -382,7 +382,7 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertTrue(note.contains("3 photos from before a position reset lined up with the mesh again and are among the lined up photos."))
         XCTAssertEqual(MeshViewer.photoCountsText(output), MeshPhotoBuildLog.countsText(linedUp: 236, checked: 236, chosen: 2, limit: 80, inTexture: 1))
         XCTAssertTrue(note.contains("Grey parts are not in any photo."))
-        XCTAssertTrue(note.contains("1 photo from before a position reset was left out."))
+        XCTAssertTrue(note.contains("1 photo was left out because the phone lost its position."))
         XCTAssertTrue(note.contains("1 photo could not be opened, so its parts are grey too."))
         let full = MeshPhotoTexturer.Output(parts: [], images: [], photosUnreadable: 0, facesInPhoto: 90, facesFilled: 10, totalFaces: 100, photosUsed: 2, gains: [])
         XCTAssertFalse(MeshViewer.photoTextureNote(full, seconds: 4, dropped: 0, total: 10).contains("Grey"))
@@ -525,6 +525,17 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertEqual(capped[3], exp(MeshPhotoTexturer.seamBlendLimit), accuracy: 0.001)
         let noSamples = MeshPhotoTexturer.seamShades(part, world: world, valid: valid, slots: slots, cameras: [camera(), camera()], samples: [nil, nil], gains: [1, 1])
         XCTAssertEqual(noSamples, [Float](repeating: 1, count: 12))
+    }
+
+    func testSeamSampleIsTheSpotItselfNotDarkThingsNextToIt() throws {
+        var rgb = [UInt8](repeating: 20, count: 4 * 4 * 3)
+        for channel in 0..<3 {
+            rgb[(2 * 4 + 2) * 3 + channel] = 200
+        }
+        let sample = MeshPhotoTexturer.Luminance(width: 4, height: 4, values: [UInt8](repeating: 20, count: 16), rgb: rgb)
+        let colour = try XCTUnwrap(MeshPhotoTexturer.softColour(SIMD3<Float>(0, 0, -2), camera(), sample))
+        XCTAssertEqual(colour.x, 200.0 / 255.0, accuracy: 0.001)
+        XCTAssertEqual(colour.z, 200.0 / 255.0, accuracy: 0.001)
     }
 
     func testSeamEvensOutAColourTintBetweenPhotos() {

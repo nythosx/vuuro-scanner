@@ -18,7 +18,60 @@ FLOOR = {"kind": "floor", "corners": [[0, 0, 0], [4, 0, 0], [4, 0, 3], [0, 0, 3]
 X, Y, Z = np.eye(3)
 
 
+def grid_mesh(origin, axis_u, axis_v, size_u, size_v, step=0.1):
+    nu, nv = int(round(size_u / step)) + 1, int(round(size_v / step)) + 1
+    u, v = np.meshgrid(np.linspace(0, size_u, nu), np.linspace(0, size_v, nv), indexing="ij")
+    points = origin + u.reshape(-1, 1) * axis_u + v.reshape(-1, 1) * axis_v
+    index = np.arange(nu * nv).reshape(nu, nv)
+    a, b, c, d = index[:-1, :-1].reshape(-1), index[1:, :-1].reshape(-1), index[1:, 1:].reshape(-1), index[:-1, 1:].reshape(-1)
+    return points, np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])
+
+
+OUTLINE = [(0, 0), (5, 0), (5, 4), (2, 4), (2, 2.5), (0, 2.5)]
+
+
+def l_room(height=2.5):
+    parts = [grid_mesh(np.zeros(3), Z, X, 4, 5)]
+    boxes = [{"kind": "floor", "corners": [[x, 0.0, z] for x, z in OUTLINE]}]
+    for (x0, z0), (x1, z1) in zip(OUTLINE, OUTLINE[1:] + OUTLINE[:1]):
+        along = np.array([x1 - x0, 0.0, z1 - z0])
+        width = float(np.linalg.norm(along))
+        along /= width
+        parts.append(grid_mesh(np.array([x0, 0.0, z0]), along, Y, width, height))
+        normal = np.cross(along, Y)
+        matrix = np.eye(4)
+        matrix[:3, 0], matrix[:3, 1], matrix[:3, 2] = along, Y, normal
+        matrix[:3, 3] = [(x0 + x1) / 2, height / 2, (z0 + z1) / 2]
+        boxes.append({"kind": "wall", "dimensions": [width, height, 0.0], "transform": matrix.T.reshape(-1).tolist()})
+    vertices, faces, offset = [], [], 0
+    for points, tris in parts:
+        vertices.append(points)
+        faces.append(tris + offset)
+        offset += len(points)
+    return np.concatenate(vertices), np.concatenate(faces), boxes
+
+
 class PlaneFillTests(unittest.TestCase):
+
+    def test_room_boxes_that_tracking_moved_are_put_back_on_the_mesh(self):
+        vertices, faces, boxes = l_room()
+        motion = np.eye(4)
+        motion[:3, :3] = plane_fill.turn_matrix(np.radians(200))
+        motion[:3, 3] = [0.6, 0.45, -0.3]
+        moved = plane_fill.moved_boxes(boxes, motion)
+        aligned, report = plane_fill.align_boxes(moved, vertices, faces)
+        self.assertTrue(report["boxes_aligned"])
+        self.assertLess(report["wall_misfit_after_m"], plane_fill.ALIGN_DONE)
+        floor = np.array([b for b in aligned if b["kind"] == "floor"][0]["corners"])
+        self.assertAlmostEqual(float(np.median(floor[:, 1])), 0.0, delta=0.03)
+        self.assertLess(np.abs(floor[:, [0, 2]][:, None, :] - np.array(OUTLINE)[None, :, :]).sum(axis=2).min(axis=1).max(), 0.05)
+
+    def test_room_boxes_that_already_fit_are_left_alone(self):
+        vertices, faces, boxes = l_room()
+        aligned, report = plane_fill.align_boxes(boxes, vertices, faces)
+        self.assertFalse(report["boxes_aligned"])
+        self.assertIs(aligned, boxes)
+
     def test_a_hole_in_the_floor_is_filled_and_the_rest_is_left_alone(self):
         hole = lambda u, v: (u > 1) & (u < 2) & (v > 1) & (v < 2)
         floor = plane_points(np.zeros(3), X, Z, 4, 3, skip=hole)
@@ -248,6 +301,79 @@ class PlaneFillTests(unittest.TestCase):
         steps = plane_points(np.array([1.0, -1.0, 1.0]), X, Z, 1, 1)
         vertices, faces, classes, report, *_ = plane_fill.plane_fill(np.concatenate([floor, steps]), [FLOOR])
         self.assertLess(report["floor_cells_filled"], 80)
+
+    def floor_beyond(self, seen_value):
+        small = {"kind": "floor", "corners": [[0, 0, 0], [3, 0, 0], [3, 0, 3], [0, 0, 3]]}
+        walls = np.concatenate([
+            plane_points(np.array([4.0, 0, 0]), Z, Y, 3, 2.5),
+            plane_points(np.array([0, 0, 3.0]), X, Y, 4, 2.5),
+            plane_points(np.zeros(3), X, Y, 4, 2.5),
+        ])
+        seen = lambda points: np.column_stack([np.zeros(len(points), dtype=int), np.full(len(points), seen_value)])
+        (fv, ff, _), count = plane_fill.floor_fill(walls, small, [small], backing=True, seen_past=seen)
+        return fv[ff].mean(axis=1), count
+
+    def test_the_floor_reaches_past_the_outline_to_the_wall_where_photos_saw_floor(self):
+        centres, _ = self.floor_beyond(3)
+        self.assertGreater(centres[:, 0].max(), 3.8)
+        self.assertLess(centres[:, 0].max(), 4.0)
+
+    def test_the_floor_stays_inside_the_outline_where_no_photo_saw_floor(self):
+        centres, _ = self.floor_beyond(0)
+        self.assertLessEqual(centres[:, 0].max(), 3.0 + 1e-6)
+
+    def test_the_floor_does_not_reach_over_a_drop_that_photos_saw_past(self):
+        small = {"kind": "floor", "corners": [[0, 0, 0], [3, 0, 0], [3, 0, 3], [0, 0, 3]]}
+        seen = lambda points: np.column_stack([np.full(len(points), 3), np.zeros(len(points), dtype=int)])
+        (fv, ff, _), _ = plane_fill.floor_fill(np.zeros((0, 3)), small, [small], backing=True, seen_past=seen)
+        self.assertLessEqual(fv[ff].mean(axis=1)[:, 0].max(), 3.0 + 1e-6)
+
+    def test_the_floor_does_not_reach_into_another_rooms_floor(self):
+        small = {"kind": "floor", "corners": [[0, 0, 0], [3, 0, 0], [3, 0, 3], [0, 0, 3]]}
+        other = {"kind": "floor", "corners": [[3, 0, 0], [6, 0, 0], [6, 0, 3], [3, 0, 3]]}
+        seen = lambda points: np.column_stack([np.full(len(points), 3), np.zeros(len(points), dtype=int)])
+        (fv, ff, _), _ = plane_fill.floor_fill(np.zeros((0, 3)), small, [small, other], backing=True, seen_past=seen)
+        centres = fv[ff].mean(axis=1)
+        in_other = (centres[:, 0] > 3.0 + 1e-6) & (centres[:, 2] > 0.05) & (centres[:, 2] < 2.95)
+        self.assertFalse(in_other.any())
+
+    def ceiling_hole(self, through, hit):
+        room = {"kind": "floor", "corners": [[0, 0, 0], [3, 0, 0], [3, 0, 3], [0, 0, 3]]}
+        hole = lambda u, v: (u > 1.1) & (u < 1.9) & (v > 1.1) & (v < 1.9)
+        ceiling = plane_points(np.array([0, 2.5, 0]), X, Z, 3, 3, skip=hole)
+        seen = lambda points: np.column_stack([np.full(len(points), through), np.full(len(points), hit)])
+        (cv, cf, _), count = plane_fill.ceiling_fill(ceiling, room, [room], seen)
+        return cv, cf, count
+
+    def test_a_hole_in_the_ceiling_that_photos_saw_is_filled_at_the_ceiling_facing_down(self):
+        cv, cf, count = self.ceiling_hole(0, 3)
+        self.assertGreater(count, 0)
+        centres = cv[cf].mean(axis=1)
+        in_hole = (centres[:, 0] > 0.95) & (centres[:, 0] < 2.05) & (centres[:, 2] > 0.95) & (centres[:, 2] < 2.05)
+        at_edge = (centres[:, [0, 2]].min(axis=1) < 0.05) | (centres[:, [0, 2]].max(axis=1) > 2.95)
+        self.assertTrue((in_hole | at_edge).all())
+        hole_cells = (np.abs(centres[:, 0] - 1.5) < 0.3) & (np.abs(centres[:, 2] - 1.5) < 0.3)
+        self.assertTrue(hole_cells.any())
+        self.assertTrue((np.abs(cv[:, 1] - (2.5 + plane_fill.BACKING)) < 0.03).all())
+        p = cv[cf]
+        normal = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+        self.assertTrue((normal[:, 1] < 0).all())
+
+    def test_a_hole_in_the_ceiling_that_photos_saw_through_stays_open(self):
+        _, cf, count = self.ceiling_hole(3, 0)
+        self.assertEqual(count, 0)
+        self.assertEqual(len(cf), 0)
+
+    def test_the_ceiling_fill_stays_out_of_another_rooms_ceiling(self):
+        room = {"kind": "floor", "corners": [[0, 0, 0], [3, 0, 0], [3, 0, 3], [0, 0, 3]]}
+        other = {"kind": "floor", "corners": [[3, 0, 0], [6, 0, 0], [6, 0, 3], [3, 0, 3]]}
+        ceiling = plane_points(np.array([0, 2.5, 0]), X, Z, 6, 3, skip=lambda u, v: (u > 2.6) & (u < 3.4))
+        seen = lambda points: np.column_stack([np.zeros(len(points), dtype=int), np.full(len(points), 3)])
+        (cv, cf, _), _ = plane_fill.ceiling_fill(ceiling, room, [room, other], seen)
+        centres = cv[cf].mean(axis=1)
+        self.assertTrue(len(centres) > 0)
+        in_other = (centres[:, 0] > 3.0 + 1e-6) & (centres[:, 2] > 0.05) & (centres[:, 2] < 2.95)
+        self.assertFalse(in_other.any())
 
     def test_a_room_mark_sits_at_the_middle_of_the_floor_not_the_mean_of_its_corners(self):
         corners = [[0, 0, 0], [6, 0, 0], [6, 0, 1], [1, 0, 1], [1, 0, 6], [0, 0, 6]]

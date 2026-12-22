@@ -371,5 +371,42 @@ class PlainFloorTest(unittest.TestCase):
         self.assertEqual(tc.plain_floor_colours(np.array([0, 0]), np.array([False, False]), np.zeros((2, 3))), {})
 
 
+class SteadyFramesTest(unittest.TestCase):
+    def frames(self, moves):
+        return [{"index": i, "m_s": m, "deg_s": d} for i, (m, d) in enumerate(moves)]
+
+    def test_frames_after_a_jump_are_left_out_when_most_came_before(self):
+        frames = self.frames([(0.1, 5)] * 5 + [(9.7, 535)] + [(0.1, 5)] * 2)
+        kept, dropped = tc.steady_frames(frames)
+        self.assertEqual([f["index"] for f in kept], [0, 1, 2, 3, 4])
+        self.assertEqual(dropped, 3)
+
+    def test_frames_before_a_jump_are_left_out_when_most_came_after(self):
+        frames = self.frames([(0.1, 5)] * 2 + [(0.2, 400)] + [(0.1, 5)] * 4)
+        kept, dropped = tc.steady_frames(frames)
+        self.assertEqual([f["index"] for f in kept], [2, 3, 4, 5, 6])
+        self.assertEqual(dropped, 2)
+
+    def test_a_steady_capture_keeps_every_frame(self):
+        frames = self.frames([(1.0, 99)] * 6)
+        self.assertEqual(tc.steady_frames(frames), (frames, 0))
+
+    def test_a_small_position_fix_is_not_a_jump(self):
+        frames = self.frames([(0.1, 5)] * 3 + [(4.0, 5)] + [(0.1, 5)] * 3)
+        self.assertEqual(tc.steady_frames(frames), (frames, 0))
+
+    def test_cached_scores_from_another_photo_list_are_not_used(self):
+        path = os.path.join(tempfile.mkdtemp(), "scores.npz")
+        np.savez(path, slots=np.zeros(2), photos=np.array(["a.jpg", "b.jpg"]))
+        self.assertEqual(tc.cache_photos(np.load(path)), ["a.jpg", "b.jpg"])
+        np.savez(path, slots=np.zeros(2))
+        self.assertIsNone(tc.cache_photos(np.load(path)))
+        self.assertEqual(tc.photo_names([{"image": os.path.join("frames", "a.jpg")}]), ["a.jpg"])
+
+    def test_a_jump_on_the_first_frame_splits_nothing(self):
+        frames = self.frames([(5.0, 5)] + [(0.1, 5)] * 3)
+        self.assertEqual(tc.steady_frames(frames)[1], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

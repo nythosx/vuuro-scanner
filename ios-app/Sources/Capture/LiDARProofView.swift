@@ -193,7 +193,7 @@ struct LiDARProofView: View {
                         .foregroundStyle(.orange)
                 }
                 if let leftOut = depthMesh.resetFramesLeftOut {
-                    Text("\(leftOut) depth frames from before a position reset did not line up with the rest and are left out of the mesh\(depthMesh.resetFramesRealigned.map { ", \($0) were lined up again and used" } ?? "").")
+                    Text("\(leftOut) depth frames did not line up with the rest after the phone lost its position and are left out of the mesh\(depthMesh.resetFramesRealigned.map { ", \($0) were lined up again and used" } ?? "").")
                         .font(.system(size: 14))
                         .foregroundStyle(.orange)
                 } else if let realigned = depthMesh.resetFramesRealigned {
