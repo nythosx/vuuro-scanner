@@ -202,10 +202,12 @@ enum MeshViewTints {
         for node in 0..<count {
             r[node] = rhs[node] - first[node]
         }
-        let goal = sums(rhs, rhs) * (solveTolerance * solveTolerance)
-        var rr = sums(r, r)
+        let tolerance: Float = solveTolerance * solveTolerance
+        let size: SIMD3<Float> = sums(rhs, rhs)
+        let goal = SIMD3<Float>(size.x * tolerance, size.y * tolerance, size.z * tolerance)
+        var rr: SIMD3<Float> = sums(r, r)
         let allDone = SIMDMask<SIMD3<Float>.MaskStorage>(repeating: true)
-        var done = rr .<= goal
+        var done: SIMDMask<SIMD3<Float>.MaskStorage> = rr .<= goal
         if done == allDone { return x }
         var p = r
         for round in 0..<solveRounds {
