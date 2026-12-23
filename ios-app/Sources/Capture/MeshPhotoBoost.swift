@@ -1,4 +1,5 @@
 import CoreGraphics
+import SceneKit
 import Foundation
 import simd
 
@@ -162,6 +163,57 @@ enum MeshPhotoBoost {
         context.draw(page, in: CGRect(x: 0, y: 0, width: width, height: height))
         guard apply(context: context, triangles: triangles) else { return nil }
         return context.makeImage()
+    }
+}
+
+enum MeshPhotoLoad: Equatable {
+    case full
+    case light
+
+    static let lightCandidates = 120
+    static let lightPhotos = 60
+
+    static func forHeat(_ state: ProcessInfo.ThermalState) -> MeshPhotoLoad {
+        state == .serious ? .light : .full
+    }
+
+    static func blocks(_ block: HeavyBuildGuard.Block?, thermal: ProcessInfo.ThermalState) -> HeavyBuildGuard.Block? {
+        if block == .hot, forHeat(thermal) == .light { return nil }
+        return block
+    }
+
+    var candidates: Int {
+        switch self {
+        case .full: return MeshPhotoTexturer.maxCandidates
+        case .light: return Self.lightCandidates
+        }
+    }
+
+    var photos: Int {
+        switch self {
+        case .full: return MeshPhotoTexturer.maxTextures
+        case .light: return Self.lightPhotos
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .full: return "full"
+        case .light: return "light"
+        }
+    }
+}
+
+enum MeshViewHeat {
+    static let normalFps = 60
+    static let warmFps = 30
+
+    static func fps(_ state: ProcessInfo.ThermalState) -> Int {
+        LidarHeatPlan.isHot(state) ? warmFps : normalFps
+    }
+
+    static func antialiasing(_ state: ProcessInfo.ThermalState) -> SCNAntialiasingMode {
+        LidarHeatPlan.isHot(state) ? .multisampling2X : .multisampling4X
     }
 }
 

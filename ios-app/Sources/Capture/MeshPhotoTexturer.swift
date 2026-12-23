@@ -248,7 +248,7 @@ enum MeshPhotoTexturer {
     static let gainSampleCeiling: Float = 0.96
     static let invalidPoint = SIMD3<Float>(repeating: 1e9)
 
-    static func texture(parts: [PartInput], frames: [MeshFrame], monitor: Monitor = Monitor(), streaming: Bool = false, holeFix: PhotoHoleFix = PhotoHoleFixSettings.current) -> Result<Output, Error> {
+    static func texture(parts: [PartInput], frames: [MeshFrame], monitor: Monitor = Monitor(), streaming: Bool = false, holeFix: PhotoHoleFix = PhotoHoleFixSettings.current, load: MeshPhotoLoad = .full) -> Result<Output, Error> {
         func stopped() -> Bool { monitor.isCancelled || Task.isCancelled }
         var restSeconds: TimeInterval = 0
         let heatAtStart = ProcessInfo.processInfo.thermalState
@@ -260,7 +260,7 @@ enum MeshPhotoTexturer {
         guard !usable.isEmpty else {
             return .failure(PlainError(message: "This capture has no frame photos."))
         }
-        let step = max(1, (usable.count + maxCandidates - 1) / maxCandidates)
+        let step = max(1, (usable.count + load.candidates - 1) / load.candidates)
         let candidates = stride(from: 0, to: usable.count, by: step).map { usable[$0] }
         var cameras: [Camera] = []
         cameras.reserveCapacity(candidates.count)
@@ -306,7 +306,7 @@ enum MeshPhotoTexturer {
         var (visible, bestCamera) = visibility(corners: corners, faceTotal: faceTotal, words: words, cameras: cameras, monitor: monitor, big: big)
         monitor.endStage("visibility")
         if stopped() { return .failure(CancellationError()) }
-        let limit = maxTextures
+        let limit = load.photos
         let kept = choosePhotos(visible: visible, cameras: cameras.count, words: words, limit: limit, steadiness: candidates.map { steadiness(motionDegPerS: $0.motionDegPerS, blurPx: $0.blurPx) }, bestCamera: bestCamera, minBest: max(minBestFaces, faceTotal / 2000))
         bestCamera = []
         guard !kept.isEmpty else {

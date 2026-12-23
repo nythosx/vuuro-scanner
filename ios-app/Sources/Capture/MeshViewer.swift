@@ -358,7 +358,10 @@ struct MeshViewer: View {
         return String(format: vuuroLocalized("The phone got too hot, so the Photo model is paused until it cools down and then goes on by itself. Waiting %@. Tap Back to stop."), time)
     }
 
-    nonisolated static func photoHeatHint(_ state: ProcessInfo.ThermalState) -> String {
+    nonisolated static func photoHeatHint(_ state: ProcessInfo.ThermalState, load: MeshPhotoLoad = .full) -> String {
+        if load == .light {
+            return vuuroLocalized("The phone is hot, so the Photo model uses fewer photos to go easy on it. Open it again when the phone is cool for the sharpest result.")
+        }
         switch state {
         case .fair, .serious, .critical:
             return vuuroLocalized("The phone is already warm. The Photo model builds more slowly to go easy on it, but it still warms the phone, so let it cool for a few minutes before you scan again.")
@@ -741,14 +744,15 @@ struct MeshViewer: View {
             DiagnosticsLog.shared.record("Photo texture not started: a capture is running", category: .state)
             return
         }
-        if let block = HeavyBuildGuard.current() {
+        let thermal = ProcessInfo.processInfo.thermalState
+        let load = MeshPhotoLoad.forHeat(thermal)
+        if let block = MeshPhotoLoad.blocks(HeavyBuildGuard.current(), thermal: thermal) {
             photoNote = HeavyBuildGuard.refusal(block, step: "The Photo model")
             DiagnosticsLog.shared.record("Photo texture not started: \(block.text)", category: .error)
             return
         }
-        let thermal = ProcessInfo.processInfo.thermalState
-        photoHeatHint = Self.photoHeatHint(thermal)
-        DiagnosticsLog.shared.record("Photo model started, thermal state \(thermal.rawValue), heat note shown", category: .state)
+        photoHeatHint = Self.photoHeatHint(thermal, load: load)
+        DiagnosticsLog.shared.record("Photo model started, thermal state \(thermal.rawValue), \(load.name) build with up to \(load.photos) photos, heat note shown", category: .state)
         texturing = true
         let run = UUID()
         photoRun = run
@@ -765,7 +769,7 @@ struct MeshViewer: View {
         let usable = await usableFrames(built)
         let frameList = usable.frames
         let work = Task.detached(priority: .userInitiated) {
-            MeshPhotoTexturer.texture(parts: inputs, frames: frameList, monitor: monitor)
+            MeshPhotoTexturer.texture(parts: inputs, frames: frameList, monitor: monitor, load: load)
         }
         let poll = Task { @MainActor in
             while !Task.isCancelled {
@@ -1467,7 +1471,9 @@ struct MeshSceneView: UIViewRepresentable {
         view.pointOfView = cameraNode
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = true
-        view.antialiasingMode = .multisampling4X
+        let heat = ProcessInfo.processInfo.thermalState
+        view.antialiasingMode = MeshViewHeat.antialiasing(heat)
+        view.preferredFramesPerSecond = MeshViewHeat.fps(heat)
         view.backgroundColor = background
         context.coordinator.wallHider = wallHider
         view.delegate = context.coordinator
@@ -1481,6 +1487,11 @@ struct MeshSceneView: UIViewRepresentable {
 
     func updateUIView(_ view: SCNView, context: Context) {
         view.backgroundColor = background
+        let heat = ProcessInfo.processInfo.thermalState
+        if view.preferredFramesPerSecond != MeshViewHeat.fps(heat) {
+            view.preferredFramesPerSecond = MeshViewHeat.fps(heat)
+            view.antialiasingMode = MeshViewHeat.antialiasing(heat)
+        }
         if context.coordinator.wallHider !== wallHider {
             context.coordinator.wallHider = wallHider
         }

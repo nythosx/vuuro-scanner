@@ -159,4 +159,26 @@ final class MeshPhotoBoostTests: XCTestCase {
         XCTAssertFalse(MeshViewer.photoHeatHint(.nominal).contains("already warm"))
         XCTAssertTrue(MeshViewer.photoHeatHint(.nominal).contains("warms it up"))
     }
+
+    func testAHotPhoneBuildsALightPhotoModelInsteadOfRefusing() {
+        XCTAssertEqual(MeshPhotoLoad.forHeat(.nominal), .full)
+        XCTAssertEqual(MeshPhotoLoad.forHeat(.fair), .full)
+        XCTAssertEqual(MeshPhotoLoad.forHeat(.serious), .light)
+        XCTAssertEqual(MeshPhotoLoad.forHeat(.critical), .full)
+        XCTAssertNil(MeshPhotoLoad.blocks(.hot, thermal: .serious))
+        XCTAssertEqual(MeshPhotoLoad.blocks(.hot, thermal: .critical), .hot)
+        XCTAssertEqual(MeshPhotoLoad.blocks(.lowMemory(megabytes: 300), thermal: .serious), .lowMemory(megabytes: 300))
+        XCTAssertNil(MeshPhotoLoad.blocks(nil, thermal: .nominal))
+        XCTAssertLessThan(MeshPhotoLoad.light.photos, MeshPhotoLoad.full.photos)
+        XCTAssertLessThan(MeshPhotoLoad.light.candidates, MeshPhotoLoad.full.candidates)
+        XCTAssertEqual(MeshPhotoLoad.full.photos, MeshPhotoTexturer.maxTextures)
+        XCTAssertTrue(MeshViewer.photoHeatHint(.serious, load: .light).contains("fewer photos"))
+    }
+
+    func testTheThreeDViewDrawsLessOnAHotPhone() {
+        XCTAssertEqual(MeshViewHeat.fps(.nominal), 60)
+        XCTAssertEqual(MeshViewHeat.fps(.serious), 30)
+        XCTAssertEqual(MeshViewHeat.antialiasing(.fair), .multisampling4X)
+        XCTAssertEqual(MeshViewHeat.antialiasing(.critical), .multisampling2X)
+    }
 }
