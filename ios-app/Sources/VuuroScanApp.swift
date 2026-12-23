@@ -753,7 +753,7 @@ private struct RoomCaptureFlowStep: View {
         VStack(spacing: 12) {
             VuuroLiveStatsRow(stats: coordinator.liveStats)
             VuuroFinishRoomButton(label: "Finish room") {
-                DiagnosticsLog.shared.record("Finish room tapped: single room, openings \(coordinator.liveStats.missingOpenings?.logName ?? "found")", category: .state)
+                DiagnosticsLog.shared.record("Finish room tapped: single room, openings \(coordinator.liveStats.missingOpenings?.logName ?? "found"), live area \(String(format: "%.1f", coordinator.liveStats.areaM2)) m² from \(coordinator.liveStats.areaSource.rawValue)", category: .state)
                 if let missing = coordinator.liveStats.missingOpenings {
                     missingOpenings = missing
                     showMissingOpeningsPrompt = true

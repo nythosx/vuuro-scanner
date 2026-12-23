@@ -212,7 +212,12 @@ final class VuuroScanUITests: XCTestCase {
         XCTAssertTrue(planType.waitForExistence(timeout: timeout))
         scrollIntoView(app, planType)
         planType.buttons["Automatic"].tap()
-        planType.buttons["Full report"].tap()
+        let fullReport = planType.buttons["Full report"]
+        fullReport.tap()
+        if !fullReport.isSelected {
+            fullReport.tap()
+        }
+        XCTAssertTrue(fullReport.isSelected, "Full report was not selected")
         tap(app, "exportStyle.walkPath")
         XCTAssertFalse(element(app, "result.saveChanges").waitForExistence(timeout: 3))
         tap(app, "result.done")

@@ -78,6 +78,7 @@ enum MeshPhotoTexturer {
         let valid: [Bool]
         let slots: [Int]
         let uvs: [Float]
+        var nearby: [Int32] = []
     }
 
     struct Camera {
@@ -336,6 +337,7 @@ enum MeshPhotoTexturer {
             var valid = [Bool](repeating: false, count: input.faceCount)
             var best = [Float](repeating: .greatestFiniteMagnitude, count: input.faceCount)
             var outliers = [[Int32]](repeating: [], count: input.faceCount)
+            var nearby = [Int32](repeating: -1, count: load.levelsByViews ? input.faceCount * outlierCandidates : 0)
             var cancelledHere = false
             forEachFace(input, world: points) { face, a, b, c in
                 guard a != invalidPoint else { return }
@@ -358,6 +360,11 @@ enum MeshPhotoTexturer {
                     }
                 }
                 guard !top.isEmpty else { return }
+                if load.levelsByViews {
+                    for (rank, candidate) in top.enumerated() {
+                        nearby[face * outlierCandidates + rank] = Int32(candidate.slot)
+                    }
+                }
                 let centre = (a + b + c) / 3
                 let flags = outlierFlags(top.map { candidate in keptCameras[candidate.slot].brightness.flatMap { colour(centre, keptCameras[candidate.slot], $0) } })
                 if flags.contains(true) {
@@ -406,7 +413,7 @@ enum MeshPhotoTexturer {
             filled += looseFilled
             looseTotal += looseFilled
             mainFaces += slots.filter { $0 >= 0 && $0 < mainSlots.count && mainSlots[$0] }.count
-            states.append(PartState(valid: valid, slots: slots, uvs: faceUVs))
+            states.append(PartState(valid: valid, slots: slots, uvs: faceUVs, nearby: nearby))
             monitor.tick(of: parts.count, from: 0.7, to: 0.85)
         }
         monitor.endStage("picking photos")
@@ -423,9 +430,12 @@ enum MeshPhotoTexturer {
             restSeconds += pace()
             return candidates[index].imageURL.flatMap(loadLuminance)
         }
-        let pairs = gainPairs(kept: kept, visible: visible, words: words, centroids: centroids, cameras: cameras, samples: samples)
-        if stopped() { return .failure(CancellationError()) }
-        var gains = levelGains(pairs: pairs, count: kept.count)
+        var gains = [Float](repeating: 1, count: kept.count)
+        if !load.levelsByViews {
+            let pairs = gainPairs(kept: kept, visible: visible, words: words, centroids: centroids, cameras: cameras, samples: samples)
+            if stopped() { return .failure(CancellationError()) }
+            gains = levelGains(pairs: pairs, count: kept.count)
+        }
         let ceilingColour = ceilingMedian(parts: parts, world: world, states: states, cameras: keptCameras, samples: samples, gains: gains)
         if let ceilingColour {
             DiagnosticsLog.shared.record(String(format: "Photo model: ceiling colour for the web ceiling cap %.2f %.2f %.2f", ceilingColour.x, ceilingColour.y, ceilingColour.z), category: .state)
@@ -444,8 +454,14 @@ enum MeshPhotoTexturer {
         for (part, input) in parts.enumerated() {
             restSeconds += pace()
             if stopped() { return .failure(CancellationError()) }
-            partTints.append(seamTints(input, world: world[part], valid: states[part].valid, slots: states[part].slots, cameras: keptCameras, samples: samples, gains: gains, isCancelled: stopped))
+            if load.levelsByViews {
+                partTints.append(viewTints(input, world: world[part], valid: states[part].valid, slots: states[part].slots, nearby: states[part].nearby, cameras: keptCameras, samples: samples, isCancelled: stopped))
+            } else {
+                partTints.append(seamTints(input, world: world[part], valid: states[part].valid, slots: states[part].slots, cameras: keptCameras, samples: samples, gains: gains, isCancelled: stopped))
+            }
+            states[part].nearby = []
         }
+        DiagnosticsLog.shared.record(load.levelsByViews ? "Photo model colours: each spot evened to the middle colour of the photos that see it" : "Photo model colours: one level per photo and seams evened, the light build for a hot phone", category: .state)
         let headroom = kept.indices.map { liftHeadroom(samples[$0], gain: gains[$0]) }
         var wantedTints = partTints
         let lift = foldLift(tints: &partTints, slots: states.map(\.slots), headroom: headroom)
@@ -1400,15 +1416,60 @@ enum MeshPhotoTexturer {
         return SIMD3<Float>(repeating: Float(sample.values[index]) / 255)
     }
 
+    static func viewTints(_ input: PartInput, world: [SIMD3<Float>], valid: [Bool], slots: [Int], nearby: [Int32], cameras: [Camera], samples: [Luminance?], isCancelled: () -> Bool = { false }) -> [SIMD3<Float>] {
+        var shades = [SIMD3<Float>](repeating: SIMD3<Float>(repeating: 1), count: input.faceCount * 3)
+        let graph = MeshViewTints.graph(faceCount: input.faceCount, slotSpan: cameras.count + 1, vertex: { Int(faceIndex(input, $0, $1)) }, slot: { face in
+            valid[face] && slots[face] >= 0 && slots[face] < cameras.count ? slots[face] : nil
+        })
+        guard !graph.nodeVertex.isEmpty else { return shades }
+        func sampled(_ point: SIMD3<Float>, _ slot: Int) -> SIMD3<Float>? {
+            guard slot >= 0, slot < cameras.count, slot < samples.count, let sample = samples[slot] else { return nil }
+            return colour(point, cameras[slot], sample)
+        }
+        let limit = log(maxGain)
+        let width = nearby.count / max(1, input.faceCount)
+        var ratios = [SIMD3<Float>?](repeating: nil, count: input.faceCount)
+        for face in 0..<input.faceCount where graph.cornerNode[face * 3] >= 0 {
+            if face % 1024 == 0, isCancelled() { return shades }
+            let (a, b, c) = facePoints(input, world: world, face: face)
+            let centre = (a + b + c) / 3
+            let candidates = (0..<width).map { rank -> SIMD3<Float>? in
+                let slot = Int(nearby[face * width + rank])
+                return slot >= 0 ? sampled(centre, slot) : nil
+            }
+            ratios[face] = MeshViewTints.faceRatio(chosen: sampled(centre, slots[face]), candidates: candidates, limit: limit)
+        }
+        var own = [SIMD3<Float>?](repeating: nil, count: graph.nodeVertex.count)
+        var level = [SIMD3<Float>?](repeating: nil, count: graph.nodeVertex.count)
+        for node in graph.nodeVertex.indices {
+            let point = world[graph.nodeVertex[node]]
+            let slot = graph.nodeSlot[node]
+            own[node] = sampled(point, slot)
+            if slot < samples.count, let sample = samples[slot] {
+                level[node] = boxColour(point, cameras[slot], sample, radius: MeshViewTints.levelRadius)
+            }
+        }
+        let offsets = MeshViewTints.offsets(graph, faceRatio: ratios, own: own, level: level, limit: limit, isCancelled: isCancelled)
+        guard offsets.count == graph.nodeVertex.count else { return shades }
+        for corner in graph.cornerNode.indices where graph.cornerNode[corner] >= 0 {
+            shades[corner] = exps(offsets[Int(graph.cornerNode[corner])])
+        }
+        return shades
+    }
+
     static func softColour(_ point: SIMD3<Float>, _ camera: Camera, _ sample: Luminance) -> SIMD3<Float>? {
+        boxColour(point, camera, sample, radius: seamSoftRadius)
+    }
+
+    static func boxColour(_ point: SIMD3<Float>, _ camera: Camera, _ sample: Luminance, radius: Int) -> SIMD3<Float>? {
         guard let pixel = project(point, camera) else { return nil }
         let x = min(Int(pixel.x * Float(sample.width) / camera.width), sample.width - 1)
         let y = min(Int(pixel.y * Float(sample.height) / camera.height), sample.height - 1)
         let rgb = sample.rgb.flatMap { $0.count == sample.width * sample.height * 3 ? $0 : nil }
         var sum = SIMD3<Float>(repeating: 0)
         var count: Float = 0
-        for row in max(0, y - seamSoftRadius)...min(sample.height - 1, y + seamSoftRadius) {
-            for column in max(0, x - seamSoftRadius)...min(sample.width - 1, x + seamSoftRadius) {
+        for row in max(0, y - radius)...min(sample.height - 1, y + radius) {
+            for column in max(0, x - radius)...min(sample.width - 1, x + radius) {
                 let index = row * sample.width + column
                 if let rgb {
                     sum += SIMD3<Float>(Float(rgb[index * 3]), Float(rgb[index * 3 + 1]), Float(rgb[index * 3 + 2]))

@@ -48,6 +48,51 @@ final class LiveAreaAndHeadroomTests: XCTestCase {
         XCTAssertEqual(CaptureCoordinator.wallHullArea(walls), 10.5, accuracy: 0.001)
     }
 
+    func testAnLShapedRoomWithGapsAtTheCornersStillGivesItsRealArea() throws {
+        let walls: [(SIMD2<Double>, SIMD2<Double>)] = [
+            (SIMD2(-1.62, -1.35), SIMD2(2.73, -1.93)),
+            (SIMD2(-1.25, 1.44), SIMD2(-1.62, -1.35)),
+            (SIMD2(1.29, 1.11), SIMD2(-1.25, 1.44)),
+            (SIMD2(2.98, -0.05), SIMD2(1.62, 0.18)),
+            (SIMD2(2.73, -1.93), SIMD2(2.98, -0.05)),
+            (SIMD2(1.17, 0.62), SIMD2(1.29, 1.11))
+        ]
+        XCTAssertNil(CaptureCoordinator.wallLoopArea(walls))
+        let area = try XCTUnwrap(CaptureCoordinator.wallCornerArea(walls))
+        XCTAssertEqual(area, 10.69, accuracy: 0.3)
+        XCTAssertLessThan(area, CaptureCoordinator.wallHullArea(walls))
+    }
+
+    func testWallsWithAGapAtOneCornerMeetWhereTheirLinesCross() throws {
+        let walls: [(SIMD2<Double>, SIMD2<Double>)] = [
+            (SIMD2(0, 0), SIMD2(4.6, 0)),
+            (SIMD2(5, 0.3), SIMD2(5, 3)),
+            (SIMD2(5, 3), SIMD2(0, 3)),
+            (SIMD2(0, 3), SIMD2(0, 0))
+        ]
+        XCTAssertEqual(try XCTUnwrap(CaptureCoordinator.wallCornerArea(walls)), 15, accuracy: 0.01)
+    }
+
+    func testOpenWallsGiveNoCornerArea() {
+        let walls: [(SIMD2<Double>, SIMD2<Double>)] = [
+            (SIMD2(0, 0), SIMD2(4, 0)),
+            (SIMD2(4, 0), SIMD2(4, 3)),
+            (SIMD2(4, 3), SIMD2(1, 3))
+        ]
+        XCTAssertNil(CaptureCoordinator.wallCornerArea(walls))
+    }
+
+    func testTheLiveAreaUsesTheFloorBoxOnlyWhenNothingElseIsThere() {
+        XCTAssertEqual(CaptureCoordinator.liveArea(loop: 10.7, corners: 10.8, floorShape: 11, hull: 11.5, floorBox: 12.7).source, .wallLoop)
+        XCTAssertEqual(CaptureCoordinator.liveArea(loop: nil, corners: 10.7, floorShape: 11, hull: 11.5, floorBox: 12.7).source, .wallCorners)
+        XCTAssertEqual(CaptureCoordinator.liveArea(loop: nil, corners: nil, floorShape: 11, hull: 11.5, floorBox: 12.7).source, .floorShape)
+        let hull = CaptureCoordinator.liveArea(loop: nil, corners: nil, floorShape: 0, hull: 11.5, floorBox: 12.7)
+        XCTAssertEqual(hull.source, .wallHull)
+        XCTAssertEqual(hull.area, 11.5, accuracy: 0.001)
+        XCTAssertEqual(CaptureCoordinator.liveArea(loop: nil, corners: nil, floorShape: 0, hull: 0, floorBox: 12.7).source, .floorBox)
+        XCTAssertEqual(CaptureCoordinator.liveArea(loop: nil, corners: nil, floorShape: 0, hull: 0, floorBox: 0).source, CaptureLiveStats.AreaSource.none)
+    }
+
     func testNoWallsGiveNoHullArea() {
         XCTAssertEqual(CaptureCoordinator.wallHullArea([]), 0)
     }

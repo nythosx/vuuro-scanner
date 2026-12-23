@@ -202,6 +202,13 @@ enum MeshPhotoLoad: Equatable {
         case .light: return "light"
         }
     }
+
+    var levelsByViews: Bool {
+        switch self {
+        case .full: return true
+        case .light: return false
+        }
+    }
 }
 
 enum MeshViewHeat {

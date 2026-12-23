@@ -12,8 +12,18 @@ struct CaptureLiveStats: Equatable {
     var doors: Int = 0
     var windows: Int = 0
     var openings: Int = 0
+    var areaSource: AreaSource = .none
 
     static let empty = CaptureLiveStats(walls: 0, areaM2: 0, heightM: nil)
+
+    enum AreaSource: String, Equatable {
+        case wallLoop = "closed wall loop"
+        case wallCorners = "wall corners joined"
+        case floorShape = "floor outline"
+        case wallHull = "outer wall ends"
+        case floorBox = "floor box"
+        case none = "none"
+    }
 
     enum MissingOpenings: Equatable {
         case doorsAndWindows
@@ -351,11 +361,72 @@ final class CaptureCoordinator: NSObject, ObservableObject {
 
     nonisolated static func computeStats(_ room: CapturedRoom) -> CaptureLiveStats {
         let walls = room.walls.count
-        let floorsArea = computeLiveAreaFromFloors(room)
         let segments = wallSegments(room)
-        let area = wallLoopArea(segments) ?? (floorsArea > 0 ? floorsArea : wallHullArea(segments))
+        let floors = computeLiveAreaFromFloors(room)
+        let pick = liveArea(loop: wallLoopArea(segments), corners: wallCornerArea(segments), floorShape: floors.shape, hull: wallHullArea(segments), floorBox: floors.box)
         let height = room.walls.map { Double($0.dimensions.y) }.max()
-        return CaptureLiveStats(walls: walls, areaM2: area, heightM: height, doors: room.doors.count, windows: room.windows.count, openings: room.openings.count)
+        return CaptureLiveStats(walls: walls, areaM2: pick.area, heightM: height, doors: room.doors.count, windows: room.windows.count, openings: room.openings.count, areaSource: pick.source)
+    }
+
+    nonisolated static func liveArea(loop: Double?, corners: Double?, floorShape: Double, hull: Double, floorBox: Double) -> (area: Double, source: CaptureLiveStats.AreaSource) {
+        if let loop { return (loop, .wallLoop) }
+        if let corners { return (corners, .wallCorners) }
+        if floorShape > 0 { return (floorShape, .floorShape) }
+        if hull > 0 { return (hull, .wallHull) }
+        if floorBox > 0 { return (floorBox, .floorBox) }
+        return (0, .none)
+    }
+
+    nonisolated static func wallCornerArea(_ segments: [(SIMD2<Double>, SIMD2<Double>)], joinToleranceM: Double = 0.8) -> Double? {
+        guard segments.count >= 3 else { return nil }
+        let lengths = segments.map { simd_distance($0.0, $0.1) }
+        guard let first = lengths.indices.max(by: { lengths[$0] < lengths[$1] }) else { return nil }
+        var used = Array(repeating: false, count: segments.count)
+        used[first] = true
+        var walls = [segments[first]]
+        while let last = walls.last {
+            if walls.count >= 3, simd_distance(last.1, walls[0].0) < joinToleranceM { break }
+            var best: (distance: Double, index: Int, wall: (SIMD2<Double>, SIMD2<Double>))?
+            for index in segments.indices where !used[index] {
+                for wall in [(segments[index].0, segments[index].1), (segments[index].1, segments[index].0)] {
+                    let distance = simd_distance(last.1, wall.0)
+                    if distance < joinToleranceM, distance < (best?.distance ?? .infinity) {
+                        best = (distance, index, wall)
+                    }
+                }
+            }
+            guard let best else { return nil }
+            used[best.index] = true
+            walls.append(best.wall)
+        }
+        guard walls.count >= 3, let close = walls.last, simd_distance(close.1, walls[0].0) < joinToleranceM else { return nil }
+        let corners = walls.indices.map { index -> SIMD2<Double> in
+            let before = walls[(index + walls.count - 1) % walls.count]
+            let after = walls[index]
+            let gapMiddle = (before.1 + after.0) / 2
+            guard let meet = lineMeet(before, after), simd_distance(meet, before.1) < joinToleranceM, simd_distance(meet, after.0) < joinToleranceM else { return gapMiddle }
+            return meet
+        }
+        guard !selfCrossing(corners) else { return nil }
+        var twice = 0.0
+        for index in corners.indices {
+            let a = corners[index]
+            let b = corners[(index + 1) % corners.count]
+            twice += a.x * b.y - b.x * a.y
+        }
+        let area = abs(twice) / 2
+        return area > 0.25 ? area : nil
+    }
+
+    nonisolated static func lineMeet(_ first: (SIMD2<Double>, SIMD2<Double>), _ second: (SIMD2<Double>, SIMD2<Double>)) -> SIMD2<Double>? {
+        let d1 = first.1 - first.0
+        let d2 = second.1 - second.0
+        let denominator = d1.x * d2.y - d1.y * d2.x
+        let scale = simd_length(d1) * simd_length(d2)
+        guard scale > 0, abs(denominator) / scale > 0.2 else { return nil }
+        let offset = second.0 - first.0
+        let t = (offset.x * d2.y - offset.y * d2.x) / denominator
+        return first.0 + d1 * t
     }
 
     nonisolated private static func wallSegments(_ room: CapturedRoom) -> [(SIMD2<Double>, SIMD2<Double>)] {
@@ -425,15 +496,13 @@ final class CaptureCoordinator: NSObject, ObservableObject {
         return false
     }
 
-    nonisolated private static func computeLiveAreaFromFloors(_ room: CapturedRoom) -> Double {
-        guard !room.floors.isEmpty else { return 0 }
+    nonisolated private static func computeLiveAreaFromFloors(_ room: CapturedRoom) -> (shape: Double, box: Double) {
+        guard !room.floors.isEmpty else { return (0, 0) }
 
+        let box = room.floors.reduce(0.0) { $0 + max(Double($1.dimensions.x), 0) * max(Double($1.dimensions.y), 0) }
+        guard room.floors.allSatisfy({ $0.polygonCorners.count >= 3 }) else { return (0, box) }
         var total = 0.0
         for floor in room.floors {
-            guard floor.polygonCorners.count >= 3 else {
-                total += max(Double(floor.dimensions.x), 0) * max(Double(floor.dimensions.y), 0)
-                continue
-            }
             let worldCorners = floor.polygonCorners.map { corner -> (x: Double, z: Double) in
                 let world = floor.transform * simd_float4(corner, 1)
                 return (Double(world.x), Double(world.z))
@@ -446,7 +515,7 @@ final class CaptureCoordinator: NSObject, ObservableObject {
             }
             total += abs(area) / 2.0
         }
-        return total
+        return (total, box)
     }
 
     nonisolated static func wallHullArea(_ segments: [(SIMD2<Double>, SIMD2<Double>)]) -> Double {
