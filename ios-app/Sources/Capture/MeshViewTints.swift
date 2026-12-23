@@ -186,7 +186,7 @@ enum MeshViewTints {
     }
 
     static func solve(count: Int, start: [SIMD3<Float>], rhs: [SIMD3<Float>], isCancelled: () -> Bool, times: ([SIMD3<Float>]) -> [SIMD3<Float>]) -> [SIMD3<Float>] {
-        func dot(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> SIMD3<Float> {
+        func sums(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> SIMD3<Float> {
             var total = SIMD3<Float>(repeating: 0)
             for index in a.indices {
                 total += a[index] * b[index]
@@ -202,23 +202,24 @@ enum MeshViewTints {
         for node in 0..<count {
             r[node] = rhs[node] - first[node]
         }
-        let goal = dot(rhs, rhs) * (solveTolerance * solveTolerance)
-        var rr = dot(r, r)
+        let goal = sums(rhs, rhs) * (solveTolerance * solveTolerance)
+        var rr = sums(r, r)
+        let allDone = SIMDMask<SIMD3<Float>.MaskStorage>(repeating: true)
         var done = rr .<= goal
-        if done == SIMDMask(repeating: true) { return x }
+        if done == allDone { return x }
         var p = r
         for round in 0..<solveRounds {
             if round % 20 == 0, isCancelled() { break }
             let ap = times(p)
-            var alpha = divide(rr, dot(p, ap))
+            var alpha = divide(rr, sums(p, ap))
             alpha.replace(with: SIMD3<Float>(repeating: 0), where: done)
             for node in 0..<count {
                 x[node] += alpha * p[node]
                 r[node] -= alpha * ap[node]
             }
-            let next = dot(r, r)
+            let next = sums(r, r)
             done = done .| (next .<= goal)
-            if done == SIMDMask(repeating: true) { break }
+            if done == allDone { break }
             let beta = divide(next, rr)
             for node in 0..<count {
                 p[node] = r[node] + beta * p[node]
