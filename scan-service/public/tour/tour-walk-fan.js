@@ -36,4 +36,11 @@ function walkFloorY(photoY, planY, standY, step) {
   return null;
 }
 
-export { walkFreeDistance, fanAngle, nearestRow, walkFloorY };
+function clearancePush(want, behind, margin) {
+  if (behind === null || behind === undefined) {
+    return want;
+  }
+  return Math.min(want, Math.max(0, behind - margin));
+}
+
+export { walkFreeDistance, fanAngle, nearestRow, walkFloorY, clearancePush };

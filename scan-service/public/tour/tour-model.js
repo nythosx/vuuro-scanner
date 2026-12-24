@@ -3,7 +3,7 @@ import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { KTX2Loader } from './vendor/three/KTX2Loader.js';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import * as LiveRoute from './tour-live-route.js';
-import { walkFreeDistance, nearestRow, walkFloorY } from './tour-walk-fan.js';
+import { walkFreeDistance, nearestRow, walkFloorY, clearancePush } from './tour-walk-fan.js';
 import { matchRoomMarks } from './tour-room-labels.js';
 import { storeyLevels, levelBounds, levelOf, levelNames } from './tour-model-levels.js';
 
@@ -71,6 +71,7 @@ var WALK_FAN_RAYS = 3;
 var WALK_FAN_EDGE = 1.5;
 var WALK_HINT_MS = 6000;
 var WALK_KNEE_M = 0.5;
+var WALK_BACK_MARGIN_M = 0.05;
 var FLIGHT_BASE_MS = 1500;
 var FLIGHT_MS_PER_M = 220;
 var FLIGHT_MAX_MS = 3600;
@@ -1708,23 +1709,51 @@ Viewer.prototype.floorNear = function (point) {
   return hit && hit.normal.y >= FLOOR_NORMAL_Y ? hit.point : null;
 };
 
+Viewer.prototype.nearestWall = function (pos, dir, far) {
+  var hit = this.gpuRay(pos, dir, far, false);
+  var wall = this.planRay(pos, dir, far, false);
+  if (wall && (!hit || wall.distance < hit.distance)) {
+    hit = wall;
+  }
+  return hit ? hit.distance : null;
+};
+
+Viewer.prototype.floorUnder = function (eye, standY) {
+  var down = new THREE.Vector3(0, -1, 0);
+  var far = WALK_EYE_M + STAND_STEP_M;
+  if (this.planScene && this.layer === 'scan') {
+    var plan = this.planRay(eye, down, far, true);
+    return !!plan && Math.abs(plan.point.y - standY) <= STAND_STEP_M;
+  }
+  var hit = this.gpuRay(eye, down, far, true);
+  return !!hit && hit.normal && hit.normal.y >= FLOOR_NORMAL_Y && Math.abs(hit.point.y - standY) <= STAND_STEP_M;
+};
+
 Viewer.prototype.clearance = function (floorPoint) {
   var pos = new THREE.Vector3(floorPoint.x, floorPoint.y + WALK_EYE_M, floorPoint.z);
   var dir = new THREE.Vector3();
+  var back = new THREE.Vector3();
+  var next = new THREE.Vector3();
   for (var pass = 0; pass < 2; pass++) {
     var moved = false;
     for (var i = 0; i < 8; i++) {
       var angle = i * Math.PI / 4;
       dir.set(Math.cos(angle), 0, Math.sin(angle));
-      var hit = this.gpuRay(pos, dir, WALK_GAP_M, false);
-      var wall = this.planRay(pos, dir, WALK_GAP_M, false);
-      if (wall && (!hit || wall.distance < hit.distance)) {
-        hit = wall;
+      var gap = this.nearestWall(pos, dir, WALK_GAP_M);
+      if (gap === null || gap >= WALK_GAP_M) {
+        continue;
       }
-      if (hit && hit.distance < WALK_GAP_M) {
-        pos.addScaledVector(dir, -(WALK_GAP_M - hit.distance));
-        moved = true;
+      back.copy(dir).negate();
+      var push = clearancePush(WALK_GAP_M - gap, this.nearestWall(pos, back, WALK_GAP_M + WALK_BACK_MARGIN_M), WALK_BACK_MARGIN_M);
+      if (push <= 1e-4) {
+        continue;
       }
+      next.copy(pos).addScaledVector(dir, -push);
+      if (!this.floorUnder(next, floorPoint.y)) {
+        continue;
+      }
+      pos.copy(next);
+      moved = true;
     }
     if (!moved) {
       break;
@@ -2712,6 +2741,49 @@ Viewer.prototype.resize = function () {
   }
 };
 
+Viewer.prototype.swapPhotos = function (fromGltf, toGltf) {
+  var self = this;
+  return Promise.all([fromGltf.parser.getDependencies('texture'), toGltf.parser.getDependencies('texture')]).then(function (lists) {
+    var from = lists[0];
+    var to = lists[1];
+    if (self.disposed || from.length !== to.length) {
+      disposeGltf(toGltf);
+      return false;
+    }
+    var swaps = new Map();
+    from.forEach(function (texture, index) {
+      if (texture && to[index]) {
+        swaps.set(texture, to[index]);
+      }
+    });
+    var materials = new Set();
+    self.parts.forEach(function (part) {
+      materials.add(part.photo);
+    });
+    self.root.traverse(function (object) {
+      if (object.isMesh) {
+        [].concat(object.material || []).forEach(function (material) { materials.add(material); });
+      }
+    });
+    materials.forEach(function (material) {
+      var next = material && material.map ? swaps.get(material.map) : null;
+      if (next) {
+        material.map = next;
+        material.needsUpdate = true;
+      }
+    });
+    swaps.forEach(function (next, old) {
+      old.dispose();
+    });
+    toGltf.scene.traverse(function (object) {
+      if (object.isMesh) {
+        object.geometry.dispose();
+      }
+    });
+    return true;
+  });
+};
+
 Viewer.prototype.dispose = function () {
   this.disposed = true;
   this.live = null;
@@ -3235,11 +3307,17 @@ function render(viewport, model, buildUrl, rooms, options) {
     return;
   }
   var loading = loadingStatus(viewport, t('loading_3d'));
-  var token = {};
-  active = { dispose: function () { token.cancelled = true; } };
+  var token = { controller: typeof AbortController === 'function' ? new AbortController() : null };
+  var cancel = function () {
+    token.cancelled = true;
+    if (token.controller) {
+      token.controller.abort();
+    }
+  };
+  active = { dispose: cancel };
   var ktx2 = typeof model.ktx2_url === 'string' && isPhone() ? compressedLoader() : null;
-  var load = function (url, loader) {
-    return download(url, loading, token).then(function (buffer) {
+  var load = function (url, loader, progress) {
+    return download(url, progress || loading, token).then(function (buffer) {
       return new Promise(function (resolve, reject) {
         var gltfLoader = new GLTFLoader();
         var timer = null;
@@ -3257,30 +3335,88 @@ function render(viewport, model, buildUrl, rooms, options) {
       });
     });
   };
-  var loaded = ktx2
-    ? load(buildUrl(model.ktx2_url), ktx2).then(function (gltf) {
-      ktx2.dispose();
-      return gltf;
+  var loadFull = function (progress) {
+    return ktx2
+      ? load(buildUrl(model.ktx2_url), ktx2, progress).then(function (gltf) {
+        ktx2.dispose();
+        return gltf;
+      }, function () {
+        ktx2.dispose();
+        return token.cancelled ? Promise.reject(new Error('cancelled')) : load(buildUrl(model.url), null, progress);
+      })
+      : load(buildUrl(model.url), null, progress);
+  };
+  var planLoader = typeof model.plan_url === 'string' ? function () { return load(buildUrl(model.plan_url), null); } : null;
+  var show = function (gltf) {
+    fitTextures(gltf.scene, textureBudget());
+    active = new Viewer(viewport, gltf, caption(model), rooms, planLoader, false, Object.assign({}, options || {}, { buildUrl: buildUrl }));
+    return active;
+  };
+  var fullFirst = function () {
+    loadFull(null)
+      .then(function (gltf) {
+        if (token.cancelled) {
+          return;
+        }
+        show(gltf);
+      })
+      .catch(function (err) {
+        if (token.cancelled) {
+          return;
+        }
+        status(viewport, t('model_load_failed', { reason: err && err.message ? err.message : 'unknown error' }), true);
+      });
+  };
+  if (typeof model.lite_url !== 'string') {
+    fullFirst();
+    return;
+  }
+  load(buildUrl(model.lite_url), null)
+    .then(function (liteGltf) {
+      if (token.cancelled) {
+        return;
+      }
+      var viewer = show(liteGltf);
+      var closeViewer = viewer.dispose;
+      viewer.dispose = function () {
+        cancel();
+        closeViewer.call(viewer);
+      };
+      loadFull({ textContent: '' })
+        .then(function (fullGltf) {
+          if (token.cancelled || active !== viewer || viewer.disposed) {
+            disposeGltf(fullGltf);
+            return;
+          }
+          fitTextures(fullGltf.scene, textureBudget());
+          return viewer.swapPhotos(liteGltf, fullGltf);
+        })
+        .catch(function (err) {
+          if (!token.cancelled) {
+            console.warn('The sharp photos of the 3D scan did not load, the light photos stay:', err && err.message ? err.message : err);
+          }
+        });
     }, function () {
-      ktx2.dispose();
-      return token.cancelled ? Promise.reject(new Error('cancelled')) : load(buildUrl(model.url), null);
-    })
-    : load(buildUrl(model.url), null);
-  loaded
-    .then(function (gltf) {
       if (token.cancelled) {
         return;
       }
-      fitTextures(gltf.scene, textureBudget());
-      var planLoader = typeof model.plan_url === 'string' ? function () { return load(buildUrl(model.plan_url), null); } : null;
-      active = new Viewer(viewport, gltf, caption(model), rooms, planLoader, false, Object.assign({}, options || {}, { buildUrl: buildUrl }));
-    })
-    .catch(function (err) {
-      if (token.cancelled) {
-        return;
-      }
-      status(viewport, t('model_load_failed', { reason: err && err.message ? err.message : 'unknown error' }), true);
+      fullFirst();
     });
+}
+
+function disposeGltf(gltf) {
+  gltf.scene.traverse(function (object) {
+    if (!object.isMesh) {
+      return;
+    }
+    object.geometry.dispose();
+    [].concat(object.material || []).forEach(function (material) {
+      if (material.map) {
+        material.map.dispose();
+      }
+      material.dispose();
+    });
+  });
 }
 
 function renderPlan(viewport, planUrl, buildUrl, rooms, options) {
@@ -3313,7 +3449,7 @@ function renderPlan(viewport, planUrl, buildUrl, rooms, options) {
 }
 
 function download(url, loading, token) {
-  return fetch(url, { credentials: 'omit' })
+  return fetch(url, { credentials: 'omit', signal: token.controller ? token.controller.signal : undefined })
     .then(function (res) {
       if (!res.ok) {
         throw new Error('HTTP ' + res.status);

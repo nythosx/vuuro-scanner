@@ -1,4 +1,4 @@
-import { walkFreeDistance, fanAngle, nearestRow, walkFloorY } from '../../public/tour/tour-walk-fan.js';
+import { walkFreeDistance, fanAngle, nearestRow, walkFloorY, clearancePush } from '../../public/tour/tour-walk-fan.js';
 
 var failures = [];
 function check(label, pass, detail) {
@@ -28,6 +28,9 @@ check('the nearer of the photo model and the plan wins', JSON.stringify(nearestR
 check('a floor of the photo model within a step is used', walkFloorY(0.1, 0, 0, 0.35) === 0.1);
 check('a photo model surface out of step stops the walk, even with a plan floor', walkFloorY(0.75, 0, 0, 0.35) === null);
 check('a hole in the photo floor walks on the plan floor', walkFloorY(null, 0.02, 0, 0.35) === 0.02);
+check('the gap push is kept when nothing is behind', clearancePush(0.5, null, 0.05) === 0.5);
+check('the gap push stops short of a wall behind', Math.abs(clearancePush(0.5, 0.3, 0.05) - 0.25) < 1e-9);
+check('a wall right behind gives no push', clearancePush(0.5, 0.02, 0.05) === 0);
 check('no floor at all stops the walk', walkFloorY(null, null, 0, 0.35) === null);
 check('a plan floor out of step stops the walk', walkFloorY(null, -1.2, 0, 0.35) === null);
 

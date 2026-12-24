@@ -50,6 +50,11 @@ struct MeshViewer: View {
     @State private var sentModelURL: URL?
     @State private var orbitCamera = DollhouseCamera()
     @State private var wallHider = FacingWallHider()
+    @State private var walk = MeshWalkController()
+    @State private var walking = false
+    @State private var ceilingBeforeWalk = false
+    @State private var walkFullScreen = false
+    @State private var maskBeforeWalk: UIInterfaceOrientationMask?
     @State private var fillingHoles = false
     @State private var fillProgress: Double = 0
     @State private var holeFillNote: String?
@@ -79,13 +84,14 @@ struct MeshViewer: View {
                     boundsMin: built.boundsMin,
                     boundsMax: built.boundsMax,
                     background: mode == .wireframe ? .black : UIColor(white: 0.93, alpha: 1),
-                    interactive: frameIndex == nil,
+                    interactive: frameIndex == nil && !walking,
                     camera: orbitCamera,
-                    wallHider: wallHider
+                    wallHider: wallHider,
+                    walk: walk
                 )
-                .ignoresSafeArea(edges: .bottom)
+                .ignoresSafeArea(edges: walkFullScreen ? .all : .bottom)
                 .overlay(alignment: .topTrailing) {
-                    if frameIndex == nil, !isLoading {
+                    if frameIndex == nil, !isLoading, !walking {
                         Button {
                             orbitCamera.fitAll()
                         } label: {
@@ -102,7 +108,7 @@ struct MeshViewer: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if !hintSeen, frameIndex == nil, !isLoading {
+                    if !hintSeen, frameIndex == nil, !isLoading, !walking {
                         firstHint
                     }
                 }
@@ -111,6 +117,9 @@ struct MeshViewer: View {
             }
             if frameIndex != nil, showPhoto {
                 photoLayer
+            }
+            if walking, walkFullScreen {
+                walkChrome
             }
             if fillingHoles {
                 ProgressView(value: fillProgress) {
@@ -181,42 +190,46 @@ struct MeshViewer: View {
             }
         }
         .safeAreaInset(edge: .top) {
-            Picker("Mode", selection: $mode) {
-                ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .disabled(isLoading || texturing || frameIndex != nil)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(Color(white: 0.11))
-            .environment(\.colorScheme, .dark)
-            .overlay(alignment: .bottom) {
-                VStack(spacing: 0) {
-                    Toggle("Show ceiling", isOn: $showCeiling)
-                        .font(.system(size: 15))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 6)
-                        .background(Color(white: 0.11))
-                        .accessibilityIdentifier("meshViewer.showCeiling")
-                    if hasFilledFloor {
-                        Toggle("Show floor filled where the camera did not see", isOn: $showFilledFloor)
+            if !walkFullScreen {
+                Picker("Mode", selection: $mode) {
+                    ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(isLoading || texturing || frameIndex != nil)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color(white: 0.11))
+                .environment(\.colorScheme, .dark)
+                .overlay(alignment: .bottom) {
+                    VStack(spacing: 0) {
+                        Toggle("Show ceiling", isOn: $showCeiling)
                             .font(.system(size: 15))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
                             .background(Color(white: 0.11))
+                            .accessibilityIdentifier("meshViewer.showCeiling")
+                        if hasFilledFloor {
+                            Toggle("Show floor filled where the camera did not see", isOn: $showFilledFloor)
+                                .font(.system(size: 15))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 6)
+                                .background(Color(white: 0.11))
+                        }
                     }
+                    .environment(\.colorScheme, .dark)
+                    .offset(y: hasFilledFloor ? 80 : 40)
                 }
-                .environment(\.colorScheme, .dark)
-                .offset(y: hasFilledFloor ? 80 : 40)
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if built != nil {
+            if built != nil, !walkFullScreen {
                 pathControls
             }
         }
+        .toolbar(walkFullScreen ? .hidden : .visible, for: .navigationBar)
+        .statusBarHidden(walkFullScreen)
         .navigationTitle((built?.triangles ?? 0) > 0 ? "\(LiDARProofView.count(built?.triangles ?? 0)) triangles" : "3D mesh")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -316,9 +329,57 @@ struct MeshViewer: View {
             }
         }
         .onDisappear {
+            if walking {
+                walk.end()
+                walking = false
+                walkFullScreen = false
+                restoreOrientation()
+            }
             if let screenBefore {
                 CrashWatch.shared.screen(screenBefore)
             }
+        }
+    }
+
+    private var walkChrome: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button {
+                    leaveWalk()
+                } label: {
+                    Label("Exit walk", systemImage: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("meshViewer.walkExit")
+                Spacer()
+                Button {
+                    setWalkFullScreen(false)
+                } label: {
+                    Label("Minimize", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .font(.system(size: 15, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("meshViewer.walkMinimize")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            Spacer()
+            Text(Self.walkHint)
+                .font(.system(size: 13))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+                .allowsHitTesting(false)
         }
     }
 
@@ -457,15 +518,51 @@ struct MeshViewer: View {
                 Toggle("Show the photo of this frame", isOn: $showPhoto)
                     .font(.system(size: 15))
                     .foregroundStyle(.white)
-            } else if !walkOrder.isEmpty {
+            } else if walking {
+                Text(Self.walkHint)
+                    .font(.system(size: 15))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("meshViewer.walkHint")
                 Button {
-                    enterPath()
+                    setWalkFullScreen(true)
                 } label: {
-                    Label("Walk the capture path (\(walkOrder.count) frames)", systemImage: "figure.walk")
+                    Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityIdentifier("meshViewer.walkFullScreen")
+                Button {
+                    leaveWalk()
+                } label: {
+                    Label("Back to the overview", systemImage: "arrow.left")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+                .accessibilityIdentifier("meshViewer.leaveWalk")
+            } else {
+                Button {
+                    enterWalk()
+                } label: {
+                    Label("Walk inside", systemImage: "figure.walk.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(isLoading)
+                .accessibilityIdentifier("meshViewer.enterWalk")
+                if !walkOrder.isEmpty {
+                    Button {
+                        enterPath()
+                    } label: {
+                        Label("Walk the capture path (\(walkOrder.count) frames)", systemImage: "figure.walk")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -577,8 +674,69 @@ struct MeshViewer: View {
             .padding()
     }
 
+    static let walkHint = "Tap the floor to walk there. Tap a wall to walk up to it. Drag to look around and pinch to zoom."
+
+    private func enterWalk() {
+        guard let built, frameIndex == nil, !walking else { return }
+        orbitPose = built.cameraNode.simdTransform
+        ceilingBeforeWalk = showCeiling
+        walking = true
+        showCeiling = true
+        applyMode()
+        let loaded = DepthMeshFusion.loadBoxes(captureURL: captureURL)
+        if loaded.unreadable {
+            DiagnosticsLog.shared.record("Mesh viewer: the RoomPlan layout of this capture could not be read, so the walk uses the mesh only", category: .error)
+        }
+        let plan = MeshWalkPlan(boxes: loaded.boxes)
+        let center = SIMD3<Float>(Float(built.center.x), Float(built.center.y), Float(built.center.z))
+        guard walk.begin(plan: plan, orbitTarget: orbitCamera.currentPose.target, center: center, boundsMin: built.boundsMin, boundsMax: built.boundsMax) else {
+            walking = false
+            showCeiling = ceilingBeforeWalk
+            applyMode()
+            DiagnosticsLog.shared.record("Mesh viewer: walk inside did not start because the 3D view was not ready", category: .error)
+            return
+        }
+        CrashWatch.shared.screen("3D mesh, walk inside")
+        DiagnosticsLog.shared.record("Mesh viewer: walk inside started on the \(plan.isEmpty ? "mesh, no RoomPlan layout" : "RoomPlan layout, \(plan.floors.count) floors and \(plan.walls.count) wall pieces")", category: .state)
+        setWalkFullScreen(true)
+    }
+
+    private func setWalkFullScreen(_ full: Bool) {
+        guard walking, walkFullScreen != full else { return }
+        walkFullScreen = full
+        if full {
+            if maskBeforeWalk == nil {
+                maskBeforeWalk = OrientationLock.mask
+            }
+            OrientationLock.set(.allButUpsideDown)
+        } else {
+            restoreOrientation()
+        }
+    }
+
+    private func restoreOrientation() {
+        guard let mask = maskBeforeWalk else { return }
+        maskBeforeWalk = nil
+        OrientationLock.set(mask)
+    }
+
+    private func leaveWalk() {
+        guard let built, walking else { return }
+        walk.end()
+        walking = false
+        walkFullScreen = false
+        restoreOrientation()
+        showCeiling = ceilingBeforeWalk
+        if let orbitPose {
+            built.cameraNode.simdTransform = orbitPose
+        }
+        built.cameraNode.camera?.fieldOfView = MeshSceneBuilder.orbitFieldOfView
+        CrashWatch.shared.screen("3D mesh, \(mode.rawValue)")
+        applyMode()
+    }
+
     private func enterPath() {
-        guard let built, !frames.isEmpty, let first = walkOrder.first else { return }
+        guard let built, !walking, !frames.isEmpty, let first = walkOrder.first else { return }
         orbitPose = built.cameraNode.simdTransform
         showCeiling = true
         showPhoto = true
@@ -605,6 +763,7 @@ struct MeshViewer: View {
         guard let built else { return }
         MeshSceneBuilder.apply(mode, showCeiling: showCeiling, showFilledFloor: showFilledFloor, parts: built.parts)
         wallHider.setEnabled(mode == .photo && built.parts.contains { $0.photo != nil })
+        wallHider.setShowsAll(walking)
         wallHider.update(camera: built.cameraNode.simdWorldPosition)
     }
 
@@ -1011,7 +1170,7 @@ struct MeshViewer: View {
         let sources = output.photoSources
         let ceilingColour = output.ceilingColour
         let capture = captureURL.lastPathComponent
-        let pose = frameIndex == nil ? built.cameraNode.simdTransform : (orbitPose ?? built.cameraNode.simdTransform)
+        let pose = frameIndex == nil && !walking ? built.cameraNode.simdTransform : (orbitPose ?? built.cameraNode.simdTransform)
         let startView = LidarModelGlb.startView(cameraTransform: pose, lookingToward: SIMD3<Float>(Float(built.center.x), Float(built.center.y), Float(built.center.z)))
         let loadedBoxes = DepthMeshFusion.loadBoxes(captureURL: captureURL)
         if loadedBoxes.unreadable {
@@ -1445,6 +1604,7 @@ struct MeshSceneView: UIViewRepresentable {
     let interactive: Bool
     var camera: DollhouseCamera? = nil
     var wallHider: FacingWallHider? = nil
+    var walk: MeshWalkController? = nil
 
     final class Coordinator: NSObject, SCNSceneRendererDelegate {
         let camera: DollhouseCamera
@@ -1482,6 +1642,7 @@ struct MeshSceneView: UIViewRepresentable {
         context.coordinator.camera.followsNodePose = true
         context.coordinator.camera.attach(to: view, cameraNode: cameraNode, framing: framing)
         context.coordinator.camera.setGesturesEnabled(interactive, on: view)
+        walk?.attach(to: view, cameraNode: cameraNode)
         return view
     }
 
@@ -1499,6 +1660,7 @@ struct MeshSceneView: UIViewRepresentable {
             view.pointOfView = cameraNode
         }
         context.coordinator.camera.setGesturesEnabled(interactive, on: view)
+        walk?.attach(to: view, cameraNode: cameraNode)
         let size = view.bounds.size
         if interactive, size != context.coordinator.lastSize {
             context.coordinator.lastSize = size

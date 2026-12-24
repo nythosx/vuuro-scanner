@@ -341,6 +341,7 @@ function lidarModelInfo(string $sessionId): ?array
         'uploaded_at' => (string) ($meta['uploaded_at'] ?? ''),
         'triangles' => $meta['triangles'] ?? null,
         'photos' => $meta['photos'] ?? null,
+        'lite_url' => publicBaseUrl() . "/scan-sessions/{$sessionId}/export/lidar-model.lite.glb",
     ];
     $plan = lidarModelStore()->planPath($sessionId);
     if ($plan !== null) {
@@ -3604,17 +3605,30 @@ if ($method === 'DELETE' && preg_match('#^/scan-sessions/([^/]+)/lidar-model$#',
     return;
 }
 
-if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-model(\.ktx2)?\.glb$#', $path, $m)) {
+if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-model(\.ktx2|\.lite)?\.glb$#', $path, $m)) {
     $session = authorizeSession($repo, $m[1], 'export_lidar_model', true);
     if ($session === null) {
         return;
     }
-    if (rateLimited($repo, $session['id'] . ':' . clientIp() . ':export_lidar_model', 30, 300)) {
+    $variant = $m[2] ?? '';
+    $compressed = $variant === '.ktx2';
+    $lite = $variant === '.lite';
+    if (rateLimited($repo, $session['id'] . ':' . clientIp() . ':export_lidar_model' . ($lite ? '_lite' : ''), 30, 300)) {
         return;
     }
     $store = lidarModelStore();
-    $compressed = ($m[2] ?? '') === '.ktx2';
-    $modelPath = $compressed ? $store->ktx2Path($session['id']) : $store->modelPath($session['id']);
+    if ($lite && $store->modelPath($session['id']) !== null && $store->litePath($session['id']) === null) {
+        $previousLimit = ini_get('memory_limit');
+        if (is_string($previousLimit) && $previousLimit !== '-1' && ini_parse_quantity($previousLimit) < ini_parse_quantity(\VuuroScan\Export\LidarModelLite::MEMORY_LIMIT)) {
+            ini_set('memory_limit', \VuuroScan\Export\LidarModelLite::MEMORY_LIMIT);
+        }
+        $built = $store->buildLite($session['id']);
+        if (!$built['ok']) {
+            respondError(404, 'no_lidar_model_lite', 'The light version of this 3D scan model could not be made: ' . $built['message'] . '. Use the normal model instead.');
+            return;
+        }
+    }
+    $modelPath = $compressed ? $store->ktx2Path($session['id']) : ($lite ? $store->litePath($session['id']) : $store->modelPath($session['id']));
     if ($modelPath === null) {
         if ($compressed && $store->modelPath($session['id']) !== null) {
             respondError(404, 'no_lidar_model_ktx2', 'The compressed photos of this 3D scan model are not ready. Use the normal model instead.');
@@ -3624,7 +3638,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-model
         return;
     }
     $meta = $store->meta($session['id']) ?? [];
-    $modelEtag = '"' . (string) ($meta['sha256'] ?? md5_file($modelPath)) . ($compressed ? '-ktx2' : '') . '"';
+    $modelEtag = '"' . (string) ($meta['sha256'] ?? md5_file($modelPath)) . ($compressed ? '-ktx2' : ($lite ? '-lite' : '')) . '"';
     $clientEtag = $_SERVER['HTTP_IF_NONE_MATCH'] ?? '';
     if (is_string($clientEtag) && trim($clientEtag) === $modelEtag) {
         http_response_code(304);

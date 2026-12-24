@@ -18,6 +18,10 @@ final class LidarModelStore
     private const KTX2_PART = 'model-ktx2.part';
     private const KTX2_STATUS = 'model-ktx2.json';
     private const KTX2_LOCK = 'model-ktx2.lock';
+    private const LITE = 'model-lite.glb';
+    private const LITE_PART = 'model-lite.part';
+    private const LITE_STATUS = 'model-lite.json';
+    private const LITE_LOCK = 'model-lite.lock';
 
     public function __construct(private readonly string $root)
     {
@@ -231,7 +235,7 @@ final class LidarModelStore
                 @unlink($stale);
             }
         }
-        foreach ([self::KTX2, self::KTX2_PART, self::KTX2_STATUS] as $name) {
+        foreach ([self::KTX2, self::KTX2_PART, self::KTX2_STATUS, self::LITE, self::LITE_PART, self::LITE_STATUS] as $name) {
             $path = $this->dir($sessionId) . '/' . $name;
             if (is_file($path)) {
                 @unlink($path);
@@ -242,6 +246,74 @@ final class LidarModelStore
     private function writeKtx2Status(string $sessionId, array $status): void
     {
         file_put_contents($this->dir($sessionId) . '/' . self::KTX2_STATUS, json_encode($status, JSON_UNESCAPED_SLASHES), LOCK_EX);
+    }
+
+    public function litePath(string $sessionId): ?string
+    {
+        $path = $this->dir($sessionId) . '/' . self::LITE;
+        clearstatcache(true, $path);
+        return is_file($path) && $this->modelPath($sessionId) !== null ? $path : null;
+    }
+
+    public function liteStatus(string $sessionId): ?array
+    {
+        $raw = @file_get_contents($this->dir($sessionId) . '/' . self::LITE_STATUS);
+        $status = is_string($raw) ? json_decode($raw, true) : null;
+        return is_array($status) ? $status : null;
+    }
+
+    public function buildLite(string $sessionId, ?callable $shrink = null): array
+    {
+        $dir = $this->dir($sessionId);
+        $model = $this->modelPath($sessionId);
+        if ($model === null) {
+            return ['ok' => false, 'message' => 'no 3D model is stored for this session'];
+        }
+        $lock = @fopen($dir . '/' . self::LITE_LOCK, 'c');
+        if ($lock === false) {
+            return ['ok' => false, 'message' => 'the light model lock could not be opened'];
+        }
+        if (!flock($lock, LOCK_EX)) {
+            fclose($lock);
+            return ['ok' => false, 'message' => 'the light model lock could not be taken'];
+        }
+        $started = microtime(true);
+        $sha = hash_file('sha256', $model);
+        $previous = $this->liteStatus($sessionId);
+        if (($previous['source_sha256'] ?? '') === $sha && in_array($previous['state'] ?? '', ['done', 'failed'], true)) {
+            $done = ($previous['state'] ?? '') === 'done' && $this->litePath($sessionId) !== null;
+            flock($lock, LOCK_UN);
+            fclose($lock);
+            return $done
+                ? ['ok' => true, 'bytes' => (int) ($previous['bytes'] ?? 0), 'photos' => (int) ($previous['photos'] ?? 0), 'seconds' => 0.0]
+                : ['ok' => false, 'message' => (string) ($previous['message'] ?? 'the light model failed before')];
+        }
+        $glb = @file_get_contents($model);
+        $result = is_string($glb)
+            ? LidarModelLite::rewrite($glb, $shrink)
+            : ['ok' => false, 'message' => 'the stored 3D model could not be read'];
+        $modelBytes = is_string($glb) ? strlen($glb) : 0;
+        unset($glb);
+        if ($result['ok'] && strlen($result['data']) > $modelBytes * LidarModelLite::MAX_SHARE) {
+            $result = ['ok' => false, 'message' => 'the light model would not be much smaller than the full model'];
+        }
+        if ($result['ok'] && hash_file('sha256', $model) !== $sha) {
+            $result = ['ok' => false, 'message' => 'a newer 3D model arrived while making the light model'];
+        }
+        if ($result['ok']) {
+            $part = $dir . '/' . self::LITE_PART;
+            if (file_put_contents($part, $result['data'], LOCK_EX) !== strlen($result['data']) || !rename($part, $dir . '/' . self::LITE)) {
+                @unlink($part);
+                $result = ['ok' => false, 'message' => 'the light model could not be saved'];
+            }
+        }
+        $seconds = round(microtime(true) - $started, 1);
+        file_put_contents($dir . '/' . self::LITE_STATUS, json_encode($result['ok']
+            ? ['state' => 'done', 'source_sha256' => $sha, 'bytes' => strlen($result['data']), 'photos' => $result['images'], 'seconds' => $seconds, 'finished_at' => gmdate('c')]
+            : ['state' => 'failed', 'source_sha256' => $sha, 'message' => $result['message'], 'seconds' => $seconds, 'finished_at' => gmdate('c')], JSON_UNESCAPED_SLASHES), LOCK_EX);
+        flock($lock, LOCK_UN);
+        fclose($lock);
+        return $result['ok'] ? ['ok' => true, 'bytes' => strlen($result['data']), 'photos' => $result['images'], 'seconds' => $seconds] : ['ok' => false, 'message' => $result['message']];
     }
 
     public function deleteSession(string $sessionId): void

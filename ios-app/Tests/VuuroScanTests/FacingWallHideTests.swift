@@ -144,6 +144,16 @@ final class FacingWallHideTests: XCTestCase {
         XCTAssertTrue(node.isHidden)
         hider.update(camera: SIMD3(2, 2, 1.5))
         XCTAssertFalse(node.isHidden)
+        hider.setShowsAll(true)
+        hider.update(camera: SIMD3(2, 2, -5))
+        XCTAssertFalse(node.isHidden)
+        hider.setShowsAll(false)
+        hider.update(camera: SIMD3(2, 2, -5))
+        XCTAssertTrue(node.isHidden)
+        hider.setEnabled(false)
+        hider.setShowsAll(true)
+        hider.update(camera: SIMD3(2, 2, 1.5))
+        XCTAssertTrue(node.isHidden)
         hider.clear()
     }
 

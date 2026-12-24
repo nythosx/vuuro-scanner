@@ -209,6 +209,7 @@ final class FacingWallHider {
     private let lock = NSLock()
     private var entries: [(slabs: [FacingWallHide.Slab], node: SCNNode)] = []
     private var enabled = false
+    private var showsAll = false
 
     func set(_ list: [(slabs: [FacingWallHide.Slab], node: SCNNode)]) {
         lock.lock()
@@ -230,13 +231,20 @@ final class FacingWallHider {
         lock.unlock()
     }
 
+    func setShowsAll(_ all: Bool) {
+        lock.lock()
+        showsAll = all
+        lock.unlock()
+    }
+
     func update(camera: SIMD3<Float>) {
         lock.lock()
         let list = entries
         let on = enabled
+        let all = showsAll
         lock.unlock()
         for entry in list {
-            let hidden = !on || entry.slabs.contains { $0.faces(camera: camera) }
+            let hidden = !on || (!all && entry.slabs.contains { $0.faces(camera: camera) })
             if entry.node.isHidden != hidden {
                 entry.node.isHidden = hidden
             }
