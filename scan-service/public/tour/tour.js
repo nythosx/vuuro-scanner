@@ -96,7 +96,7 @@
     });
 
     setStatus(window.TourStrings.t('loading_tour'), false);
-    fetchTour();
+    fetchTour(0);
   }
 
   function readSessionId() {
@@ -189,22 +189,74 @@
     }
   }
 
-  function fetchTour() {
+  var TOUR_RETRY_DELAYS_MS = [1500, 4000];
+
+  function TourLoadError(message, retryable) {
+    this.message = message;
+    this.retryable = retryable;
+  }
+
+  function showLoadFailure(message) {
+    clearNode(els.viewport);
+    var box = document.createElement('div');
+    box.className = 'tour-status-box';
+    var text = document.createElement('p');
+    text.className = 'tour-status is-error';
+    text.textContent = message;
+    box.appendChild(text);
+    var again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'tour-status-retry';
+    again.textContent = window.TourStrings.t('try_again');
+    again.addEventListener('click', function () {
+      window.removeEventListener('online', retryWhenOnline);
+      setStatus(window.TourStrings.t('loading_tour'), false);
+      fetchTour(0);
+    });
+    box.appendChild(again);
+    els.viewport.appendChild(box);
+  }
+
+  function retryWhenOnline() {
+    window.removeEventListener('online', retryWhenOnline);
+    if (state.data) return;
+    setStatus(window.TourStrings.t('loading_tour'), false);
+    fetchTour(0);
+  }
+
+  function fetchTour(attempt) {
+    attempt = attempt || 0;
     fetch('/scan-sessions/' + encodeURIComponent(state.sessionId) + '/tour.json?lang=' + encodeURIComponent(window.TourStrings.lang), {
       headers: { 'X-Scan-Access-Token': state.token }
     })
       .then(function (response) {
         if (response.status === 401) {
-          throw new Error(window.TourStrings.t('link_expired'));
+          throw new TourLoadError(window.TourStrings.t('link_expired'), false);
         }
         if (!response.ok) {
-          throw new Error(window.TourStrings.t('server_http', { status: response.status }));
+          throw new TourLoadError(window.TourStrings.t('server_http', { status: response.status }), response.status === 429 || response.status >= 500);
         }
-        return response.json();
+        return response.json().catch(function () {
+          throw new TourLoadError(window.TourStrings.t('load_failed'), true);
+        });
+      }, function () {
+        throw new TourLoadError(window.TourStrings.t(navigator.onLine === false ? 'load_offline' : 'load_failed'), true);
       })
       .then(onLoaded)
       .catch(function (err) {
-        setStatus(err && err.message ? err.message : window.TourStrings.t('load_failed'), true);
+        var known = err instanceof TourLoadError;
+        if (known && err.retryable && attempt < TOUR_RETRY_DELAYS_MS.length) {
+          setTimeout(function () { fetchTour(attempt + 1); }, TOUR_RETRY_DELAYS_MS[attempt]);
+          return;
+        }
+        if (!known || !err.retryable) {
+          if (!known && window.console) console.error(err);
+          setStatus(err && err.message ? err.message : window.TourStrings.t('load_failed'), true);
+          return;
+        }
+        window.removeEventListener('online', retryWhenOnline);
+        window.addEventListener('online', retryWhenOnline);
+        showLoadFailure(err.message);
       });
   }
 
@@ -361,6 +413,7 @@
   }
 
   var GUIDED_TOUR_STEP_MS = 6000;
+  var MODEL_SCRIPT_WAIT_MS = 45000;
 
   function guidedTourPlaySvg() {
     return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>';
@@ -676,9 +729,21 @@
       return;
     }
     setStatus(window.TourStrings.t('loading_3d'), false);
+    waitForModelScript('dollhouse', function () {
+      window.TourModel.renderPlan(els.viewport, planUrl, withToken, state.data.rooms, viewerOptions());
+    });
+  }
+
+  function waitForModelScript(mode, run) {
+    var timer = window.setTimeout(function () {
+      if (!window.TourModel && state.mode === mode) {
+        setStatus(window.TourStrings.t('model_script_failed'), true);
+      }
+    }, MODEL_SCRIPT_WAIT_MS);
     window.addEventListener('tourmodelready', function () {
-      if (state.mode === 'dollhouse') {
-        window.TourModel.renderPlan(els.viewport, planUrl, withToken, state.data.rooms, viewerOptions());
+      window.clearTimeout(timer);
+      if (state.mode === mode) {
+        run();
       }
     }, { once: true });
   }
@@ -732,11 +797,9 @@
       return;
     }
     setStatus(window.TourStrings.t('loading_3d'), false);
-    window.addEventListener('tourmodelready', function () {
-      if (state.mode === 'model') {
-        window.TourModel.render(els.viewport, state.data.lidar_model, withToken, state.data.rooms, options);
-      }
-    }, { once: true });
+    waitForModelScript('model', function () {
+      window.TourModel.render(els.viewport, state.data.lidar_model, withToken, state.data.rooms, options);
+    });
   }
 
   function renderStandView() {

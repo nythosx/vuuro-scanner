@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 import photo_model
+import pose_resets
 import texture_capture
 
 MIN_COUNT = 8
@@ -87,8 +88,16 @@ def read_frames(zip_path):
                 "width": int(meta.get("image_width") or 0),
                 "height": int(meta.get("image_height") or 0),
             })
+        resets = []
+        if prefix + "capture.json" in names:
+            try:
+                resets = pose_resets.from_manifest(json.loads(archive.read(prefix + "capture.json")))
+            except ValueError:
+                resets = []
     frames.sort(key=lambda f: f["index"])
-    return texture_capture.steady_frames(frames)[0]
+    if resets:
+        frames = pose_resets.keyframes_after(frames, resets)[0]
+    return texture_capture.steady_frames(frames, pose_resets.restart_keyframes(resets))[0]
 
 
 def path_length(frames):

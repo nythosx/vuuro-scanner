@@ -57,9 +57,19 @@ enum MeshWalk {
         return min(max(degrees, fieldOfViewMin), fieldOfViewMax)
     }
 
+    static let portraitFieldOfViewMax: Float = 100
+
+    static func viewFieldOfView(_ degrees: Float, aspect: Float) -> Float {
+        let base = clampedFieldOfView(degrees)
+        guard aspect.isFinite, aspect > 0, aspect < 1 else { return base }
+        let wide = 2 * atan(tan(base * Float.pi / 360) / aspect) * 180 / Float.pi
+        return min(max(base, wide), max(base, portraitFieldOfViewMax))
+    }
+
     static func radiansPerPoint(fieldOfViewDeg: Float, viewHeight: Float) -> Float {
         let height: Float = max(viewHeight, 1)
-        return clampedFieldOfView(fieldOfViewDeg) * Float.pi / 180 / height
+        let degrees = fieldOfViewDeg.isFinite ? min(max(fieldOfViewDeg, fieldOfViewMin), max(fieldOfViewMax, portraitFieldOfViewMax)) : fieldOfViewDefault
+        return degrees * Float.pi / 180 / height
     }
 
     static func looked(_ pose: Pose, dragX: Float, dragY: Float, radiansPerPoint: Float) -> Pose {

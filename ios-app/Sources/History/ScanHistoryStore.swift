@@ -164,13 +164,45 @@ final class ScanHistoryStore {
         save(entries)
     }
 
+    private struct StoredEntry: Decodable {
+        let entry: Result<ScanHistoryEntry, Error>
+
+        init(from decoder: Decoder) throws {
+            do {
+                entry = .success(try ScanHistoryEntry(from: decoder))
+            } catch {
+                entry = .failure(error)
+            }
+        }
+    }
+
     private func readRedacted() -> [ScanHistoryEntry] {
         guard let data = defaults.data(forKey: key) else { return [] }
-        guard let entries = try? JSONDecoder().decode([ScanHistoryEntry].self, from: data) else {
+        let stored: [StoredEntry]
+        do {
+            stored = try JSONDecoder().decode([StoredEntry].self, from: data)
+        } catch {
             defaults.set(data, forKey: corruptedBackupKey)
             defaults.removeObject(forKey: key)
-            DiagnosticsLog.shared.record("Scan history blob failed to decode, backed up under \(corruptedBackupKey) and cleared", category: .error)
+            DiagnosticsLog.shared.record("Scan history blob failed to decode, backed up under \(corruptedBackupKey) and cleared: \(error.localizedDescription)", category: .error)
             return []
+        }
+        var entries: [ScanHistoryEntry] = []
+        var firstFailure: Error?
+        var dropped = 0
+        for item in stored {
+            switch item.entry {
+            case .success(let entry):
+                entries.append(entry)
+            case .failure(let error):
+                dropped += 1
+                if firstFailure == nil { firstFailure = error }
+            }
+        }
+        if dropped > 0 {
+            defaults.set(data, forKey: corruptedBackupKey)
+            save(entries)
+            DiagnosticsLog.shared.record("Scan history: \(dropped) of \(stored.count) scans could not be read and were left out, the rest are kept, the old list is backed up under \(corruptedBackupKey): \(firstFailure?.localizedDescription ?? "")", category: .error)
         }
         return entries
     }

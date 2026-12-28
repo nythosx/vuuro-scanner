@@ -49,7 +49,7 @@ final class MeshWalkController: NSObject {
             let floorY = meshFloorBelow(SIMD3<Float>(orbitTarget.x, boundsMax.y + 1, orbitTarget.z), drop: size.y + 2) ?? boundsMin.y
             stand = SIMD3<Float>(orbitTarget.x, floorY, orbitTarget.z)
         }
-        stand = MeshWalk.clearance(stand, allowed: { plan.isEmpty || plan.onFloor($0) }) { [weak self] origin, direction in
+        stand = MeshWalk.clearance(stand, allowed: { plan.allows($0) }) { [weak self] origin, direction in
             self?.wallDistance(from: origin, direction: direction, far: MeshWalk.wallGapM)
         }
         let yaw: Float
@@ -63,7 +63,7 @@ final class MeshWalkController: NSObject {
         }
         pose = MeshWalk.Pose(stand: stand, yaw: yaw, pitch: MeshWalk.startPitch)
         fieldOfView = MeshWalk.fieldOfViewDefault
-        cameraNode.camera?.fieldOfView = CGFloat(fieldOfView)
+        applyFieldOfView()
         ring.removeAllActions()
         ring.isHidden = true
         if ring.parent !== scene.rootNode {
@@ -90,6 +90,21 @@ final class MeshWalkController: NSObject {
         for recognizer in view?.gestureRecognizers ?? [] where recognizer.name == Self.gestureName {
             recognizer.isEnabled = enabled
         }
+    }
+
+    func viewportChanged() {
+        guard isActive else { return }
+        applyFieldOfView()
+    }
+
+    private var viewFieldOfView: Float {
+        guard let view, view.bounds.height > 0 else { return MeshWalk.clampedFieldOfView(fieldOfView) }
+        return MeshWalk.viewFieldOfView(fieldOfView, aspect: Float(view.bounds.width / view.bounds.height))
+    }
+
+    private func applyFieldOfView() {
+        cameraNode?.camera?.projectionDirection = .vertical
+        cameraNode?.camera?.fieldOfView = CGFloat(viewFieldOfView)
     }
 
     private func show(animated: Bool) {
@@ -151,7 +166,7 @@ final class MeshWalkController: NSObject {
             let dx = Float(translation.x - lastPan.x)
             let dy = Float(translation.y - lastPan.y)
             lastPan = translation
-            let rate = MeshWalk.radiansPerPoint(fieldOfViewDeg: fieldOfView, viewHeight: Float(view.bounds.height))
+            let rate = MeshWalk.radiansPerPoint(fieldOfViewDeg: viewFieldOfView, viewHeight: Float(view.bounds.height))
             pose = MeshWalk.looked(pose, dragX: dx, dragY: dy, radiansPerPoint: rate)
             show(animated: false)
         default:
@@ -160,7 +175,7 @@ final class MeshWalkController: NSObject {
     }
 
     @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
-        guard isActive, let cameraNode else { return }
+        guard isActive else { return }
         switch gesture.state {
         case .began:
             pinchStartFieldOfView = fieldOfView
@@ -168,7 +183,7 @@ final class MeshWalkController: NSObject {
             let scale = Float(gesture.scale)
             guard scale.isFinite, scale > 0.01 else { return }
             fieldOfView = MeshWalk.clampedFieldOfView(pinchStartFieldOfView / scale)
-            cameraNode.camera?.fieldOfView = CGFloat(fieldOfView)
+            applyFieldOfView()
         default:
             break
         }
@@ -193,9 +208,10 @@ final class MeshWalkController: NSObject {
             return
         }
         showRing(on: surface)
-        guard let stand = MeshWalk.stand(for: surface, standY: pose.stand.y, camera: origin, floorBelow: { [weak self] point in self?.floorBelow(point) }) else { return }
         let walkPlan = plan
-        pose.stand = MeshWalk.clearance(stand, allowed: { walkPlan.isEmpty || walkPlan.onFloor($0) }) { [weak self] from, toward in
+        guard let stand = MeshWalk.stand(for: surface, standY: pose.stand.y, camera: origin, floorBelow: { [weak self] point in self?.floorBelow(point) }),
+              walkPlan.allows(stand) else { return }
+        pose.stand = MeshWalk.clearance(stand, allowed: { walkPlan.allows($0) }) { [weak self] from, toward in
             self?.wallDistance(from: from, direction: toward, far: MeshWalk.wallGapM)
         }
         show(animated: true)

@@ -551,7 +551,7 @@ struct MeshViewer: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
-                .disabled(isLoading)
+                .disabled(isLoading || texturing || sending || sendingTest || exporting)
                 .accessibilityIdentifier("meshViewer.enterWalk")
                 if !walkOrder.isEmpty {
                     Button {
@@ -687,7 +687,10 @@ struct MeshViewer: View {
         if loaded.unreadable {
             DiagnosticsLog.shared.record("Mesh viewer: the RoomPlan layout of this capture could not be read, so the walk uses the mesh only", category: .error)
         }
-        let plan = MeshWalkPlan(boxes: loaded.boxes)
+        if !built.layoutTrusted {
+            DiagnosticsLog.shared.record("Mesh viewer: the RoomPlan layout could not be lined up with the mesh, so the walk uses the mesh only", category: .state)
+        }
+        let plan = built.layoutTrusted ? MeshWalkPlan(boxes: loaded.boxes) : MeshWalkPlan()
         let center = SIMD3<Float>(Float(built.center.x), Float(built.center.y), Float(built.center.z))
         guard walk.begin(plan: plan, orbitTarget: orbitCamera.currentPose.target, center: center, boundsMin: built.boundsMin, boundsMax: built.boundsMax) else {
             walking = false
@@ -1606,10 +1609,24 @@ struct MeshSceneView: UIViewRepresentable {
     var wallHider: FacingWallHider? = nil
     var walk: MeshWalkController? = nil
 
+    final class MeshSCNView: SCNView {
+        var onBoundsChange: (() -> Void)?
+        private var lastReportedSize: CGSize = .zero
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.width > 0, bounds.height > 0, bounds.size != lastReportedSize else { return }
+            lastReportedSize = bounds.size
+            onBoundsChange?()
+        }
+    }
+
     final class Coordinator: NSObject, SCNSceneRendererDelegate {
         let camera: DollhouseCamera
         var lastSize: CGSize = .zero
+        var walkSize: CGSize = .zero
         var wallHider: FacingWallHider?
+        weak var walk: MeshWalkController?
 
         init(camera: DollhouseCamera?) {
             self.camera = camera ?? DollhouseCamera()
@@ -1625,8 +1642,8 @@ struct MeshSceneView: UIViewRepresentable {
         Coordinator(camera: camera)
     }
 
-    func makeUIView(context: Context) -> SCNView {
-        let view = SCNView()
+    func makeUIView(context: Context) -> MeshSCNView {
+        let view = MeshSCNView()
         view.scene = scene
         view.pointOfView = cameraNode
         view.allowsCameraControl = false
@@ -1643,10 +1660,15 @@ struct MeshSceneView: UIViewRepresentable {
         context.coordinator.camera.attach(to: view, cameraNode: cameraNode, framing: framing)
         context.coordinator.camera.setGesturesEnabled(interactive, on: view)
         walk?.attach(to: view, cameraNode: cameraNode)
+        context.coordinator.walk = walk
+        let coordinator = context.coordinator
+        view.onBoundsChange = { [weak coordinator] in
+            coordinator?.walk?.viewportChanged()
+        }
         return view
     }
 
-    func updateUIView(_ view: SCNView, context: Context) {
+    func updateUIView(_ view: MeshSCNView, context: Context) {
         view.backgroundColor = background
         let heat = ProcessInfo.processInfo.thermalState
         if view.preferredFramesPerSecond != MeshViewHeat.fps(heat) {
@@ -1661,7 +1683,12 @@ struct MeshSceneView: UIViewRepresentable {
         }
         context.coordinator.camera.setGesturesEnabled(interactive, on: view)
         walk?.attach(to: view, cameraNode: cameraNode)
+        context.coordinator.walk = walk
         let size = view.bounds.size
+        if let walk, size != context.coordinator.walkSize {
+            context.coordinator.walkSize = size
+            walk.viewportChanged()
+        }
         if interactive, size != context.coordinator.lastSize {
             context.coordinator.lastSize = size
             context.coordinator.camera.viewportChanged(size)
@@ -1731,6 +1758,7 @@ enum MeshSceneBuilder {
         var flatPoints = 0
         var cleanupSeconds: Double = 0
         var planeSeconds: Double = 0
+        var layoutTrusted = true
     }
 
     struct AnchorEntry: Decodable {
@@ -1824,10 +1852,11 @@ enum MeshSceneBuilder {
                 if alignment.report.aligned {
                     DiagnosticsLog.shared.record("Room layout: the RoomPlan layout was \(String(format: "%.2f", alignment.report.misfitBefore ?? 0)) m off the mesh, so it was turned \(String(format: "%.0f", alignment.report.turnedDegrees))° and moved to fit (now \(String(format: "%.2f", alignment.report.misfitAfter ?? 0)) m)", category: .state)
                 } else if let before = alignment.report.misfitBefore, before >= RoomBoxAlignment.startMisfit {
-                    DiagnosticsLog.shared.record("Room layout: the RoomPlan layout is \(String(format: "%.2f", before)) m off the mesh and could not be lined up, so it is used as it is", category: .state)
+                    DiagnosticsLog.shared.record("Room layout: the RoomPlan layout is \(String(format: "%.2f", before)) m off the mesh and could not be lined up, so the clean-up and wall fill do not use it", category: .state)
                 }
             }
-            let roomBoxes = scanned ? alignment.boxes : []
+            let layoutTrusted = RoomBoxAlignment.trusted(alignment.report)
+            let roomBoxes = scanned && layoutTrusted ? alignment.boxes : []
             let roofFloors = MeshRoofSlope.floorLevels(raw)
             let centroids = raw.map(MeshLoosePieces.worldCentroids)
             let loose = MeshLoosePieces.keptFaces(centroids: centroids)
@@ -1968,7 +1997,7 @@ enum MeshSceneBuilder {
             cameraNode.simdPosition = center + SIMD3<Float>(0, size * 0.8, size * 0.7)
             cameraNode.simdLook(at: center, up: SIMD3<Float>(0, 1, 0), localFront: SIMD3<Float>(0, 0, -1))
             scene.rootNode.addChildNode(cameraNode)
-            return .success(Built(scene: scene, triangles: triangles, cameraNode: cameraNode, center: SCNVector3(center), boundsMin: lower, boundsMax: upper, parts: parts, holeFillFaces: holeFillFaces, holeFillError: holeFillError, looseFacesRemoved: looseFaces, loosePiecesRemoved: loose.removedPieces, cleanup: cleanupRemoved, planeFillFaces: planeFillFaces, edgePoints: edgePointsTotal, flatPoints: flatPointsTotal, cleanupSeconds: cleanupSeconds, planeSeconds: planeSeconds))
+            return .success(Built(scene: scene, triangles: triangles, cameraNode: cameraNode, center: SCNVector3(center), boundsMin: lower, boundsMax: upper, parts: parts, holeFillFaces: holeFillFaces, holeFillError: holeFillError, looseFacesRemoved: looseFaces, loosePiecesRemoved: loose.removedPieces, cleanup: cleanupRemoved, planeFillFaces: planeFillFaces, edgePoints: edgePointsTotal, flatPoints: flatPointsTotal, cleanupSeconds: cleanupSeconds, planeSeconds: planeSeconds, layoutTrusted: layoutTrusted))
         } catch {
             return .failure(error)
         }

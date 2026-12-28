@@ -327,12 +327,20 @@ struct ScanServiceClient {
         location: CaptureLocation? = nil,
         floor: String? = nil
     ) throws -> Data {
+        let finite = capture.withFiniteValues()
+        if !finite.report.isClean {
+            DiagnosticsLog.shared.record("Captured room had values that are not numbers, they are left out of the upload: \(finite.report.summary)", category: .error)
+        }
+        let usableLocation = location.flatMap { $0.isFinite ? $0 : nil }
+        if location != nil, usableLocation == nil {
+            DiagnosticsLog.shared.record("Scan location was not a valid number, it is left out of the upload", category: .error)
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         return try encoder.encode(CaptureBody(
-            rawCapture: capture,
+            rawCapture: finite.export,
             captureProvider: provider,
-            captureLocation: location,
+            captureLocation: usableLocation,
             floor: floor
         ))
     }
@@ -963,6 +971,7 @@ struct ScanServiceClient {
     private func uploadChunks(_ glb: Data, path: String, accessToken: String, progress: @escaping @MainActor (Double) -> Void) async throws {
         var offset = 0
         var resumes = 0
+        var retries = 0
         while offset < glb.count {
             try Task.checkCancellation()
             let end = min(offset + Self.lidarModelChunkBytes, glb.count)
@@ -979,15 +988,41 @@ struct ScanServiceClient {
                     throw PlainError(message: "The Scan Service reported \(response.receivedBytes) bytes received, which does not fit this upload.")
                 }
                 offset = response.receivedBytes
+                resumes = 0
+                retries = 0
             } catch let error as ScanServiceError {
-                guard case .unexpectedStatus(409, let body) = error, resumes < 3,
-                      let received = Self.receivedBytes(inErrorBody: body), received >= 0, received <= glb.count else { throw error }
-                resumes += 1
-                offset = received
+                offset = try await Self.offsetAfterChunkError(error, offset: offset, total: glb.count, resumes: &resumes, retries: &retries)
             }
             let fraction = Double(offset) / Double(glb.count)
             await progress(fraction)
         }
+    }
+
+    static let chunkRetryDelaysSeconds: [Double] = [2, 5, 10, 20]
+
+    static func chunkErrorIsTransient(_ error: ScanServiceError) -> Bool {
+        switch error {
+        case .transport:
+            return true
+        case .unexpectedStatus(let status, _):
+            return status == 429 || status == -1 || (500...599).contains(status)
+        case .noFloorPlanYet, .notConfigured:
+            return false
+        }
+    }
+
+    static func offsetAfterChunkError(_ error: ScanServiceError, offset: Int, total: Int, resumes: inout Int, retries: inout Int, sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }) async throws -> Int {
+        if case .unexpectedStatus(409, let body) = error, resumes < 3,
+           let received = receivedBytes(inErrorBody: body), received >= 0, received <= total {
+            resumes += 1
+            return received
+        }
+        guard chunkErrorIsTransient(error), retries < chunkRetryDelaysSeconds.count else { throw error }
+        let wait = chunkRetryDelaysSeconds[retries]
+        retries += 1
+        DiagnosticsLog.shared.record("Upload piece at \(offset) of \(total) bytes did not go through (\(error.localizedDescription)), trying again in \(Int(wait)) s, try \(retries) of \(chunkRetryDelaysSeconds.count)", category: .state)
+        try await sleep(UInt64(wait * 1_000_000_000))
+        return offset
     }
 
     private struct LidarCaptureCompleteBody: Encodable {
@@ -1050,6 +1085,7 @@ struct ScanServiceClient {
         }
         var offset = 0
         var resumes = 0
+        var retries = 0
         while offset < total {
             try Task.checkCancellation()
             try handle.seek(toOffset: UInt64(offset))
@@ -1069,11 +1105,10 @@ struct ScanServiceClient {
                     throw PlainError(message: "The Scan Service reported \(response.receivedBytes) bytes received, which does not fit this upload.")
                 }
                 offset = response.receivedBytes
+                resumes = 0
+                retries = 0
             } catch let error as ScanServiceError {
-                guard case .unexpectedStatus(409, let body) = error, resumes < 3,
-                      let received = Self.receivedBytes(inErrorBody: body), received >= 0, received <= total else { throw error }
-                resumes += 1
-                offset = received
+                offset = try await Self.offsetAfterChunkError(error, offset: offset, total: total, resumes: &resumes, retries: &retries)
             }
             await progress(Double(offset) / Double(total))
         }

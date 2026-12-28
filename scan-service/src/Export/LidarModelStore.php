@@ -22,6 +22,8 @@ final class LidarModelStore
     private const LITE_PART = 'model-lite.part';
     private const LITE_STATUS = 'model-lite.json';
     private const LITE_LOCK = 'model-lite.lock';
+    public const LITE_RETRY_SECONDS = 300;
+    public const LITE_MAX_CRASHES = 2;
 
     public function __construct(private readonly string $root)
     {
@@ -53,8 +55,25 @@ final class LidarModelStore
         if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
             return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not create storage for the 3D model.'];
         }
-        $written = file_put_contents($dir . '/' . self::PART, $bytes, $offset === 0 ? LOCK_EX : FILE_APPEND | LOCK_EX);
-        if ($written !== strlen($bytes)) {
+        $handle = @fopen($dir . '/' . self::PART, 'c');
+        if ($handle === false || !flock($handle, LOCK_EX)) {
+            if ($handle !== false) {
+                fclose($handle);
+            }
+            return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not open storage for this part of the 3D model.'];
+        }
+        $size = (int) fstat($handle)['size'];
+        if ($offset !== 0 && $size !== $offset) {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+            return ['ok' => false, 'status' => 409, 'code' => 'offset_mismatch', 'message' => "The server has $size bytes of this upload, not $offset.", 'received_bytes' => $size];
+        }
+        $ok = ($offset !== 0 || ftruncate($handle, 0)) && fseek($handle, $offset) === 0;
+        $written = $ok ? fwrite($handle, $bytes) : false;
+        $ok = $written === strlen($bytes) && fflush($handle);
+        flock($handle, LOCK_UN);
+        fclose($handle);
+        if (!$ok) {
             return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not save this part of the 3D model.'];
         }
         return ['ok' => true, 'received_bytes' => $offset + $written];
@@ -78,8 +97,18 @@ final class LidarModelStore
             return ['ok' => false, 'status' => 422, 'code' => 'invalid_glb', 'message' => 'The uploaded file is not a usable 3D model: ' . $problem . '.'];
         }
         $model = $this->dir($sessionId) . '/' . self::MODEL;
+        $liteLock = @fopen($this->dir($sessionId) . '/' . self::LITE_LOCK, 'c');
+        if ($liteLock !== false && !flock($liteLock, LOCK_EX | LOCK_NB)) {
+            fclose($liteLock);
+            $liteLock = false;
+        }
         $this->forgetKtx2($sessionId);
-        if (!rename($part, $model)) {
+        $moved = rename($part, $model);
+        if ($liteLock !== false) {
+            flock($liteLock, LOCK_UN);
+            fclose($liteLock);
+        }
+        if (!$moved) {
             return ['ok' => false, 'status' => 500, 'code' => 'internal_error', 'message' => 'Could not store the 3D model.'];
         }
         $meta = [
@@ -252,7 +281,13 @@ final class LidarModelStore
     {
         $path = $this->dir($sessionId) . '/' . self::LITE;
         clearstatcache(true, $path);
-        return is_file($path) && $this->modelPath($sessionId) !== null ? $path : null;
+        if (!is_file($path) || $this->modelPath($sessionId) === null) {
+            return null;
+        }
+        $status = $this->liteStatus($sessionId);
+        $meta = $this->meta($sessionId);
+        $source = (string) ($status['source_sha256'] ?? '');
+        return ($status['state'] ?? '') === 'done' && $source !== '' && $source === (string) ($meta['sha256'] ?? '') ? $path : null;
     }
 
     public function liteStatus(string $sessionId): ?array
@@ -260,6 +295,12 @@ final class LidarModelStore
         $raw = @file_get_contents($this->dir($sessionId) . '/' . self::LITE_STATUS);
         $status = is_string($raw) ? json_decode($raw, true) : null;
         return is_array($status) ? $status : null;
+    }
+
+    public function liteRefused(string $sessionId): bool
+    {
+        $status = $this->liteStatus($sessionId);
+        return ($status['state'] ?? '') === 'failed' && !empty($status['permanent']);
     }
 
     public function buildLite(string $sessionId, ?callable $shrink = null): array
@@ -280,7 +321,16 @@ final class LidarModelStore
         $started = microtime(true);
         $sha = hash_file('sha256', $model);
         $previous = $this->liteStatus($sessionId);
-        if (($previous['source_sha256'] ?? '') === $sha && in_array($previous['state'] ?? '', ['done', 'failed'], true)) {
+        $sameModel = ($previous['source_sha256'] ?? '') === $sha;
+        $crashes = $sameModel ? (int) ($previous['crashes'] ?? 0) : 0;
+        if ($sameModel && ($previous['state'] ?? '') === 'building') {
+            $crashes++;
+            $previous = ['state' => 'failed', 'source_sha256' => $sha, 'permanent' => $crashes >= self::LITE_MAX_CRASHES, 'crashes' => $crashes, 'message' => 'the light model build stopped before it finished, likely out of memory', 'finished_at' => gmdate('c')];
+            file_put_contents($dir . '/' . self::LITE_STATUS, json_encode($previous, JSON_UNESCAPED_SLASHES), LOCK_EX);
+        }
+        $failedAt = strtotime((string) ($previous['finished_at'] ?? '')) ?: 0;
+        $retryLater = ($previous['state'] ?? '') === 'failed' && empty($previous['permanent']) && time() - $failedAt < self::LITE_RETRY_SECONDS;
+        if ($sameModel && (($previous['state'] ?? '') === 'done' || !empty($previous['permanent']) || $retryLater)) {
             $done = ($previous['state'] ?? '') === 'done' && $this->litePath($sessionId) !== null;
             flock($lock, LOCK_UN);
             fclose($lock);
@@ -288,10 +338,18 @@ final class LidarModelStore
                 ? ['ok' => true, 'bytes' => (int) ($previous['bytes'] ?? 0), 'photos' => (int) ($previous['photos'] ?? 0), 'seconds' => 0.0]
                 : ['ok' => false, 'message' => (string) ($previous['message'] ?? 'the light model failed before')];
         }
+        file_put_contents($dir . '/' . self::LITE_STATUS, json_encode(['state' => 'building', 'source_sha256' => $sha, 'crashes' => $crashes, 'started_at' => gmdate('c')], JSON_UNESCAPED_SLASHES), LOCK_EX);
+        $permanent = true;
         $glb = @file_get_contents($model);
-        $result = is_string($glb)
-            ? LidarModelLite::rewrite($glb, $shrink)
-            : ['ok' => false, 'message' => 'the stored 3D model could not be read'];
+        if (is_string($glb)) {
+            $result = LidarModelLite::rewrite($glb, $shrink);
+            if (!$result['ok'] && str_contains((string) $result['message'], LidarModelLite::GD_MISSING)) {
+                $permanent = false;
+            }
+        } else {
+            $result = ['ok' => false, 'message' => 'the stored 3D model could not be read'];
+            $permanent = false;
+        }
         $modelBytes = is_string($glb) ? strlen($glb) : 0;
         unset($glb);
         if ($result['ok'] && strlen($result['data']) > $modelBytes * LidarModelLite::MAX_SHARE) {
@@ -299,18 +357,20 @@ final class LidarModelStore
         }
         if ($result['ok'] && hash_file('sha256', $model) !== $sha) {
             $result = ['ok' => false, 'message' => 'a newer 3D model arrived while making the light model'];
+            $permanent = false;
         }
         if ($result['ok']) {
             $part = $dir . '/' . self::LITE_PART;
             if (file_put_contents($part, $result['data'], LOCK_EX) !== strlen($result['data']) || !rename($part, $dir . '/' . self::LITE)) {
                 @unlink($part);
                 $result = ['ok' => false, 'message' => 'the light model could not be saved'];
+                $permanent = false;
             }
         }
         $seconds = round(microtime(true) - $started, 1);
         file_put_contents($dir . '/' . self::LITE_STATUS, json_encode($result['ok']
             ? ['state' => 'done', 'source_sha256' => $sha, 'bytes' => strlen($result['data']), 'photos' => $result['images'], 'seconds' => $seconds, 'finished_at' => gmdate('c')]
-            : ['state' => 'failed', 'source_sha256' => $sha, 'message' => $result['message'], 'seconds' => $seconds, 'finished_at' => gmdate('c')], JSON_UNESCAPED_SLASHES), LOCK_EX);
+            : ['state' => 'failed', 'source_sha256' => $sha, 'permanent' => $permanent, 'message' => $result['message'], 'seconds' => $seconds, 'finished_at' => gmdate('c')], JSON_UNESCAPED_SLASHES), LOCK_EX);
         flock($lock, LOCK_UN);
         fclose($lock);
         return $result['ok'] ? ['ok' => true, 'bytes' => strlen($result['data']), 'photos' => $result['images'], 'seconds' => $seconds] : ['ok' => false, 'message' => $result['message']];

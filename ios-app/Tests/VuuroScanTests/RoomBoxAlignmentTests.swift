@@ -68,4 +68,16 @@ final class RoomBoxAlignmentTests: XCTestCase {
         XCTAssertEqual(moved.x, 0, accuracy: 1e-5)
         XCTAssertEqual(moved.z, -1, accuracy: 1e-5)
     }
+
+    func testALayoutThatCouldNotBeLinedUpIsNotTrustedForCleanUp() {
+        var report = RoomBoxAlignment.Report()
+        XCTAssertTrue(RoomBoxAlignment.trusted(report))
+        report.misfitBefore = RoomBoxAlignment.startMisfit - 0.01
+        XCTAssertTrue(RoomBoxAlignment.trusted(report))
+        report.misfitBefore = 0.4
+        XCTAssertFalse(RoomBoxAlignment.trusted(report))
+        report.aligned = true
+        report.misfitAfter = 0.03
+        XCTAssertTrue(RoomBoxAlignment.trusted(report))
+    }
 }

@@ -14,6 +14,10 @@ if (!is_string($sessionId) || preg_match('/^[a-zA-Z0-9\-]{1,80}$/', $sessionId) 
 }
 $root = getenv('SCAN_SERVICE_LIDAR_MODEL_DIR');
 $store = new LidarModelStore(is_string($root) && $root !== '' ? $root : __DIR__ . '/../data/lidar-model');
+$liteLimit = ini_get('memory_limit');
+if (is_string($liteLimit) && $liteLimit !== '-1' && ini_parse_quantity($liteLimit) < ini_parse_quantity(\VuuroScan\Export\LidarModelLite::MEMORY_LIMIT)) {
+    ini_set('memory_limit', \VuuroScan\Export\LidarModelLite::MEMORY_LIMIT);
+}
 $lite = $store->buildLite($sessionId);
 if ($lite['ok']) {
     echo "Light model for $sessionId: {$lite['photos']} photos, {$lite['bytes']} bytes, {$lite['seconds']} s\n";

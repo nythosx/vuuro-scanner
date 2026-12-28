@@ -43,4 +43,14 @@ function clearancePush(want, behind, margin) {
   return Math.min(want, Math.max(0, behind - margin));
 }
 
-export { walkFreeDistance, fanAngle, nearestRow, walkFloorY, clearancePush };
+var PORTRAIT_FOV_MAX = 100;
+
+function walkViewFov(fov, aspect) {
+  if (!(aspect > 0) || aspect >= 1) {
+    return fov;
+  }
+  var wide = 2 * Math.atan(Math.tan(fov * Math.PI / 360) / aspect) * 180 / Math.PI;
+  return Math.min(Math.max(fov, wide), Math.max(fov, PORTRAIT_FOV_MAX));
+}
+
+export { walkFreeDistance, fanAngle, nearestRow, walkFloorY, clearancePush, walkViewFov };

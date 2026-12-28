@@ -341,8 +341,10 @@ function lidarModelInfo(string $sessionId): ?array
         'uploaded_at' => (string) ($meta['uploaded_at'] ?? ''),
         'triangles' => $meta['triangles'] ?? null,
         'photos' => $meta['photos'] ?? null,
-        'lite_url' => publicBaseUrl() . "/scan-sessions/{$sessionId}/export/lidar-model.lite.glb",
     ];
+    if (!lidarModelStore()->liteRefused($sessionId)) {
+        $info['lite_url'] = publicBaseUrl() . "/scan-sessions/{$sessionId}/export/lidar-model.lite.glb";
+    }
     $plan = lidarModelStore()->planPath($sessionId);
     if ($plan !== null) {
         $info['plan_url'] = publicBaseUrl() . "/scan-sessions/{$sessionId}/export/lidar-plan.glb";
@@ -1241,17 +1243,67 @@ if ($method === 'POST') {
 }
 
 
+const TOUR_MODULE_IMPORT = '#(\bfrom\s*|\bimport\s*\(?\s*)([\'"])(\.{1,2}/[A-Za-z0-9_./-]+\.js)\2#';
+
+function tourModuleFile(string $fileDir, string $specifier, string $tourDir): ?string
+{
+    $file = realpath($fileDir . DIRECTORY_SEPARATOR . $specifier);
+    if ($file === false || !str_starts_with($file, $tourDir . DIRECTORY_SEPARATOR) || !is_file($file)) {
+        return null;
+    }
+    return $file;
+}
+
+function tourAssetHash(string $file, string $tourDir, array $visiting = []): ?string
+{
+    static $known = [];
+    if (isset($known[$file])) {
+        return $known[$file];
+    }
+    $code = file_get_contents($file);
+    if (!is_string($code)) {
+        return null;
+    }
+    $parts = [md5($code)];
+    if (strtolower((string) pathinfo($file, PATHINFO_EXTENSION)) === 'js') {
+        $visiting[$file] = true;
+        preg_match_all(TOUR_MODULE_IMPORT, $code, $matches);
+        foreach (array_unique($matches[3]) as $specifier) {
+            $child = tourModuleFile(dirname($file), $specifier, $tourDir);
+            if ($child !== null && !isset($visiting[$child])) {
+                $parts[] = tourAssetHash($child, $tourDir, $visiting) ?? '';
+            }
+        }
+    }
+    $hash = substr(md5(implode(':', $parts)), 0, 12);
+    $known[$file] = $hash;
+    return $hash;
+}
+
+function versionModuleImports(string $code, string $fileDir, string $tourDir): string
+{
+    return (string) preg_replace_callback(
+        TOUR_MODULE_IMPORT,
+        static function (array $match) use ($fileDir, $tourDir): string {
+            $file = tourModuleFile($fileDir, $match[3], $tourDir);
+            $hash = $file === null ? null : tourAssetHash($file, $tourDir);
+            return $hash === null ? $match[0] : $match[1] . $match[2] . $match[3] . '?v=' . $hash . $match[2];
+        },
+        $code
+    );
+}
+
 function versionTourAssets(string $html, string $tourDir): string
 {
     return (string) preg_replace_callback(
         '#(src|href)="/tour/([A-Za-z0-9_./-]+\.(?:js|css))"#',
         static function (array $match) use ($tourDir): string {
-            $file = $tourDir . DIRECTORY_SEPARATOR . $match[2];
-            $hash = is_file($file) ? md5_file($file) : false;
-            if ($hash === false) {
+            $file = realpath($tourDir . DIRECTORY_SEPARATOR . $match[2]);
+            $hash = $file !== false && is_file($file) ? tourAssetHash($file, $tourDir) : null;
+            if ($hash === null) {
                 return $match[0];
             }
-            return $match[1] . '="/tour/' . $match[2] . '?v=' . substr($hash, 0, 12) . '"';
+            return $match[1] . '="/tour/' . $match[2] . '?v=' . $hash . '"';
         },
         $html
     );
@@ -1295,6 +1347,13 @@ if ($method === 'GET' && ($path === '/tour' || str_starts_with($path, '/tour/'))
         }
         if ($extension === 'html') {
             header("Content-Security-Policy: default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none';");
+        }
+        if ($extension === 'js') {
+            $code = file_get_contents($target);
+            if (is_string($code) && preg_match('#\b(?:from|import)\s*\(?\s*[\'"]\.{1,2}/#', $code) === 1) {
+                echo versionModuleImports($code, dirname($target), $tourDir);
+                return;
+            }
         }
         readfile($target);
         return;
@@ -3568,7 +3627,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-plan\
     if ($session === null) {
         return;
     }
-    if (rateLimited($repo, $session['id'] . ':' . clientIp() . ':export_lidar_plan', 30, 300)) {
+    if (rateLimited($repo, $session['id'] . ':' . clientIp() . ':export_lidar_plan', 120, 300)) {
         return;
     }
     $planPath = lidarModelStore()->planPath($session['id']);
@@ -3613,7 +3672,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-model
     $variant = $m[2] ?? '';
     $compressed = $variant === '.ktx2';
     $lite = $variant === '.lite';
-    if (rateLimited($repo, $session['id'] . ':' . clientIp() . ':export_lidar_model' . ($lite ? '_lite' : ''), 30, 300)) {
+    if (rateLimited($repo, $session['id'] . ':' . clientIp() . ':export_lidar_model' . ($lite ? '_lite' : ''), 120, 300)) {
         return;
     }
     $store = lidarModelStore();
@@ -3638,7 +3697,8 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-model
         return;
     }
     $meta = $store->meta($session['id']) ?? [];
-    $modelEtag = '"' . (string) ($meta['sha256'] ?? md5_file($modelPath)) . ($compressed ? '-ktx2' : ($lite ? '-lite' : '')) . '"';
+    clearstatcache(true, $modelPath);
+    $modelEtag = '"' . (string) ($meta['sha256'] ?? md5_file($modelPath)) . ($compressed || $lite ? ($compressed ? '-ktx2-' : '-lite-') . (string) filemtime($modelPath) . '-' . (string) filesize($modelPath) : '') . '"';
     $clientEtag = $_SERVER['HTTP_IF_NONE_MATCH'] ?? '';
     if (is_string($clientEtag) && trim($clientEtag) === $modelEtag) {
         http_response_code(304);
@@ -3648,6 +3708,7 @@ if ($method === 'GET' && preg_match('#^/scan-sessions/([^/]+)/export/lidar-model
     }
     header('Content-Type: model/gltf-binary');
     header('Content-Length: ' . (string) filesize($modelPath));
+    header('X-Model-Bytes: ' . (string) filesize($modelPath));
     header('ETag: ' . $modelEtag);
     header('Cache-Control: private, no-cache');
     readfile($modelPath);

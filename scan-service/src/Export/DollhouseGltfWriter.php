@@ -479,10 +479,12 @@ final class DollhouseGltfWriter
         $n = count($outline);
         $signed = self::signedArea($outline);
         $inward = $signed >= 0 ? 1.0 : -1.0;
+        $openingEdges = self::openingEdges($outline, $openings);
         for ($i = 0; $i < $n; $i++) {
             if (FloorPlanPalette::isOpenEdge($roomEdgeTiers, $i)) {
                 continue;
             }
+            $edgeOpenings = array_values(array_filter($openings, static fn ($opening, $key): bool => ($openingEdges[$key] ?? null) === $i, ARRAY_FILTER_USE_BOTH));
             $a = $outline[$i];
             $b = $outline[($i + 1) % $n];
             $dx = $b[0] - $a[0];
@@ -520,7 +522,7 @@ final class DollhouseGltfWriter
             }
 
             $at = static fn (float $t): array => [$a[0] + $ux * $t, $a[1] + $uz * $t];
-            $spans = self::openingSpans($a, $len, $ux, $uz, $height, $openings);
+            $spans = self::openingSpans($a, $len, $ux, $uz, $height, $edgeOpenings);
             $cursor = 0.0;
             $pieces = [];
             foreach ($spans as $span) {
@@ -596,6 +598,45 @@ final class DollhouseGltfWriter
             return [$sill, min($sill + self::WINDOW_HEIGHT_M, $height), $color];
         }
         return [0.0, min(self::OTHER_OPENING_HEIGHT_M, $height), $color];
+    }
+
+    private static function openingEdges(array $outline, array $openings): array
+    {
+        $n = count($outline);
+        $edges = [];
+        foreach ($openings as $key => $opening) {
+            $pos = $opening['position_m'] ?? null;
+            if (!is_array($pos) || count($pos) < 2) {
+                continue;
+            }
+            $px = (float) $pos[0];
+            $pz = (float) $pos[1];
+            $best = null;
+            for ($i = 0; $i < $n; $i++) {
+                $a = $outline[$i];
+                $b = $outline[($i + 1) % $n];
+                $len = hypot($b[0] - $a[0], $b[1] - $a[1]);
+                if ($len < 1e-6) {
+                    continue;
+                }
+                $ux = ($b[0] - $a[0]) / $len;
+                $uz = ($b[1] - $a[1]) / $len;
+                $t = ($px - $a[0]) * $ux + ($pz - $a[1]) * $uz;
+                $perp = abs(($px - $a[0]) * $uz - ($pz - $a[1]) * $ux);
+                if ($perp > self::MAX_OPENING_WALL_DISTANCE_M || $t < -0.3 || $t > $len + 0.3) {
+                    continue;
+                }
+                $outside = max(0.0, -$t, $t - $len);
+                $score = $perp + $outside;
+                if ($best === null || $score < $best[1]) {
+                    $best = [$i, $score];
+                }
+            }
+            if ($best !== null) {
+                $edges[$key] = $best[0];
+            }
+        }
+        return $edges;
     }
 
     private static function openingSpans(array $a, float $len, float $ux, float $uz, float $height, array $openings): array
@@ -1142,7 +1183,9 @@ final class DollhouseGltfWriter
         $n = count($outline);
         $signed = self::signedArea($outline);
         $inward = $signed >= 0 ? 1.0 : -1.0;
+        $openingEdges = self::openingEdges($outline, $openings);
         for ($i = 0; $i < $n; $i++) {
+            $edgeOpenings = array_values(array_filter($openings, static fn ($opening, $key): bool => ($openingEdges[$key] ?? null) === $i, ARRAY_FILTER_USE_BOTH));
             $a = $outline[$i];
             $b = $outline[($i + 1) % $n];
             $dx = $b[0] - $a[0];
@@ -1155,7 +1198,7 @@ final class DollhouseGltfWriter
             $uz = $dz / $len;
             $nx = -$uz * $inward;
             $nz = $ux * $inward;
-            foreach (self::wallSegments($a, $len, $ux, $uz, $openings) as $seg) {
+            foreach (self::wallSegments($a, $len, $ux, $uz, $edgeOpenings) as $seg) {
                 $pa = [$a[0] + $ux * $seg[0], $a[1] + $uz * $seg[0]];
                 $pb = [$a[0] + $ux * $seg[1], $a[1] + $uz * $seg[1]];
                 self::appendWallBox($pa, $pb, $ux, $uz, $nx, $nz, $height, $ox, $oz, $positions, $normals, $colors, $indices);
@@ -1279,6 +1322,32 @@ final class DollhouseGltfWriter
     }
 
     private static function triangulate(array $polygon): array
+    {
+        $kept = [];
+        $points = [];
+        foreach (array_values($polygon) as $index => $point) {
+            $previous = $points === [] ? null : $points[count($points) - 1];
+            if ($previous !== null && abs($previous[0] - $point[0]) < 1e-6 && abs($previous[1] - $point[1]) < 1e-6) {
+                continue;
+            }
+            $kept[] = $index;
+            $points[] = $point;
+        }
+        while (count($points) > 1 && abs($points[0][0] - $points[count($points) - 1][0]) < 1e-6 && abs($points[0][1] - $points[count($points) - 1][1]) < 1e-6) {
+            array_pop($points);
+            array_pop($kept);
+        }
+        if (count($points) === count($polygon)) {
+            return self::triangulateClean($polygon);
+        }
+        error_log('VuuroScan dollhouse floor outline had ' . (count($polygon) - count($points)) . ' repeated corner(s), they were left out before filling the floor');
+        return array_map(
+            static fn (array $triangle): array => array_map(static fn (int $corner): int => $kept[$corner], $triangle),
+            self::triangulateClean($points)
+        );
+    }
+
+    private static function triangulateClean(array $polygon): array
     {
         if (count($polygon) < 3) {
             return [];

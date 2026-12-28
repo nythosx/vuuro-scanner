@@ -192,6 +192,20 @@ class PlanTests(unittest.TestCase):
         area = sum(abs((outline[b][0] - outline[a][0]) * (outline[c][1] - outline[a][1]) - (outline[b][1] - outline[a][1]) * (outline[c][0] - outline[a][0])) / 2 for a, b, c in triangles)
         self.assertAlmostEqual(area, 12.0)
 
+    def test_a_two_room_capture_keeps_the_other_room_furniture_out_of_this_plan(self):
+        first = [dict(box, room=1) for box in room_boxes()]
+        second = [dict(box, room=2) for box in room_boxes()]
+        for box in second:
+            box["transform"] = list(box["transform"])
+            box["transform"][12] += 10.0
+            if box.get("corners"):
+                box["corners"] = [[x + 10.0, y, z] for x, y, z in box["corners"]]
+        _, _, report = plan3d.plan_from_boxes(first + second, height=2.6)
+        alone = plan3d.plan_from_boxes(first, height=2.6)[2]
+        self.assertEqual(report["rooms_left_out"], 1)
+        self.assertEqual(report["furniture"], alone["furniture"])
+        self.assertEqual(alone["rooms_left_out"], 0)
+
     def test_a_capture_without_a_floor_polygon_says_so(self):
         with self.assertRaises(ValueError):
             plan3d.plan_from_boxes([b for b in room_boxes() if b["kind"] != "floor"])

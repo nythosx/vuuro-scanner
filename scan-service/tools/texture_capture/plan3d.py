@@ -1520,6 +1520,7 @@ def plan_from_boxes(boxes, vertices=None, height=None, thickness=WALL_THICKNESS,
     floors = [b for b in boxes if b.get("kind") == "floor" and len(b.get("corners") or []) >= 3]
     if not floors:
         raise ValueError("the capture has no floor polygon in roomplan_boxes.json, so there is nothing to build walls from")
+    boxes, rooms_left_out = boxes_of_room(boxes, floors[0])
     corners = np.array(floors[0]["corners"], dtype=np.float64)
     outline = clean_outline(corners[:, [0, 2]])
     if len(outline) < 3:
@@ -1569,8 +1570,17 @@ def plan_from_boxes(boxes, vertices=None, height=None, thickness=WALL_THICKNESS,
         "path_points": len(path["points"]) if path else 0,
         "plank_angle_deg": round(math.degrees(angle), 1),
         "floor_texture": list(image.size),
+        "rooms_left_out": rooms_left_out,
     }
     return geometry, floor, report
+
+
+def boxes_of_room(boxes, floor):
+    room = floor.get("room")
+    if room is None:
+        return boxes, 0
+    others = {b.get("room") for b in boxes if b.get("room") is not None and b.get("room") != room}
+    return [b for b in boxes if b.get("room") is None or b.get("room") == room], len(others)
 
 
 def read_boxes(zip_path):
@@ -1650,7 +1660,13 @@ def build(zip_path, out=None, work=None, use_mesh=True, log=print):
         vertices, faces, classes = texture_capture.load_mesh(mesh_folder)
         mesh = plan3d_mesh.MeshData(vertices, faces, classes)
         log(f"mesh with {len(vertices)} points read for the heights, stairs, partitions and openings")
+        if boxes:
+            boxes, aligned = plane_fill.align_boxes(boxes, vertices, faces)
+            if aligned.get("boxes_aligned"):
+                log("the room layout was lined up with the mesh before building the plan")
     geometry, floor, report = plan_from_boxes(boxes, mesh=mesh, path=path)
+    if report.get("rooms_left_out"):
+        log(f"{report['rooms_left_out']} other room(s) in this capture are left out of this plan, it shows the first room only")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     part = out + ".part"
     try:

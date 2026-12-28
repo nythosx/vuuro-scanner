@@ -6,6 +6,8 @@ import time
 
 import numpy as np
 
+import pose_resets
+
 VOXEL = 0.02
 TRUNCATION_VOXELS = 3
 PIXEL_STRIDE = 2
@@ -42,6 +44,8 @@ def depth_records(capture):
                 continue
             confidence = os.path.join(folder, meta["confidence"]) if meta.get("confidence") else None
             records.append({
+                "index": meta.get("index") if isinstance(meta.get("index"), int) else None,
+                "keyframe": folder_name == "frames",
                 "timestamp": meta.get("timestamp"),
                 "pose": column_major(meta["camera_transform"]),
                 "intrinsics": meta["intrinsics_fx_fy_cx_cy"],
@@ -251,6 +255,12 @@ def write_mesh(folder, positions, normals, faces, classes, report):
 def build(capture, out_folder, voxel=VOXEL, stride=PIXEL_STRIDE, log=print):
     started = time.time()
     records = depth_records(capture)
+    resets = pose_resets.from_folder(capture)
+    if resets:
+        keyframe_times = [(r["index"], r["timestamp"]) for r in records if r["keyframe"] and isinstance(r["index"], int) and isinstance(r["timestamp"], (int, float))]
+        records, dropped = pose_resets.depth_after(records, resets, keyframe_times)
+        if dropped:
+            log(f"{dropped} depth frames left out: they were taken before the phone reset its position")
     if not records:
         raise ValueError("the capture has no depth frames")
     volume = Volume(voxel)

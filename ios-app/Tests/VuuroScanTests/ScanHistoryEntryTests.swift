@@ -22,6 +22,35 @@ final class ScanHistoryEntryTests: XCTestCase {
         XCTAssertEqual(entry.cachedRoomSummary, "Attic")
     }
 
+    func testOneUnreadableScanDoesNotEmptyTheHistory() throws {
+        let suite = "ScanHistoryEntryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let blob = """
+        [
+          {"sessionId": "s-1", "accessToken": "", "propertyId": "prop-1", "unitId": "unit-1", "organisationId": "org-1", "purpose": "listing", "createdAt": 0},
+          {"sessionId": "s-2", "accessToken": "", "propertyId": "prop-2", "unitId": "unit-2", "organisationId": "org-1", "purpose": "not-a-purpose", "createdAt": 0},
+          {"sessionId": "s-3", "accessToken": "", "propertyId": "prop-3", "unitId": "unit-3", "organisationId": "org-1", "purpose": "listing", "createdAt": 0}
+        ]
+        """
+        defaults.set(Data(blob.utf8), forKey: "com.vuuro.scan.history")
+        let store = ScanHistoryStore(defaults: defaults)
+        XCTAssertEqual(Set(store.entriesWithoutTokens().map(\.sessionId)), ["s-1", "s-3"])
+        XCTAssertNotNil(defaults.data(forKey: "com.vuuro.scan.history.corrupted-backup"))
+        XCTAssertEqual(Set(store.entriesWithoutTokens().map(\.sessionId)), ["s-1", "s-3"])
+    }
+
+    func testAnUnreadableHistoryBlobIsBackedUpAndCleared() throws {
+        let suite = "ScanHistoryEntryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(Data("not json".utf8), forKey: "com.vuuro.scan.history")
+        let store = ScanHistoryStore(defaults: defaults)
+        XCTAssertTrue(store.entriesWithoutTokens().isEmpty)
+        XCTAssertNil(defaults.data(forKey: "com.vuuro.scan.history"))
+        XCTAssertEqual(defaults.data(forKey: "com.vuuro.scan.history.corrupted-backup"), Data("not json".utf8))
+    }
+
     func testFloorAreaRoundTrips() throws {
         let entry = ScanHistoryEntry(
             sessionId: "s-2",

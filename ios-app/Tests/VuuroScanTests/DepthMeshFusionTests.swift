@@ -243,6 +243,13 @@ final class DepthMeshFusionTests: XCTestCase {
             }
             XCTAssertTrue(centroid.x >= -0.5 - margin && centroid.x <= 0.5 + margin, "filled floor outside the outline at \(centroid)")
             XCTAssertTrue(centroid.y >= -2.5 - margin && centroid.y <= -1.5 + margin, "filled floor outside the outline at \(centroid)")
+            let ia = Int(indices[face * 3]) * 3
+            let ib = Int(indices[face * 3 + 1]) * 3
+            let ic = Int(indices[face * 3 + 2]) * 3
+            let pa = SIMD3<Float>(vertices[ia], vertices[ia + 1], vertices[ia + 2])
+            let pb = SIMD3<Float>(vertices[ib], vertices[ib + 1], vertices[ib + 2])
+            let pc = SIMD3<Float>(vertices[ic], vertices[ic + 1], vertices[ic + 2])
+            XCTAssertGreaterThan(simd_cross(pb - pa, pc - pa).y, 0, "filled floor faces down at \(centroid)")
         }
         XCTAssertGreaterThan(filled, 0)
         XCTAssertGreaterThan(report.floorFilledM2, 0)

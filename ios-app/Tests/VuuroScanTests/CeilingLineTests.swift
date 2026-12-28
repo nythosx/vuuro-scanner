@@ -69,6 +69,31 @@ final class CeilingLineTests: XCTestCase {
         XCTAssertEqual(highest(scene.world), 1.2, accuracy: 1e-4)
     }
 
+    func testAShelfUnderTheCeilingDoesNotPullTheCeilingDown() throws {
+        var points = ceiling(2.4)
+        for i in 0...16 {
+            for j in 0...16 {
+                points.append(SIMD3<Float>(0.8 + Float(i) * 0.05, 1.2, 1.4 + Float(j) * 0.05))
+            }
+        }
+        let field = try XCTUnwrap(CeilingLine.field(ceilingPoints: points))
+        XCTAssertEqual(try XCTUnwrap(field.height(x: 1.2, z: 1.8)), 2.4, accuracy: 1e-4)
+        XCTAssertEqual(try XCTUnwrap(field.height(x: 3, z: 3)), 2.4, accuracy: 1e-4)
+    }
+
+    func testASmallLowLightWithNoCeilingSeenAboveItIsLeftOut() throws {
+        var points = ceiling(2.4).filter { point in
+            !(point.x > 1.8 && point.x < 2.1 && point.z > 1.8 && point.z < 2.1)
+        }
+        for i in 0...6 {
+            for j in 0...6 {
+                points.append(SIMD3<Float>(1.8 + Float(i) * 0.05, 1.6, 1.8 + Float(j) * 0.05))
+            }
+        }
+        let field = try XCTUnwrap(CeilingLine.field(ceilingPoints: points))
+        XCTAssertEqual(try XCTUnwrap(field.height(x: 1.95, z: 1.95)), 2.4, accuracy: 1e-4)
+    }
+
     func testNoCeilingGivesNoField() {
         XCTAssertNil(CeilingLine.field(ceilingPoints: []))
     }

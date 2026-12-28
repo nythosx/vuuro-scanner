@@ -418,7 +418,7 @@ enum DepthMeshFusion {
                                     }
                                 }
                                 let local = sum / max(crossings, 1)
-                                positions.append(lower + (SIMD3<Float>(Float(i), Float(j), Float(k)) + local) * voxel)
+                                positions.append(lower + (SIMD3<Float>(Float(i), Float(j), Float(k)) + local + SIMD3<Float>(repeating: 0.5)) * voxel)
                                 let gradient = cellGradient(values)
                                 let length = simd_length(gradient)
                                 vertexNormals.append(length > 1e-9 ? gradient / length : SIMD3<Float>(0, 1, 0))
@@ -566,6 +566,7 @@ enum DepthMeshFusion {
         faceNormals.reserveCapacity(faceCount)
         centroids.reserveCapacity(faceCount)
         var upHeights: [Float] = []
+        var upAreas: [Float] = []
         for face in 0..<faceCount {
             let a = Int(faces[face * 3])
             let b = Int(faces[face * 3 + 1])
@@ -579,14 +580,19 @@ enum DepthMeshFusion {
             let centroid = (positions[a] + positions[b] + positions[c]) / 3
             faceNormals.append(normal)
             centroids.append(centroid)
-            if normal.y > 0.8 { upHeights.append(centroid.y) }
+            if normal.y > 0.8 {
+                upHeights.append(centroid.y)
+                upAreas.append(simd_length(simd_cross(positions[b] - positions[a], positions[c] - positions[a])) / 2)
+            }
         }
         let floorY: Float
         if upHeights.isEmpty {
             floorY = positions.map(\.y).min() ?? 0
+        } else if let dominant = MeshFloorLevel.dominant(heights: upHeights, areas: upAreas) {
+            floorY = dominant
         } else {
-            upHeights.sort()
-            floorY = upHeights[min(upHeights.count - 1, upHeights.count / 20)]
+            let sorted = upHeights.sorted()
+            floorY = sorted[min(sorted.count - 1, sorted.count / 20)]
         }
         var classes = [UInt8](repeating: 0, count: faceCount)
         var floorSeen: Double = 0
@@ -659,7 +665,7 @@ enum DepthMeshFusion {
                 SIMD3<Float>(x, floorY, z + fillCell)
             ])
             normals.append(contentsOf: Array(repeating: SIMD3<Float>(0, 1, 0), count: 4))
-            faces.append(contentsOf: [base, base + 1, base + 2, base, base + 2, base + 3])
+            faces.append(contentsOf: [base, base + 2, base + 1, base, base + 3, base + 2])
             classes.append(contentsOf: [filledFloorClass, filledFloorClass])
         }
         var vertexFloats: [Float] = []

@@ -1,4 +1,4 @@
-import { walkFreeDistance, fanAngle, nearestRow, walkFloorY, clearancePush } from '../../public/tour/tour-walk-fan.js';
+import { walkFreeDistance, fanAngle, nearestRow, walkFloorY, clearancePush, walkViewFov } from '../../public/tour/tour-walk-fan.js';
 
 var failures = [];
 function check(label, pass, detail) {
@@ -55,6 +55,12 @@ for (var n = 0; n < 500; n++) {
   }
 }
 check('one pass gives the same free distance as the three separate rays', same);
+
+check('the walk view keeps its angle in landscape', walkViewFov(65, 16 / 9) === 65);
+var tall = walkViewFov(65, 9 / 19.5);
+var across = 2 * Math.atan(Math.tan(tall * Math.PI / 360) * 9 / 19.5) * 180 / Math.PI;
+check('the walk view is wider across in portrait', tall === 100 && across > 55);
+check('a zoomed in walk view stays zoomed in portrait', walkViewFov(22, 9 / 19.5) < 50);
 
 console.log('\n' + failures.length + ' failure(s).');
 process.exit(failures.length === 0 ? 0 : 1);

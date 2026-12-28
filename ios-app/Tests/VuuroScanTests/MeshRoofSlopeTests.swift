@@ -71,6 +71,18 @@ final class MeshRoofSlopeTests: XCTestCase {
         XCTAssertEqual(floors.keepBelow, MeshRoofSlope.keepBelowM, accuracy: 0.001)
     }
 
+    func testOneHighCeilingPieceDoesNotRaiseTheCutInALowRoom() throws {
+        var ceiling: [[SIMD3<Float>]] = (0..<20).map { index in
+            let x = Float(index % 5) * 0.4
+            let z = Float(index / 5) * 0.4
+            return [SIMD3(x, 2.0, z), SIMD3(x + 0.3, 2.0, z), SIMD3(x, 2.0, z + 0.3)]
+        }
+        ceiling.append([SIMD3(0.5, 3.0, 0.5), SIMD3(1.0, 3.0, 0.5), SIMD3(0.5, 3.0, 1.0)])
+        let mesh = part(floorTriangles(y: 0, count: 25) + ceiling, classes: Array(repeating: 2, count: 25) + Array(repeating: 3, count: 21))
+        let floors = try XCTUnwrap(MeshRoofSlope.floorLevels([mesh]))
+        XCTAssertEqual(floors.keepBelow, 2.0 * MeshRoofSlope.keepShareOfCeiling, accuracy: 0.001)
+    }
+
     func testAFlatCeilingIsNeverMoved() throws {
         let flat: [SIMD3<Float>] = [SIMD3(0.5, 1.9, 0.5), SIMD3(1.0, 1.9, 0.5), SIMD3(0.5, 1.9, 1.0)]
         let mesh = part(floorTriangles(y: 0, count: 25) + [flat], classes: Array(repeating: 2, count: 25) + [3])

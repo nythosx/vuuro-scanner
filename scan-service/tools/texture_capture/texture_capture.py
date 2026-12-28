@@ -13,6 +13,7 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ceiling_line
 import mesh_cleanup
+import pose_resets
 import plane_fill
 import sharpness
 from scipy.sparse import coo_matrix, csr_matrix
@@ -170,10 +171,10 @@ def tracking_jump(frame):
     return frame["m_s"] > JUMP_M_PER_S or frame["deg_s"] > JUMP_DEG_PER_S
 
 
-def steady_frames(frames):
+def steady_frames(frames, expected=()):
     runs = [[]]
     for frame in frames:
-        if tracking_jump(frame) and runs[-1]:
+        if tracking_jump(frame) and frame.get("index") not in expected and runs[-1]:
             runs.append([])
         runs[-1].append(frame)
     kept = max(runs, key=len)
@@ -1053,7 +1054,15 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
     frames = capture.frames
     if not frames:
         raise ValueError("the capture has no frame photos")
-    frames, jumped = steady_frames(frames)
+    resets = pose_resets.from_folder(capture_path)
+    if resets:
+        frames, cut = pose_resets.keyframes_after(frames, resets)
+        report["photos_before_pose_reset_left_out"] = cut
+        if cut:
+            log(f"{cut} photos left out: the phone reset its position, so photos from before the reset do not line up with the mesh")
+        if not frames:
+            raise ValueError("every frame photo was taken before the phone reset its position")
+    frames, jumped = steady_frames(frames, pose_resets.restart_keyframes(resets))
     report["photos_after_tracking_jump_left_out"] = jumped
     if jumped:
         log(f"{jumped} photos left out: the phone position jumped, so they do not line up with the mesh")

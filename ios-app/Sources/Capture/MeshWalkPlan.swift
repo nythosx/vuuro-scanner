@@ -106,6 +106,27 @@ struct MeshWalkPlan {
         return SIMD3<Float>(pole.x, floor.y, pole.y)
     }
 
+    static let wallMatchM: Float = 0.3
+    static let lowestWallM: Float = 0.5
+
+    static func edgeTop(a: SIMD2<Float>, along: SIMD2<Float>, inward: SIMD2<Float>, length: Float, floorY: Float, wallTops: [(centre: SIMD2<Float>, bottom: Float, top: Float)]) -> Float? {
+        var best: (off: Float, top: Float)?
+        for wall in wallTops {
+            let offset = wall.centre - a
+            let off = abs(flatDot(offset, inward))
+            let u = flatDot(offset, along)
+            guard off <= wallMatchM, u >= -wallMatchM, u <= length + wallMatchM, wall.top > floorY + lowestWallM, abs(wall.bottom - floorY) <= lowestWallM else { continue }
+            if best.map({ off < $0.off }) ?? true {
+                best = (off, wall.top)
+            }
+        }
+        return best?.top
+    }
+
+    func allows(_ stand: SIMD3<Float>) -> Bool {
+        isEmpty || onFloor(stand)
+    }
+
     static func flatDot(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> Float {
         a.x * b.x + a.y * b.y
     }
@@ -214,6 +235,12 @@ extension MeshWalkPlan {
             }
         }
         let wallHeight = heights.max() ?? Self.fallbackHeightM
+        let wallTops: [(centre: SIMD2<Float>, bottom: Float, top: Float)] = boxes.compactMap { box in
+            guard box.kind == "wall", box.transform.count == 16, box.dimensions.count == 3,
+                  box.transform.allSatisfy({ $0.isFinite }), box.dimensions[1].isFinite, box.dimensions[1] > 0 else { return nil }
+            let t = box.transform
+            return (SIMD2<Float>(t[12], t[14]), t[13] - box.dimensions[1] / 2, t[13] + box.dimensions[1] / 2)
+        }
         let openings: [(centre: SIMD3<Float>, width: Float, height: Float)] = boxes.compactMap { box in
             guard box.kind == "door" || box.kind == "opening", box.transform.count == 16, box.dimensions.count >= 2,
                   box.transform.allSatisfy({ $0.isFinite }), box.dimensions.allSatisfy({ $0.isFinite }) else { return nil }
@@ -237,7 +264,6 @@ extension MeshWalkPlan {
             guard twice != 0 else { continue }
             let side: Float = twice > 0 ? 1 : -1
             let floorY = points3.map { $0.y }.min() ?? 0
-            let top = floorY + wallHeight
             floors.append(Floor(points: points, y: floorY))
             for index in points.indices {
                 let a = points[index]
@@ -246,6 +272,7 @@ extension MeshWalkPlan {
                 guard length >= Self.minimumWallM else { continue }
                 let along = (b - a) / length
                 let inward = SIMD2<Float>(-along.y * side, along.x * side)
+                let top = Self.edgeTop(a: a, along: along, inward: inward, length: length, floorY: floorY, wallTops: wallTops) ?? floorY + wallHeight
                 var cuts: [(u0: Float, u1: Float, top: Float)] = []
                 for opening in openings {
                     let offset = SIMD2<Float>(opening.centre.x, opening.centre.z) - a

@@ -13,6 +13,8 @@ enum CeilingLine {
     static let storeyMarginM: Float = 0.1
     static let storeyMinShare = 0.05
     static let storeyMinPoints = 50
+    static let cellSpreadM: Float = 0.3
+    static let lowDropM: Float = 0.5
 
     struct Report: Equatable {
         var straysMoved = 0
@@ -110,13 +112,20 @@ enum CeilingLine {
         let nx = Int((x1 - x0) / cellM) + 1
         let nz = Int((z1 - z0) / cellM) + 1
         guard nx > 0, nz > 0, nx * nz <= 4_000_000 else { return nil }
+        var top = [Float](repeating: -.infinity, count: nx * nz)
+        for point in points where point.x.isFinite && point.y.isFinite && point.z.isFinite {
+            let index = Int((point.x - x0) / cellM) * nz + Int((point.z - z0) / cellM)
+            top[index] = max(top[index], point.y)
+        }
         var grid = [Float](repeating: .infinity, count: nx * nz)
         for point in points where point.x.isFinite && point.y.isFinite && point.z.isFinite {
-            let gx = Int((point.x - x0) / cellM)
-            let gz = Int((point.z - z0) / cellM)
-            let index = gx * nz + gz
-            grid[index] = min(grid[index], point.y)
+            let index = Int((point.x - x0) / cellM) * nz + Int((point.z - z0) / cellM)
+            if point.y >= top[index] - cellSpreadM {
+                grid[index] = min(grid[index], point.y)
+            }
         }
+        grid = withoutLowCells(grid, nx: nx, nz: nz)
+        guard grid.contains(where: { $0.isFinite }) else { return nil }
         var filled = [Float](repeating: .nan, count: nx * nz)
         let reachSquared = Float(reachCells * reachCells)
         for gx in 0..<nx {
@@ -168,6 +177,32 @@ enum CeilingLine {
             }
         }
         return Field(x0: x0, z0: z0, nx: nx, nz: nz, heights: smooth)
+    }
+
+    static func withoutLowCells(_ grid: [Float], nx: Int, nz: Int) -> [Float] {
+        var result = grid
+        var window: [Float] = []
+        window.reserveCapacity((2 * reachCells + 1) * (2 * reachCells + 1))
+        for gx in 0..<nx {
+            for gz in 0..<nz {
+                let own = grid[gx * nz + gz]
+                guard own.isFinite else { continue }
+                window.removeAll(keepingCapacity: true)
+                for sx in max(0, gx - reachCells)...min(nx - 1, gx + reachCells) {
+                    for sz in max(0, gz - reachCells)...min(nz - 1, gz + reachCells) {
+                        let value = grid[sx * nz + sz]
+                        if value.isFinite { window.append(value) }
+                    }
+                }
+                window.sort()
+                let middle = window.count / 2
+                let median = window.count % 2 == 1 ? window[middle] : (window[middle - 1] + window[middle]) / 2
+                if own < median - lowDropM {
+                    result[gx * nz + gz] = .infinity
+                }
+            }
+        }
+        return result
     }
 
     private static func reflect(_ index: Int, _ count: Int) -> Int {

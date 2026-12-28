@@ -463,6 +463,30 @@ $sameFloor['photos_360'] = [];
 $red = dg_overlap_vertices((new DollhouseGltfWriter())->write($sameFloor, fn (string $url): ?string => null));
 dg_check('rooms that overlap on the same floor are still flagged', $red > 0, 'no red vertices');
 
+$openingEdges = new ReflectionMethod(DollhouseGltfWriter::class, 'openingEdges');
+$lRoom = [[0, 0], [4.39, 0], [4.39, 2.82], [1.82, 2.82], [1.82, 1.89], [0, 1.89]];
+$cornerDoor = ['category' => 'door', 'position_m' => [0.0, 0.44], 'width_m' => 0.71];
+$picked = $openingEdges->invoke(null, $lRoom, [$cornerDoor]);
+dg_check('a door near a corner cuts only its own wall', $picked === [0 => 5], json_encode($picked));
+$middleDoor = ['category' => 'door', 'position_m' => [2.2, 0.05], 'width_m' => 0.8];
+$farDoor = ['category' => 'door', 'position_m' => [9.0, 9.0], 'width_m' => 0.8];
+$picked = $openingEdges->invoke(null, $lRoom, [$middleDoor, $farDoor]);
+dg_check('a door in the middle of a wall cuts that wall and a far door cuts none', $picked === [0 => 0], json_encode($picked));
+
+$triangulate = new ReflectionMethod(DollhouseGltfWriter::class, 'triangulate');
+$filledArea = static function (array $polygon) use ($triangulate): float {
+    $sum = 0.0;
+    foreach ($triangulate->invoke(null, $polygon) as [$i, $j, $k]) {
+        [$a, $b, $c] = [$polygon[$i], $polygon[$j], $polygon[$k]];
+        $sum += abs(($b[0] - $a[0]) * ($c[1] - $a[1]) - ($c[0] - $a[0]) * ($b[1] - $a[1])) / 2;
+    }
+    return $sum;
+};
+$closedRing = [[0, 0], [4, 0], [4, 3], [0, 3], [0, 0]];
+$repeatedCorner = [[0, 0], [4, 0], [4, 0], [4, 3], [0, 3]];
+dg_check('a floor outline that repeats its first corner keeps its whole area', abs($filledArea($closedRing) - 12.0) < 1e-6, (string) $filledArea($closedRing));
+dg_check('a floor outline with a repeated corner keeps its whole area', abs($filledArea($repeatedCorner) - 12.0) < 1e-6, (string) $filledArea($repeatedCorner));
+
 echo "\n" . count($failures) . " failure(s) out of $checks check(s).\n";
 if ($failures !== []) {
     fwrite(STDERR, "\nTEST VERDICT: RED\n");

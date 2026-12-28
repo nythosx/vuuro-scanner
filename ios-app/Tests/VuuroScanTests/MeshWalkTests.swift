@@ -12,7 +12,7 @@ final class MeshWalkTests: XCTestCase {
     private func room() -> [LidarRoomBox] {
         [
             LidarRoomBox(kind: "floor", category: "floor", transform: identity, dimensions: [4, 0, 3], corners: [[0, 0, 0], [4, 0, 0], [4, 0, 3], [0, 0, 3]]),
-            LidarRoomBox(kind: "wall", category: "wall", transform: identity, dimensions: [4, 2.5, 0]),
+            LidarRoomBox(kind: "wall", category: "wall", transform: moved(2, 1.25, 0), dimensions: [4, 2.5, 0]),
             LidarRoomBox(kind: "door", category: "door", transform: moved(2, 1, 0), dimensions: [0.9, 2, 0.1]),
             LidarRoomBox(kind: "object", category: "table", transform: moved(3, 0.4, 2), dimensions: [0.8, 0.8, 0.8])
         ]
@@ -69,6 +69,51 @@ final class MeshWalkTests: XCTestCase {
         let inL = try XCTUnwrap(corner.startStand(near: SIMD3<Float>(2, 0, 2)))
         XCTAssertTrue(MeshWalkPlan.inside(SIMD2<Float>(inL.x, inL.z), corner.floors[0].points))
         XCTAssertNil(MeshWalkPlan().startStand(near: SIMD3<Float>(0, 0, 0)))
+    }
+
+    func testEachWallKeepsItsOwnHeight() {
+        let boxes = [
+            LidarRoomBox(kind: "floor", category: "floor", transform: identity, dimensions: [4, 0, 3], corners: [[0, 0, 0], [4, 0, 0], [4, 0, 3], [0, 0, 3]]),
+            LidarRoomBox(kind: "wall", category: "wall", transform: moved(2, 1.25, 0), dimensions: [4, 2.5, 0]),
+            LidarRoomBox(kind: "wall", category: "wall", transform: moved(2, 1.38, 3), dimensions: [4, 2.76, 0])
+        ]
+        let plan = MeshWalkPlan(boxes: boxes)
+        let front = plan.walls.filter { abs($0.a.y) < 1e-4 && abs($0.b.y) < 1e-4 }
+        let back = plan.walls.filter { abs($0.a.y - 3) < 1e-4 && abs($0.b.y - 3) < 1e-4 }
+        let side = plan.walls.filter { abs($0.a.x) < 1e-4 && abs($0.b.x) < 1e-4 }
+        XCTAssertEqual(front.first?.y1 ?? 0, 2.5, accuracy: 1e-4)
+        XCTAssertEqual(back.first?.y1 ?? 0, 2.76, accuracy: 1e-4)
+        XCTAssertEqual(side.first?.y1 ?? 0, 2.76, accuracy: 1e-4)
+    }
+
+    func testAWallOnTheStoreyAboveDoesNotSetThisWallHeight() {
+        let boxes = [
+            LidarRoomBox(kind: "wall", category: "wall", transform: moved(2, 4.05, 0), dimensions: [4, 2.5, 0]),
+            LidarRoomBox(kind: "floor", category: "floor", transform: identity, dimensions: [4, 0, 3], corners: [[0, 0, 0], [4, 0, 0], [4, 0, 3], [0, 0, 3]]),
+            LidarRoomBox(kind: "wall", category: "wall", transform: moved(2, 1.3, 0), dimensions: [4, 2.6, 0])
+        ]
+        let plan = MeshWalkPlan(boxes: boxes)
+        let front = plan.walls.filter { abs($0.a.y) < 1e-4 && abs($0.b.y) < 1e-4 && $0.y0 < 1 }
+        XCTAssertEqual(front.first?.y1 ?? 0, 2.6, accuracy: 1e-4)
+    }
+
+    func testAStandOffThePlanFloorIsNotAllowed() {
+        let plan = MeshWalkPlan(boxes: room())
+        XCTAssertTrue(plan.allows(SIMD3<Float>(2, 0, 1.5)))
+        XCTAssertFalse(plan.allows(SIMD3<Float>(2, 0, -1.5)))
+        XCTAssertFalse(plan.allows(SIMD3<Float>(2, 1, 1.5)))
+        XCTAssertTrue(MeshWalkPlan().allows(SIMD3<Float>(50, 0, 50)))
+    }
+
+    func testThePortraitWalkViewIsWiderAcross() {
+        XCTAssertEqual(MeshWalk.viewFieldOfView(65, aspect: 16.0 / 9.0), 65, accuracy: 1e-4)
+        let tall = MeshWalk.viewFieldOfView(65, aspect: 9.0 / 19.5)
+        XCTAssertEqual(tall, MeshWalk.portraitFieldOfViewMax, accuracy: 1e-4)
+        let across = 2 * atan(tan(tall * Float.pi / 360) * 9.0 / 19.5) * 180 / Float.pi
+        XCTAssertTrue(across > 55)
+        XCTAssertTrue(MeshWalk.viewFieldOfView(22, aspect: 9.0 / 19.5) < 50)
+        XCTAssertEqual(MeshWalk.viewFieldOfView(65, aspect: .nan), 65, accuracy: 1e-4)
+        XCTAssertEqual(MeshWalk.radiansPerPoint(fieldOfViewDeg: tall, viewHeight: 800), tall * Float.pi / 180 / 800, accuracy: 1e-7)
     }
 
     func testTheFloorBelowIsOnlyInsideTheRoom() {

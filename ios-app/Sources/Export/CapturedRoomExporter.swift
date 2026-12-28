@@ -4,12 +4,12 @@ import simd
 
 struct RoomPlanCaptureExport: Codable {
     let story: Int
-    let floors: [SurfaceExport]
-    let walls: [SurfaceExport]
-    let doors: [SurfaceExport]
-    let windows: [SurfaceExport]
-    let openings: [SurfaceExport]
-    let objects: [SurfaceExport]
+    var floors: [SurfaceExport]
+    var walls: [SurfaceExport]
+    var doors: [SurfaceExport]
+    var windows: [SurfaceExport]
+    var openings: [SurfaceExport]
+    var objects: [SurfaceExport]
     var sections: [SectionExport]? = nil
 
     var roomType: RoomTypeExport? = nil

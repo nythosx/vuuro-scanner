@@ -344,6 +344,12 @@ enum RoomBoxAlignment {
         return total > 0 ? sum / total : nil
     }
 
+    static func trusted(_ report: Report) -> Bool {
+        if report.aligned { return true }
+        guard let before = report.misfitBefore else { return true }
+        return before < startMisfit
+    }
+
     static func align(_ boxes: [LidarRoomBox], surface: Surface) -> (boxes: [LidarRoomBox], report: Report) {
         var report = Report()
         let samples = wallSamples(boxes)

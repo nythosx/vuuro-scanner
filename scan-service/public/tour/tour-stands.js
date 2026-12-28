@@ -377,11 +377,17 @@
     var size = Number(d.size);
     var url = state.options.buildPhotoUrl ? state.options.buildPhotoUrl(d.url) : d.url;
     var promise = fetch(url, { credentials: 'same-origin' }).then(function (res) {
-      return res.ok ? res.arrayBuffer() : null;
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.arrayBuffer();
     }).then(function (buf) {
       if (!buf || buf.byteLength !== 6 * size * size * 2) return null;
       return { view: new DataView(buf), size: size, centerLocal: d.center_m.map(Number) };
     }).catch(function () {
+      if (depthCache[d.url] === promise) {
+        delete depthCache[d.url];
+        var at = depthOrder.indexOf(d.url);
+        if (at >= 0) depthOrder.splice(at, 1);
+      }
       return null;
     });
     depthCache[d.url] = promise;
@@ -1136,6 +1142,7 @@
       if (state.gl || !canvas.isConnected) return;
       var g = initGl(canvas);
       if (!g) return;
+      delete g.__tourTransition;
       state.gl = g;
       for (var i = 0; i < state.photoEls.length; i++) {
         state.photoEls[i].tex = null;
@@ -1968,8 +1975,16 @@
     var toSkyPhotos = skyboxPhotos(n.stand);
     var depthFrom = fromSky ? loadDepth(stand) : null;
     var depthTo = toSkyPhotos ? loadDepth(n.stand) : null;
+    var dropped = function () {
+      if (state.gl === g && state.stand === stand && state.pano) return false;
+      if (state.gl !== g && state.stand === stand) {
+        state.animating = false;
+        hideLoading();
+      }
+      return true;
+    };
     loadStandImages(toSkyPhotos || targetPhotos, function (loaded) {
-      if (state.gl !== g || state.stand !== stand || !state.pano) return;
+      if (dropped()) return;
       if (!window.Promise || (!depthFrom && !depthTo)) {
         startTransition(loaded, null, null);
         return;
@@ -1979,10 +1994,10 @@
         Promise.all([depthFrom, depthTo]),
         new Promise(function (resolve) { setTimeout(function () { resolve([null, null]); }, budget); })
       ]).then(function (cubes) {
-        if (state.gl !== g || state.stand !== stand || !state.pano) return;
+        if (dropped()) return;
         startTransition(loaded, cubes[0], cubes[1]);
       }, function () {
-        if (state.gl !== g || state.stand !== stand || !state.pano) return;
+        if (dropped()) return;
         startTransition(loaded, null, null);
       });
     });

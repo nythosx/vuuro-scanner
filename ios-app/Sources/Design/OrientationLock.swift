@@ -15,6 +15,21 @@ final class VuuroAppDelegate: NSObject, UIApplicationDelegate {
 
 enum OrientationLock {
     static var mask: UIInterfaceOrientationMask = .allButUpsideDown
+    private(set) static var portraitHolds = 0
+
+    @MainActor
+    static func holdPortrait() {
+        portraitHolds += 1
+        set(.portrait)
+    }
+
+    @MainActor
+    static func releasePortrait() {
+        portraitHolds = max(0, portraitHolds - 1)
+        if portraitHolds == 0 {
+            set(.allButUpsideDown)
+        }
+    }
 
     @MainActor
     static func set(_ newMask: UIInterfaceOrientationMask) {
@@ -43,7 +58,7 @@ private struct RotationUnlockedModifier: ViewModifier {
                 OrientationLock.set(.allButUpsideDown)
             }
             .onDisappear {
-                OrientationLock.set(previousMask ?? .portrait)
+                OrientationLock.set(OrientationLock.portraitHolds > 0 ? .portrait : (previousMask ?? .portrait))
                 previousMask = nil
             }
     }
@@ -51,10 +66,20 @@ private struct RotationUnlockedModifier: ViewModifier {
 
 @MainActor
 private struct PortraitLockedModifier: ViewModifier {
+    @State private var holding = false
+
     func body(content: Content) -> some View {
         content
-            .onAppear { OrientationLock.set(.portrait) }
-            .onDisappear { OrientationLock.set(.allButUpsideDown) }
+            .onAppear {
+                guard !holding else { return }
+                holding = true
+                OrientationLock.holdPortrait()
+            }
+            .onDisappear {
+                guard holding else { return }
+                holding = false
+                OrientationLock.releasePortrait()
+            }
     }
 }
 

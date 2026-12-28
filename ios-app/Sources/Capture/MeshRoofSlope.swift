@@ -14,6 +14,7 @@ enum MeshRoofSlope {
     static let cellM: Float = 1
     static let floorGapM: Float = 0.2
     static let floorBandM: Float = 0.3
+    static let ceilingTopShare: Float = 0.9
 
     struct FloorLevels {
         let fallback: Float
@@ -67,7 +68,7 @@ enum MeshRoofSlope {
         }
         guard samples.count >= minimumFloorSamples else { return nil }
         var levels = FloorLevels(samples: samples)
-        var top: Float?
+        var tops: [Float] = []
         for part in parts {
             guard let classes = part.classes, classes.count >= part.faceCount else { continue }
             let step = max(1, part.faceCount / floorSamples)
@@ -75,10 +76,11 @@ enum MeshRoofSlope {
                 guard classes[classes.startIndex + face] == ceilingClass else { return }
                 let center = (a + b + c) / 3
                 let height = center.y - levels.floorY(below: center)
-                if height.isFinite { top = max(top ?? height, height) }
+                if height.isFinite { tops.append(height) }
             }
         }
-        levels.ceilingTop = top
+        tops.sort()
+        levels.ceilingTop = tops.isEmpty ? nil : tops[min(tops.count - 1, max(0, Int((Float(tops.count) * ceilingTopShare).rounded(.up)) - 1))]
         return levels
     }
 

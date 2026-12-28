@@ -78,6 +78,27 @@ body {
   font-weight: 600;
 }
 
+.tour-status-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 320px;
+}
+
+.tour-status-retry {
+  display: block;
+  margin: 14px auto 0;
+  padding: 10px 18px;
+  min-height: 44px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
 .tour-plan-svg {
   position: absolute;
   inset: 0;

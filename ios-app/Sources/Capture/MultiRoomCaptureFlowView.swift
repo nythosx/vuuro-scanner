@@ -799,7 +799,7 @@ struct MultiRoomCaptureFlowView: View {
             for (index, item) in pending.enumerated() {
                 let data: Data
                 do {
-                    data = try JSONEncoder().encode(item.export)
+                    data = try JSONEncoder().encode(item.export.withFiniteValues().export)
                 } catch {
                     DiagnosticsLog.shared.record("Room \(index + 1) was left out of the saved walkthrough, it could not be encoded: \(error.localizedDescription)", category: .error)
                     continue
@@ -2338,8 +2338,8 @@ struct EarlyPlanUpload {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         do {
-            var data = try encoder.encode(export)
-            data.append(try encoder.encode(location))
+            var data = try encoder.encode(export.withFiniteValues().export)
+            data.append(try encoder.encode(location.flatMap { $0.isFinite ? $0 : nil }))
             return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         } catch {
             return nil

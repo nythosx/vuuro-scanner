@@ -3,7 +3,7 @@ import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { KTX2Loader } from './vendor/three/KTX2Loader.js';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import * as LiveRoute from './tour-live-route.js';
-import { walkFreeDistance, nearestRow, walkFloorY, clearancePush } from './tour-walk-fan.js';
+import { walkFreeDistance, nearestRow, walkFloorY, clearancePush, walkViewFov } from './tour-walk-fan.js';
 import { matchRoomMarks } from './tour-room-labels.js';
 import { storeyLevels, levelBounds, levelOf, levelNames } from './tour-model-levels.js';
 
@@ -72,6 +72,11 @@ var WALK_FAN_EDGE = 1.5;
 var WALK_HINT_MS = 6000;
 var WALK_KNEE_M = 0.5;
 var WALK_BACK_MARGIN_M = 0.05;
+var SHARP_RETRIES = 1;
+var SHARP_RETRY_MS = 3000;
+var FULL_RETRIES = 2;
+var FULL_RETRY_MS = 2500;
+var SHARP_NOTE_MS = 6000;
 var FLIGHT_BASE_MS = 1500;
 var FLIGHT_MS_PER_M = 220;
 var FLIGHT_MAX_MS = 3600;
@@ -853,6 +858,22 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
 
   this.renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
   this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  this.contextLost = false;
+  this.onContextLost = function () {
+    self.contextLost = true;
+    self.showLiveBadge('model_context_lost', 0);
+  };
+  this.onContextRestored = function () {
+    self.contextLost = false;
+    if (self.live) {
+      self.showLiveBadge('live_on', 0);
+    } else {
+      self.hideLiveBadge();
+    }
+    self.resize();
+  };
+  canvas.addEventListener('webglcontextlost', this.onContextLost);
+  canvas.addEventListener('webglcontextrestored', this.onContextRestored);
   this.scene = new THREE.Scene();
   this.hemi = new THREE.HemisphereLight(0xffffff, 0x8a8a8a, SCAN_HEMI);
   this.scene.add(this.hemi);
@@ -1877,7 +1898,7 @@ Viewer.prototype.setupWalk = function (canvas, center, box) {
       return;
     }
     if (pointer.moved) {
-      var scale = (self.fov * Math.PI / 180) / Math.max(canvas.clientHeight, 1);
+      var scale = (self.viewFov() * Math.PI / 180) / Math.max(canvas.clientHeight, 1);
       self.yaw += dx * scale * WALK_YAW_GAIN;
       self.pitch = Math.max(-1.45, Math.min(1.45, self.pitch + dy * scale * WALK_PITCH_GAIN));
       self.reticle.visible = false;
@@ -2025,7 +2046,13 @@ Viewer.prototype.showLiveBadge = function (key, ms) {
   badge.hidden = false;
   if (ms) {
     var self = this;
-    this.liveBadgeTimer = window.setTimeout(function () { self.hideLiveBadge(); }, ms);
+    this.liveBadgeTimer = window.setTimeout(function () {
+      if (self.live) {
+        self.showLiveBadge('live_on', 0);
+      } else {
+        self.hideLiveBadge();
+      }
+    }, ms);
   }
 };
 
@@ -2227,7 +2254,14 @@ Viewer.prototype.showReticle = function (surface, holdMs) {
   this.reticleHideAt = holdMs > 0 ? performance.now() + holdMs : 0;
 };
 
+Viewer.prototype.viewFov = function () {
+  return walkViewFov(this.fov, this.camera.aspect);
+};
+
 Viewer.prototype.teleport = function (point) {
+  if (this.planScene && this.layer === 'scan' && !this.floorUnder(new THREE.Vector3(point.x, point.y + WALK_EYE_M, point.z), point.y)) {
+    return;
+  }
   this.glide = { from: this.stand.clone(), to: this.clearance(point), start: performance.now() };
 };
 
@@ -2267,7 +2301,7 @@ Viewer.prototype.setNav = function (nav) {
   if (nav === 'walk') {
     this.controls.enabled = false;
     this.marker.visible = false;
-    this.camera.fov = this.fov;
+    this.camera.fov = this.viewFov();
     this.camera.updateProjectionMatrix();
     this.applyWalkPose();
   } else {
@@ -2437,7 +2471,7 @@ Viewer.prototype.flyToStand = function (stand, yaw, done) {
   this.flyTo({
     pos: new THREE.Vector3(landing.x, landing.y + WALK_EYE_M, landing.z),
     quat: new THREE.Quaternion().setFromEuler(new THREE.Euler(WALK_PITCH_START, yaw, 0, 'YXZ')),
-    fov: this.fov,
+    fov: this.viewFov(),
     lift: true
   }, function () {
     self.stand.copy(landing);
@@ -2600,27 +2634,65 @@ Viewer.prototype.liveLoops = function () {
       var along = [-data.inward[1], data.inward[0]];
       var low = Infinity;
       var high = -Infinity;
+      var base = Infinity;
       for (var i = 0; i < position.count; i++) {
         corner.fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld);
         var t = (corner.x - data.mid[0]) * along[0] + (corner.z - data.mid[1]) * along[1];
         low = Math.min(low, t);
         high = Math.max(high, t);
+        base = Math.min(base, corner.y);
       }
       if (isFinite(low) && isFinite(high)) {
         walls.push({
           mid: data.mid,
           inward: data.inward,
+          y: base,
           a: [data.mid[0] + along[0] * low, data.mid[1] + along[1] * low],
           b: [data.mid[0] + along[0] * high, data.mid[1] + along[1] * high]
         });
       }
     });
   }
-  var data = { walls: walls, loops: LiveRoute.chainLoops(walls) };
+  var levels = this.levels || [];
+  var loops = [];
+  if (levels.length > 1) {
+    var groups = new Map();
+    walls.forEach(function (wall) {
+      var at = levelOf(levels, wall.y);
+      if (!groups.has(at)) {
+        groups.set(at, []);
+      }
+      groups.get(at).push(wall);
+    });
+    groups.forEach(function (group, at) {
+      LiveRoute.chainLoops(group).forEach(function (loop) {
+        loop.level = at;
+        loop.walls = group;
+        loops.push(loop);
+      });
+    });
+  } else {
+    loops = LiveRoute.chainLoops(walls);
+  }
+  var data = { walls: walls, loops: loops };
   if (walls.length > 0) {
     this.liveLoopData = data;
   }
   return data;
+};
+
+Viewer.prototype.loopsAt = function (data, y) {
+  var levels = this.levels || [];
+  if (levels.length < 2) {
+    return data.loops;
+  }
+  var at = levelOf(levels, y);
+  return data.loops.filter(function (loop) { return loop.level === at; });
+};
+
+Viewer.prototype.sameLevel = function (a, b) {
+  var levels = this.levels || [];
+  return levels.length < 2 || levelOf(levels, a) === levelOf(levels, b);
 };
 
 Viewer.prototype.liveEntry = function (roomIndex) {
@@ -2629,8 +2701,8 @@ Viewer.prototype.liveEntry = function (roomIndex) {
     return null;
   }
   var data = this.liveLoops();
-  var loop = LiveRoute.pickLoop(data.loops, [pose.stand.x, pose.stand.z]);
-  var route = loop ? LiveRoute.buildRoute(loop, data.walls, LIVE_INSET_M) : null;
+  var loop = LiveRoute.pickLoop(this.loopsAt(data, pose.stand.y), [pose.stand.x, pose.stand.z]);
+  var route = loop ? LiveRoute.buildRoute(loop, loop.walls || data.walls, LIVE_INSET_M) : null;
   if (!route) {
     return { stand: pose.stand, yaw: pose.yaw, route: null };
   }
@@ -2708,8 +2780,8 @@ Viewer.prototype.updateWalk = function () {
       this.save();
     }
   }
-  if (Math.abs(this.camera.fov - this.fov) > 0.01) {
-    this.camera.fov = this.fov;
+  if (Math.abs(this.camera.fov - this.viewFov()) > 0.01) {
+    this.camera.fov = this.viewFov();
     this.camera.updateProjectionMatrix();
   }
   this.applyWalkPose();
@@ -2772,12 +2844,24 @@ Viewer.prototype.swapPhotos = function (fromGltf, toGltf) {
         material.needsUpdate = true;
       }
     });
+    var used = new Set();
     swaps.forEach(function (next, old) {
+      used.add(next);
       old.dispose();
+    });
+    to.forEach(function (texture) {
+      if (texture && !used.has(texture)) {
+        texture.dispose();
+      }
     });
     toGltf.scene.traverse(function (object) {
       if (object.isMesh) {
         object.geometry.dispose();
+        [].concat(object.material || []).forEach(function (material) {
+          if (!materials.has(material)) {
+            material.dispose();
+          }
+        });
       }
     });
     return true;
@@ -2795,6 +2879,8 @@ Viewer.prototype.dispose = function () {
     shared = { orbit: { position: this.camera.position.toArray(), target: this.controls.target.toArray() } };
   }
   var canvasNode = this.renderer.domElement;
+  canvasNode.removeEventListener('webglcontextlost', this.onContextLost);
+  canvasNode.removeEventListener('webglcontextrestored', this.onContextRestored);
   var listeners = this.walkListeners;
   canvasNode.removeEventListener('pointerdown', listeners.down);
   canvasNode.removeEventListener('pointermove', listeners.move);
@@ -3074,10 +3160,11 @@ Viewer.prototype.roomPhotos = function (roomIndex) {
   if (!pose || data.loops.length === 0) {
     return [];
   }
-  var loop = LiveRoute.pickLoop(data.loops, [pose.stand.x, pose.stand.z]);
+  var self = this;
+  var loop = LiveRoute.pickLoop(this.loopsAt(data, pose.stand.y), [pose.stand.x, pose.stand.z]);
   var shape = loop ? LiveRoute.polygon(loop) : null;
   var list = shape ? bestHighlights(this.highlights.filter(function (item) {
-    return LiveRoute.contains(shape, [item.position_m[0], item.position_m[2]]);
+    return LiveRoute.contains(shape, [item.position_m[0], item.position_m[2]]) && self.sameLevel(item.position_m[1], pose.stand.y);
   })) : [];
   this.highlightsByRoom[roomIndex] = list;
   return list;
@@ -3352,7 +3439,8 @@ function render(viewport, model, buildUrl, rooms, options) {
     active = new Viewer(viewport, gltf, caption(model), rooms, planLoader, false, Object.assign({}, options || {}, { buildUrl: buildUrl }));
     return active;
   };
-  var fullFirst = function () {
+  var fullFirst = function (attempt) {
+    attempt = attempt || 0;
     loadFull(null)
       .then(function (gltf) {
         if (token.cancelled) {
@@ -3364,7 +3452,25 @@ function render(viewport, model, buildUrl, rooms, options) {
         if (token.cancelled) {
           return;
         }
-        status(viewport, t('model_load_failed', { reason: err && err.message ? err.message : 'unknown error' }), true);
+        if (attempt < FULL_RETRIES && retryableDownload(err)) {
+          window.setTimeout(function () {
+            if (!token.cancelled) {
+              fullFirst(attempt + 1);
+            }
+          }, FULL_RETRY_MS);
+          return;
+        }
+        var failed = status(viewport, t('model_load_failed', { reason: err && err.message ? err.message : 'unknown error' }), true);
+        if (retryableDownload(err)) {
+          var again = document.createElement('button');
+          again.type = 'button';
+          again.className = 'tour-status-retry';
+          again.textContent = t('try_again');
+          again.addEventListener('click', function () {
+            render(viewport, model, buildUrl, rooms, options);
+          });
+          failed.parentNode.appendChild(again);
+        }
       });
   };
   if (typeof model.lite_url !== 'string') {
@@ -3382,26 +3488,68 @@ function render(viewport, model, buildUrl, rooms, options) {
         cancel();
         closeViewer.call(viewer);
       };
-      loadFull({ textContent: '' })
-        .then(function (fullGltf) {
-          if (token.cancelled || active !== viewer || viewer.disposed) {
-            disposeGltf(fullGltf);
-            return;
-          }
-          fitTextures(fullGltf.scene, textureBudget());
-          return viewer.swapPhotos(liteGltf, fullGltf);
-        })
-        .catch(function (err) {
-          if (!token.cancelled) {
+      var stillShown = function () {
+        return !token.cancelled && active === viewer && !viewer.disposed;
+      };
+      var sharpen = function (attempt) {
+        var loading = attempt === 0 ? loadFull({ textContent: '' }) : load(buildUrl(model.url), null, { textContent: '' });
+        loading
+          .then(function (fullGltf) {
+            if (!stillShown()) {
+              disposeGltf(fullGltf);
+              return;
+            }
+            fitTextures(fullGltf.scene, textureBudget());
+            return viewer.swapPhotos(liteGltf, fullGltf).then(function (swapped) {
+              if (swapped === false && stillShown()) {
+                console.warn('The sharp photos of the 3D scan do not match the light model, the light photos stay.');
+                viewer.showLiveBadge('model_sharp_failed', SHARP_NOTE_MS);
+              }
+            });
+          })
+          .catch(function (err) {
+            if (!stillShown()) {
+              return;
+            }
+            if (attempt < SHARP_RETRIES) {
+              window.setTimeout(function () {
+                if (stillShown()) {
+                  sharpen(attempt + 1);
+                }
+              }, SHARP_RETRY_MS);
+              return;
+            }
             console.warn('The sharp photos of the 3D scan did not load, the light photos stay:', err && err.message ? err.message : err);
-          }
-        });
+            viewer.showLiveBadge('model_sharp_failed', SHARP_NOTE_MS);
+          });
+      };
+      sharpen(0);
     }, function () {
       if (token.cancelled) {
         return;
       }
       fullFirst();
+    })
+    .catch(function (err) {
+      if (token.cancelled) {
+        return;
+      }
+      if (active instanceof Viewer) {
+        console.warn('The 3D scan view stopped after it opened:', err && err.message ? err.message : err);
+        return;
+      }
+      fullFirst();
     });
+}
+
+function retryableDownload(err) {
+  if (!err) {
+    return false;
+  }
+  if (err.retryable === true || err.name === 'TypeError') {
+    return true;
+  }
+  return /^HTTP (429|5\d\d)$/.test(String(err.message || ''));
 }
 
 function disposeGltf(gltf) {
@@ -3454,22 +3602,29 @@ function download(url, loading, token) {
       if (!res.ok) {
         throw new Error('HTTP ' + res.status);
       }
-      var total = Number(res.headers.get('Content-Length')) || 0;
+      var total = Number(res.headers.get('X-Model-Bytes')) || (res.headers.get('Content-Encoding') ? 0 : Number(res.headers.get('Content-Length'))) || 0;
       if (!res.body || !total) {
         return res.arrayBuffer();
       }
       var reader = res.body.getReader();
-      var chunks = [];
+      var out = new Uint8Array(total);
       var received = 0;
       var pump = function () {
         return reader.read().then(function (step) {
           if (step.done) {
-            var out = new Uint8Array(received);
-            var at = 0;
-            chunks.forEach(function (chunk) { out.set(chunk, at); at += chunk.length; });
-            return out.buffer;
+            if (received < total) {
+              var short = new Error('the download stopped at ' + Math.round(received * 100 / total) + '%');
+              short.retryable = true;
+              throw short;
+            }
+            return received === out.length ? out.buffer : out.slice(0, received).buffer;
           }
-          chunks.push(step.value);
+          if (received + step.value.length > out.length) {
+            var grown = new Uint8Array(Math.max(out.length * 2, received + step.value.length));
+            grown.set(out.subarray(0, received));
+            out = grown;
+          }
+          out.set(step.value, received);
           received += step.value.length;
           if (!token.cancelled) {
             loading.textContent = t('model_loading_percent', { percent: Math.min(100, Math.round(received * 100 / total)) });
