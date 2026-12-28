@@ -19,7 +19,7 @@ function mv_check(string $label, bool $pass, string $detail = ''): void
 
 function mv_hash(string $code, array $children = []): string
 {
-    return substr(md5(implode(':', array_merge([md5($code)], $children))), 0, 12);
+    return substr($children === [] ? md5($code) : md5(implode(':', array_merge([md5($code)], $children))), 0, 12);
 }
 
 $index = str_replace("\r\n", "\n", (string) file_get_contents(__DIR__ . '/../public/index.php'));

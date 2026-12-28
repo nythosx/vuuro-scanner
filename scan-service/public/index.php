@@ -1275,7 +1275,7 @@ function tourAssetHash(string $file, string $tourDir, array $visiting = []): ?st
             }
         }
     }
-    $hash = substr(md5(implode(':', $parts)), 0, 12);
+    $hash = substr(count($parts) === 1 ? $parts[0] : md5(implode(':', $parts)), 0, 12);
     $known[$file] = $hash;
     return $hash;
 }
