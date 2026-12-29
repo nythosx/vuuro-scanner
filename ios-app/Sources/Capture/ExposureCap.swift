@@ -26,7 +26,25 @@ enum HighResPhotoSettings {
 
 enum ExposureCap {
     static let targetSeconds = 1.0 / 120.0
+    static let driftFactor = 1.5
+    static let reapplyEveryS: TimeInterval = 2
+    static let maxReapplies = 20
     private static var applied = false
+    private static var lastReapplyAt: TimeInterval = -.infinity
+    private static var reapplies = 0
+
+    static func needsReapply(exposureS: Double, applied: Bool, now: TimeInterval, lastAt: TimeInterval, count: Int, target: Double = targetSeconds) -> Bool {
+        applied && exposureS > target * driftFactor && now - lastAt >= reapplyEveryS && count < maxReapplies
+    }
+
+    static func keep(exposureS: Double, now: TimeInterval) {
+        guard needsReapply(exposureS: exposureS, applied: applied, now: now, lastAt: lastReapplyAt, count: reapplies) else { return }
+        lastReapplyAt = now
+        reapplies += 1
+        applied = false
+        DiagnosticsLog.shared.record(String(format: "Shorter exposure set again (%ld time(s)): the camera was back at %.1f ms", reapplies, exposureS * 1000), category: .state)
+        applyIfEnabled()
+    }
 
     static func cappedDuration(minimum: CMTime, maximum: CMTime, target: Double = targetSeconds) -> CMTime {
         let wanted = CMTime(seconds: target, preferredTimescale: 1_000_000)
@@ -55,6 +73,8 @@ enum ExposureCap {
     }
 
     static func restore() {
+        reapplies = 0
+        lastReapplyAt = -.infinity
         guard applied else { return }
         applied = false
         guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else { return }

@@ -33,6 +33,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
     @Published private(set) var roomTypeConfirmations: [RoomTypeConfirmation?] = []
     @Published private(set) var completionStatus: RoomCompletionStatus = .scanning
     @Published private(set) var lookCheck = LookUpDownCheck()
+    @Published private(set) var roomPlanTip: String?
     @Published private(set) var floorChange: FloorChangeCheck.Direction?
     private var floorChangeCheck = FloorChangeCheck()
 
@@ -425,6 +426,7 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         wasRelocalized = afterRelocalization
         currentEntryDoorway = entryDoorway
         hitSceneSizeLimit = false
+        roomPlanTip = nil
         if let entryDoorway {
             DiagnosticsLog.shared.record("Next room started from the doorway at \(entryDoorway)", category: .info)
         }
@@ -883,6 +885,25 @@ final class MultiRoomCaptureCoordinator: NSObject, ObservableObject {
         heartbeatTask = nil
         UIApplication.shared.isIdleTimerDisabled = false
     }
+
+    static func tip(for instruction: RoomCaptureSession.Instruction) -> String? {
+        switch instruction {
+        case .normal:
+            return nil
+        case .moveCloseToWall:
+            return "Move closer to the wall"
+        case .moveAwayFromWall:
+            return "Move farther away from the wall"
+        case .slowDown:
+            return "Move the phone more slowly"
+        case .turnOnLight:
+            return "Turn on more light"
+        case .lowTexture:
+            return "Point at a spot with more detail"
+        @unknown default:
+            return nil
+        }
+    }
 }
 
 extension MultiRoomCaptureCoordinator: RoomCaptureSessionDelegate {
@@ -944,6 +965,7 @@ extension MultiRoomCaptureCoordinator: RoomCaptureSessionDelegate {
         PerfTrace.end(.scanStartToReady, detail: "first instruction")
         Task { @MainActor in
             DiagnosticsLog.shared.record("RoomPlan instruction (multi-room): \(instruction)", category: .instruction)
+            self.roomPlanTip = Self.tip(for: instruction)
         }
     }
 

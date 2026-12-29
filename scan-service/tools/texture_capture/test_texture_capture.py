@@ -408,5 +408,49 @@ class SteadyFramesTest(unittest.TestCase):
         self.assertEqual(tc.steady_frames(frames)[1], 0)
 
 
+
+class MeshMatchTest(unittest.TestCase):
+    def wall(self):
+        xs = np.linspace(-1, 1, 41)
+        gx, gy = np.meshgrid(xs, xs)
+        vertices = np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, -2.0)], axis=1)
+        faces = []
+        for row in range(40):
+            for col in range(40):
+                a = row * 41 + col
+                faces += [[a, a + 1, a + 41], [a + 1, a + 42, a + 41]]
+        return vertices, np.array(faces)
+
+    def frame(self, depth_m):
+        return {"pose": np.eye(4), "view": np.eye(4), "fx": 200.0, "fy": 200.0, "cx": 128.0, "cy": 96.0, "width": 256, "height": 192, "depth": np.full((48, 64), depth_m, dtype=np.float32)}
+
+    def test_a_photo_whose_depth_sees_past_the_mesh_is_left_out(self):
+        vertices, faces = self.wall()
+        frames = [self.frame(2.0) for _ in range(4)] + [self.frame(3.0)]
+        shares = tc.mesh_match_shares(frames, vertices, faces)
+        self.assertGreater(shares[0], 0.9)
+        self.assertLess(shares[4], 0.1)
+        kept, dropped = tc.matching_frames(frames, vertices, faces)
+        self.assertEqual(dropped, 1)
+        self.assertEqual(len(kept), 4)
+        self.assertTrue(all(f["depth"][0, 0] == 2.0 for f in kept))
+
+    def test_no_more_than_the_cap_of_photos_is_left_out(self):
+        vertices, faces = self.wall()
+        frames = [self.frame(2.0) for _ in range(2)] + [self.frame(3.0) for _ in range(3)]
+        kept, dropped = tc.matching_frames(frames, vertices, faces)
+        self.assertEqual(dropped, int(len(frames) * tc.MATCH_MAX_DROP))
+        self.assertEqual(len(kept), len(frames) - dropped)
+
+    def test_a_photo_without_depth_or_with_too_little_seen_is_kept(self):
+        vertices, faces = self.wall()
+        far = self.frame(2.0)
+        far["view"] = np.eye(4)
+        far["view"][2, 3] = 10.0
+        none = self.frame(2.0)
+        none["depth"] = None
+        self.assertEqual(tc.mesh_match_shares([far, none], vertices, faces), [None, None])
+        self.assertEqual(tc.matching_frames([far, none], vertices, faces)[1], 0)
+
 if __name__ == "__main__":
     unittest.main()

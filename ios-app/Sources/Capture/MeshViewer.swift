@@ -1200,6 +1200,7 @@ struct MeshViewer: View {
             Task { @MainActor in
                 defer {
                     sending = false
+                    sendingTest = false
                     HeavyBuildLock.shared.release(lockId)
                     CrashWatch.shared.endStep("Send to web tour")
                 }
@@ -2098,6 +2099,7 @@ enum MeshSceneBuilder {
         material.diffuse.wrapS = .clamp
         material.diffuse.wrapT = .clamp
         material.diffuse.mipFilter = .linear
+        material.diffuse.maxAnisotropy = 8
         return material
     }
 

@@ -20,6 +20,7 @@ final class RoomPhotoCaptureCoordinator: ObservableObject {
     private var standCellByPhotoId: [String: Int] = [:]
     @Published private(set) var standPitchDeg: Double = 0
     @Published private(set) var standMovingTooFast = false
+    @Published private(set) var lastShotBlurPx: Float?
     @Published private(set) var standTrackingLimited = false
     @Published private(set) var captureWarnings: [CaptureWarning] = []
     @Published private(set) var suggestedStandPositionLocal: CGPoint?
@@ -196,6 +197,16 @@ final class RoomPhotoCaptureCoordinator: ObservableObject {
         let minX = world.map { $0[0] }.min() ?? 0
         let minZ = world.map { $0[2] }.min() ?? 0
         return (SIMD2<Double>(minX, minZ), world.map { CGPoint(x: $0[0] - minX, y: $0[2] - minZ) })
+    }
+
+    static let shakyShotBlurPx = LidarMotionSpeed.holdBlurPx
+
+    static func shotBlurPx(from first: (pose: simd_float4x4, time: TimeInterval), to later: (pose: simd_float4x4, time: TimeInterval), exposureS: TimeInterval, focalPx: Float) -> Float? {
+        guard later.time > first.time else { return nil }
+        var speed = LidarMotionSpeed()
+        speed.update(first.pose, at: first.time)
+        speed.update(later.pose, at: later.time)
+        return LidarMotionSpeed.blurPixels(angularDegPerS: speed.angularDegPerS, linearMPerS: speed.linearMPerS, exposureS: exposureS, focalPx: focalPx, distanceM: LidarMotionSpeed.assumedDistanceM)
     }
 
     static func isDark(ambientIntensity: Double, wasDark: Bool) -> Bool {
@@ -424,6 +435,14 @@ final class RoomPhotoCaptureCoordinator: ObservableObject {
         }
         let jpegData = encoded.data
         let jpegSize = encoded.size
+        lastShotBlurPx = arSession.currentFrame.flatMap { later in
+            Self.shotBlurPx(
+                from: (frame.camera.transform, frame.timestamp),
+                to: (later.camera.transform, later.timestamp),
+                exposureS: frame.camera.exposureDuration,
+                focalPx: frame.camera.intrinsics[0][0]
+            )
+        }
 
         let t = frame.camera.transform.columns.3
         let worldX = Double(t.x)

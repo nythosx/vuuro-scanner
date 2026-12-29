@@ -1061,9 +1061,12 @@ struct RoomPhotoCaptureOverlay: View {
             try? await Task.sleep(nanoseconds: 100_000_000)
             withAnimation(.easeOut(duration: 0.2)) { flashVisible = false }
         }
-        await coordinator.capturePhoto()
+        let captured = await coordinator.capturePhoto()
         if coordinator.isMaximumReached {
             showToast("That's the maximum of \(coordinator.maximumPhotos) photos for this room.")
+        } else if captured, let blur = coordinator.lastShotBlurPx, blur > RoomPhotoCaptureCoordinator.shakyShotBlurPx {
+            DiagnosticsLog.shared.record(String(format: "Tour photo taken while the phone moved, blur about %.1f px", blur), category: .state)
+            showToast("The phone moved during the photo. Hold it still when you tap for a sharp photo.")
         }
     }
 

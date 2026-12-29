@@ -957,7 +957,7 @@
     } else if (state.mode === 'plan' && walkthroughEnabled()) {
       showHint(window.TourStandStrings.t('hint_plan_walk'));
     } else {
-      var hintKey = state.mode === 'photos' ? 'hint_photos' : state.mode === 'dollhouse' ? 'hint_model' : state.mode === 'model' ? 'hint_model' : (state.hasModel && !state.hasPhotos ? 'hint_plan_enter' : 'hint_plan');
+      var hintKey = state.mode === 'photos' ? 'hint_photos' : state.mode === 'dollhouse' ? 'hint_model' : state.mode === 'model' ? 'hint_model_walk' : (state.hasModel && !state.hasPhotos ? 'hint_plan_enter' : 'hint_plan');
       showHint(window.TourStrings.t(hintKey));
     }
     els.minimap.hidden = state.mode !== 'photos';

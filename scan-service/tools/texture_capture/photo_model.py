@@ -184,7 +184,7 @@ def default_paths(zip_path):
     return base + "-photo-model.glb", base + "-pc"
 
 
-def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_planes=True, free_space=True, log=print, clean=True, structure_planes=False, seam_cost=texture_capture.SEAM_COST):
+def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_planes=True, free_space=True, log=print, clean=True, structure_planes=False, seam_cost=texture_capture.SEAM_COST, depth_holes=True, drop_unmatched=True):
     default_out, default_work = default_paths(zip_path)
     out = os.path.abspath(out or default_out)
     work = os.path.abspath(work or default_work)
@@ -193,9 +193,9 @@ def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_plan
     log(f"capture {capture_id}: {written} files unpacked, {skipped} already there")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     part = out + ".part"
-    cache = os.path.join(folder, f"scores-{texture_capture.SCORE_VERSION}{'-fill' if fill_planes else ''}{'-clean-ceil' if clean else ''}{'-struct' if structure_planes else ''}{'-' + str(max_frames) if max_frames else ''}.npz")
+    cache = os.path.join(folder, f"scores-{texture_capture.SCORE_VERSION}{'-fill' if fill_planes else ''}{'-clean-ceil' if clean else ''}{'-struct' if structure_planes else ''}{'-holes' if depth_holes else ''}{'-matched' if drop_unmatched else ''}{'-' + str(max_frames) if max_frames else ''}.npz")
     try:
-        report = texture_capture.texture_capture(folder, part, max_frames, log=log, cache=cache, colour=colour, free_space=free_space, fill_planes=fill_planes, clean=clean, structure_planes=structure_planes, seam_cost=seam_cost)
+        report = texture_capture.texture_capture(folder, part, max_frames, log=log, cache=cache, colour=colour, free_space=free_space, fill_planes=fill_planes, clean=clean, structure_planes=structure_planes, seam_cost=seam_cost, depth_holes=depth_holes, drop_unmatched=drop_unmatched)
         problem = glb_problem(part)
         if problem is not None:
             raise CaptureZipError("the Photo model came out unusable: " + problem)
@@ -220,13 +220,15 @@ def main(argv=None):
     parser.add_argument("--raw", action="store_true", help="keep the mesh as scanned: no clean-up under the floor, at the ceiling or in small holes")
     parser.add_argument("--structure-planes", action="store_true", help="draw the walls from the clean RoomPlan planes and leave out the scanned wall triangles that lie on them")
     parser.add_argument("--no-free-space", action="store_true", help="keep triangles that the depth sees through in many photos")
+    parser.add_argument("--no-depth-holes", action="store_true", help="leave holes open where the depth saw a surface that the phone mesh left out")
+    parser.add_argument("--keep-unmatched", action="store_true", help="keep photos whose depth does not match the mesh from where the phone says it was")
     parser.add_argument("--seam-cost", type=float, default=texture_capture.SEAM_COST, help="higher keeps the photo of a neighbour more often, so there are fewer and larger photo patches")
     args = parser.parse_args(argv)
     if not os.path.isfile(args.zip):
         print(f"error: {args.zip} does not exist", file=sys.stderr)
         return 1
     try:
-        report = build(args.zip, args.out, args.work, args.max_frames, args.colour, not args.no_fill_planes, not args.no_free_space, clean=not args.raw, structure_planes=args.structure_planes, seam_cost=args.seam_cost)
+        report = build(args.zip, args.out, args.work, args.max_frames, args.colour, not args.no_fill_planes, not args.no_free_space, clean=not args.raw, structure_planes=args.structure_planes, seam_cost=args.seam_cost, depth_holes=not args.no_depth_holes, drop_unmatched=not args.keep_unmatched)
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

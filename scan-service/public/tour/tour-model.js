@@ -724,6 +724,8 @@ function fitTextures(root, budget) {
     if (!context) {
       return;
     }
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     if (typeof image.close === 'function') {
       image.close();
@@ -732,6 +734,27 @@ function fitTextures(root, budget) {
     map.needsUpdate = true;
   });
   return scale;
+}
+
+var MAX_ANISOTROPY = 8;
+
+function sharpenTextures(root, renderer) {
+  var level = Math.min(MAX_ANISOTROPY, renderer.capabilities.getMaxAnisotropy());
+  if (!(level > 1)) {
+    return;
+  }
+  root.traverse(function (object) {
+    if (!object.isMesh) {
+      return;
+    }
+    [].concat(object.material || []).forEach(function (material) {
+      var map = material && material.map;
+      if (map && map.anisotropy !== level) {
+        map.anisotropy = level;
+        map.needsUpdate = true;
+      }
+    });
+  });
 }
 
 var PORTRAIT_MAX_PULL_BACK = 3;
@@ -858,6 +881,7 @@ function Viewer(viewport, gltf, info, rooms, loadPlan, planOnly, options) {
 
   this.renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
   this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  sharpenTextures(gltf.scene, this.renderer);
   this.contextLost = false;
   this.onContextLost = function () {
     self.contextLost = true;
@@ -2041,6 +2065,7 @@ Viewer.prototype.showLiveBadge = function (key, ms) {
     return;
   }
   window.clearTimeout(this.liveBadgeTimer);
+  this.liveBadgeKey = key;
   badge.textContent = t(key);
   badge.classList.toggle('is-live', key === 'live_on');
   badge.hidden = false;
@@ -2053,6 +2078,17 @@ Viewer.prototype.showLiveBadge = function (key, ms) {
         self.hideLiveBadge();
       }
     }, ms);
+  }
+};
+
+Viewer.prototype.clearLiveBadge = function (key) {
+  if (!this.liveBadge || this.liveBadge.hidden || this.liveBadgeKey !== key) {
+    return;
+  }
+  if (this.live) {
+    this.showLiveBadge('live_on', 0);
+  } else {
+    this.hideLiveBadge();
   }
 };
 
@@ -2822,6 +2858,7 @@ Viewer.prototype.swapPhotos = function (fromGltf, toGltf) {
       disposeGltf(toGltf);
       return false;
     }
+    sharpenTextures(toGltf.scene, self.renderer);
     var swaps = new Map();
     from.forEach(function (texture, index) {
       if (texture && to[index]) {
@@ -3504,6 +3541,8 @@ function render(viewport, model, buildUrl, rooms, options) {
               if (swapped === false && stillShown()) {
                 console.warn('The sharp photos of the 3D scan do not match the light model, the light photos stay.');
                 viewer.showLiveBadge('model_sharp_failed', SHARP_NOTE_MS);
+              } else {
+                viewer.clearLiveBadge('model_sharp_loading');
               }
             });
           })
@@ -3523,6 +3562,9 @@ function render(viewport, model, buildUrl, rooms, options) {
             viewer.showLiveBadge('model_sharp_failed', SHARP_NOTE_MS);
           });
       };
+      if (!viewer.live) {
+        viewer.showLiveBadge('model_sharp_loading', 0);
+      }
       sharpen(0);
     }, function () {
       if (token.cancelled) {

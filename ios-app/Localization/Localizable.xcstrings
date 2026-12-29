@@ -10602,6 +10602,86 @@
                     }
                 }
             }
+        },
+        "Move closer to the wall": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Move closer to the wall"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ga dichter bij de muur staan"
+                    }
+                }
+            }
+        },
+        "Move farther away from the wall": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Move farther away from the wall"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Ga verder van de muur af staan"
+                    }
+                }
+            }
+        },
+        "Move the phone more slowly": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Move the phone more slowly"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Beweeg de telefoon langzamer"
+                    }
+                }
+            }
+        },
+        "Turn on more light": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Turn on more light"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Doe meer licht aan"
+                    }
+                }
+            }
+        },
+        "Point at a spot with more detail": {
+            "localizations": {
+                "en": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Point at a spot with more detail"
+                    }
+                },
+                "nl": {
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": "Richt op een plek met meer detail"
+                    }
+                }
+            }
         }
     },
     "version": "1.0"

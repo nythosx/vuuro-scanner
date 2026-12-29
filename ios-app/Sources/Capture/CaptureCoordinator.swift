@@ -96,6 +96,7 @@ final class CaptureCoordinator: NSObject, ObservableObject {
     @Published private(set) var liveStats: CaptureLiveStats = .empty
     @Published private(set) var completionStatus: RoomCompletionStatus = .scanning
     @Published private(set) var lookCheck = LookUpDownCheck()
+    @Published private(set) var roomPlanTip: String?
 
     private var completionEstimator = RoomCompletionEstimator()
 
@@ -245,6 +246,7 @@ final class CaptureCoordinator: NSObject, ObservableObject {
         roomCustomName = nil
         hasAnsweredRoomType = false
         isApproachingSizeLimit = false
+        roomPlanTip = nil
         liveStats = .empty
         completionStatus = .scanning
         lookCheck = LookUpDownCheck()
@@ -646,6 +648,7 @@ extension CaptureCoordinator: RoomCaptureSessionDelegate {
     nonisolated func captureSession(_ session: RoomCaptureSession, didProvide instruction: RoomCaptureSession.Instruction) {
         Task { @MainActor in
             DiagnosticsLog.shared.record("RoomPlan instruction: \(instruction)", category: .instruction)
+            self.roomPlanTip = MultiRoomCaptureCoordinator.tip(for: instruction)
         }
     }
 

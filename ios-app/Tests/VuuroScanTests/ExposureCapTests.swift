@@ -16,6 +16,17 @@ final class ExposureCapTests: XCTestCase {
         XCTAssertEqual(ExposureCap.cappedDuration(minimum: CMTime(value: 1, timescale: 8000), maximum: tooLong).seconds, 1.0 / 240.0, accuracy: 0.00001)
     }
 
+    func testTheCapIsSetAgainWhenTheCameraDriftsBackToALongerExposure() {
+        let drifted = 1.0 / 60.0
+        let held = 1.0 / 120.0
+        XCTAssertTrue(ExposureCap.needsReapply(exposureS: drifted, applied: true, now: 10, lastAt: -.infinity, count: 0))
+        XCTAssertFalse(ExposureCap.needsReapply(exposureS: held, applied: true, now: 10, lastAt: -.infinity, count: 0))
+        XCTAssertFalse(ExposureCap.needsReapply(exposureS: drifted, applied: false, now: 10, lastAt: -.infinity, count: 0))
+        XCTAssertFalse(ExposureCap.needsReapply(exposureS: drifted, applied: true, now: 10, lastAt: 9, count: 1))
+        XCTAssertTrue(ExposureCap.needsReapply(exposureS: drifted, applied: true, now: 12, lastAt: 9, count: 1))
+        XCTAssertFalse(ExposureCap.needsReapply(exposureS: drifted, applied: true, now: 100, lastAt: 9, count: ExposureCap.maxReapplies))
+    }
+
     func testTheShorterExposureIsOffUntilTheUserTurnsItOn() {
         let key = "shortExposureEnabled"
         let before = UserDefaults.standard.object(forKey: key)

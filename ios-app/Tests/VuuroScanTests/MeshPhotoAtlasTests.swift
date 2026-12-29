@@ -46,6 +46,16 @@ final class MeshPhotoAtlasTests: XCTestCase {
         XCTAssertLessThanOrEqual(plan.pageCount, 2)
     }
 
+    func testShrunkPartsGrowBackUntilThePagesAreFull() {
+        let rects = (0..<30).map { MeshPhotoAtlas.Rect(slot: $0, x: 0, y: 0, width: 1920, height: 1440) }
+        guard let plan = MeshPhotoAtlas.plan(rects, pages: 2) else { return XCTFail("the parts should shrink to fit") }
+        XCTAssertNil(MeshPhotoAtlas.pack(rects, scale: min(1, plan.scale * MeshPhotoAtlas.growStep), pages: 2))
+        let quarters = (0..<8).map { MeshPhotoAtlas.Rect(slot: $0, x: 0, y: 0, width: 1024, height: 1024) }
+        guard let full = MeshPhotoAtlas.plan(quarters, pages: 2) else { return XCTFail("eight quarter pages fit two pages") }
+        XCTAssertEqual(full.scale, 1)
+        XCTAssertEqual(full.pageCount, 2)
+    }
+
     func testRemapPutsAPhotoPointOnItsPagePlace() {
         let rect = MeshPhotoAtlas.Rect(slot: 0, x: 100, y: 200, width: 400, height: 300)
         let place = MeshPhotoAtlas.Placement(page: 0, x: 1024, y: 512, width: 200, height: 150)

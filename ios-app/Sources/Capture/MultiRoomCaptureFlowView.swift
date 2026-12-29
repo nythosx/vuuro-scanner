@@ -1190,6 +1190,18 @@ struct MultiRoomCaptureFlowView: View {
             .padding(.horizontal, 20)
             .padding(.top, 8)
 
+            if let tip = coordinator.roomPlanTip {
+                Text(vuuroLocalized(tip))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.6), in: Capsule())
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("multiCapture.roomPlanTip")
+            }
+
             Spacer().frame(height: 12)
 
             HStack(alignment: .top, spacing: 0) {

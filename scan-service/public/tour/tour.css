@@ -1616,7 +1616,7 @@ body {
 .tour-model-caption {
   position: absolute;
   left: 16px;
-  bottom: 84px;
+  top: 60px;
   margin: 0;
   font-size: 12px;
   color: #555;

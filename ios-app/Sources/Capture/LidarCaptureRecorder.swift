@@ -1156,6 +1156,7 @@ final class LidarCaptureRecorder {
     }
 
     private func updatePace(_ frame: ARFrame) {
+        ExposureCap.keep(exposureS: frame.camera.exposureDuration, now: ProcessInfo.processInfo.systemUptime)
         let blur = LidarMotionSpeed.blurPixels(angularDegPerS: motion.angularDegPerS, linearMPerS: motion.linearMPerS, exposureS: frame.camera.exposureDuration, focalPx: frame.camera.intrinsics[0][0], distanceM: LidarMotionSpeed.assumedDistanceM)
         paceBlur = LidarMotionSpeed.smoothedPace(previous: paceBlur, blurPx: blur)
         paceWalk = LidarMotionSpeed.smoothedWalk(previous: paceWalk, mPerS: motion.linearMPerS)

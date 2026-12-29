@@ -11,6 +11,7 @@ enum MeshPhotoAtlas {
     static let bytesPerPage = pageSize * pageSize * 4 * 4 / 3
     static let minScale: Float = 0.1
     static let shrinkStep: Float = 0.9
+    static let growStep: Float = 1.04
     static let greyByte: CGFloat = 128.0 / 255.0
     static let folderName = "PhotoAtlas"
     static let staleAfter: TimeInterval = 24 * 3600
@@ -134,7 +135,13 @@ enum MeshPhotoAtlas {
         let capacity = Double(pages) * Double(pageSize * pageSize) * Double(packingShare)
         var scale = Float(min(1, (capacity / max(area, 1)).squareRoot()))
         while scale >= minScale {
-            if let packed = pack(rects, scale: scale, pages: pages) {
+            if var packed = pack(rects, scale: scale, pages: pages) {
+                var grown = min(1, scale * growStep)
+                while scale < 1, let bigger = pack(rects, scale: grown, pages: pages) {
+                    packed = bigger
+                    scale = grown
+                    grown = min(1, scale * growStep)
+                }
                 return Plan(rects: rects, placements: packed.placements, heights: packed.heights, scale: scale)
             }
             scale *= shrinkStep

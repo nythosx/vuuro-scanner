@@ -191,4 +191,14 @@ final class RoomPhotoCaptureCoordinatorTests: XCTestCase {
         XCTAssertEqual(frame.local.map(\.x).min() ?? .nan, 0, accuracy: 1e-6)
         XCTAssertEqual(frame.local.map(\.y).min() ?? .nan, 0, accuracy: 1e-6)
     }
+
+    func testAPhotoTakenWhileTurningIsFlaggedAndAStillOneIsNot() {
+        let still = matrix_identity_float4x4
+        let turned = simd_float4x4(simd_quatf(angle: .pi / 6, axis: SIMD3<Float>(0, 1, 0)))
+        let moving = RoomPhotoCaptureCoordinator.shotBlurPx(from: (still, 1.0), to: (turned, 1.1), exposureS: 1.0 / 60, focalPx: 1400)
+        XCTAssertGreaterThan(moving ?? 0, RoomPhotoCaptureCoordinator.shakyShotBlurPx)
+        let held = RoomPhotoCaptureCoordinator.shotBlurPx(from: (still, 1.0), to: (still, 1.1), exposureS: 1.0 / 60, focalPx: 1400)
+        XCTAssertEqual(held ?? -1, 0, accuracy: 1e-4)
+        XCTAssertNil(RoomPhotoCaptureCoordinator.shotBlurPx(from: (still, 1.0), to: (turned, 1.0), exposureS: 1.0 / 60, focalPx: 1400))
+    }
 }

@@ -25,6 +25,10 @@ from scipy.sparse.linalg import cg, lsqr
 MIN_DISTANCE = 0.1
 JUMP_M_PER_S = 5.0
 JUMP_DEG_PER_S = 360.0
+MATCH_MIN_SHARE = 0.5
+MATCH_MIN_POINTS = 300
+MATCH_MAX_DROP = 0.3
+MATCH_SAMPLE = 150_000
 MAX_DISTANCE = 6.0
 MIN_FACING = 0.2
 RELAXED_FACING = 0.05
@@ -179,6 +183,35 @@ def steady_frames(frames, expected=()):
         runs[-1].append(frame)
     kept = max(runs, key=len)
     return kept, len(frames) - len(kept)
+
+
+def mesh_match_shares(frames, vertices, faces, sample=MATCH_SAMPLE, minimum_points=MATCH_MIN_POINTS):
+    if len(faces) == 0:
+        return [None] * len(frames)
+    centroids = vertices[faces].mean(axis=1)
+    if len(centroids) > sample:
+        centroids = centroids[np.random.default_rng(0).choice(len(centroids), sample, replace=False)]
+    shares = []
+    for frame in frames:
+        if frame["depth"] is None:
+            shares.append(None)
+            continue
+        u, v, along = project(centroids, frame)
+        seen = inside(u, v, along, frame) & (along >= 0.3) & (along <= 5)
+        measured = depth_at(frame, u, v)
+        known = seen & (measured > 0)
+        slack = 0.1 + 0.03 * along
+        match = int((known & (np.abs(measured - along) <= slack)).sum())
+        past = int((known & (measured - along > slack)).sum())
+        shares.append(match / (match + past) if match + past >= minimum_points else None)
+    return shares
+
+
+def matching_frames(frames, vertices, faces, minimum=MATCH_MIN_SHARE, max_drop=MATCH_MAX_DROP):
+    shares = mesh_match_shares(frames, vertices, faces)
+    worst = sorted((index for index, share in enumerate(shares) if share is not None and share < minimum), key=lambda index: shares[index])
+    dropped = set(worst[:int(len(frames) * max_drop)])
+    return [frame for index, frame in enumerate(frames) if index not in dropped], len(dropped)
 
 
 def reference_blur(blur, width):
@@ -1047,7 +1080,7 @@ def write_glb(path, vertices, faces, groups, pages, quality=90, extras=None):
         out.write(bin_data)
 
 
-def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None, colour="views", free_space=False, mesh_folder=None, fill_planes=False, clean=False, structure_planes=False, seam_cost=SEAM_COST, skip_blurry=False):
+def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None, colour="views", free_space=False, mesh_folder=None, fill_planes=False, clean=False, structure_planes=False, seam_cost=SEAM_COST, skip_blurry=False, depth_holes=False, drop_unmatched=False):
     started = time.time()
     report = {}
     capture = load_capture(capture_path, mesh_folder)
@@ -1066,6 +1099,11 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
     report["photos_after_tracking_jump_left_out"] = jumped
     if jumped:
         log(f"{jumped} photos left out: the phone position jumped, so they do not line up with the mesh")
+    if drop_unmatched:
+        frames, unmatched = matching_frames(frames, capture.vertices, capture.faces)
+        report["photos_not_matching_mesh_left_out"] = unmatched
+        if unmatched:
+            log(f"{unmatched} photos left out: their depth does not match the mesh from where the phone says it was")
     sharpness.annotate(frames)
     if max_frames and len(frames) > max_frames:
         frames = sharpness.pick(frames, max_frames)
@@ -1096,6 +1134,14 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         vertices = np.concatenate([vertices, stairs["vertices"]])
         all_classes = np.concatenate([all_classes, np.zeros(len(stairs["faces"]), dtype=all_classes.dtype)])
         all_behind = np.concatenate([all_behind, np.zeros(len(stairs["faces"]), dtype=bool)])
+    if depth_holes:
+        import depth_fill
+        hole_vertices, hole_faces, hole_report = depth_fill.depth_fill(frames, vertices[np.unique(faces)], boxes)
+        report.update(hole_report)
+        faces = np.concatenate([faces, hole_faces.astype(faces.dtype) + len(vertices)])
+        vertices = np.concatenate([vertices, hole_vertices])
+        all_classes = np.concatenate([all_classes, np.zeros(len(hole_faces), dtype=all_classes.dtype)])
+        all_behind = np.concatenate([all_behind, np.zeros(len(hole_faces), dtype=bool)])
     if fill_planes:
         fill_vertices, fill_faces, fill_classes, fill_report, fill_behind = plane_fill.plane_fill(vertices[np.unique(faces)], boxes, backing=clean, seen_past=(lambda points: seen_past_counts(points, frames)) if clean else None)
         report.update(fill_report)
