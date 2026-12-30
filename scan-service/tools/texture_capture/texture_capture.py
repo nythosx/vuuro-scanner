@@ -34,10 +34,18 @@ MIN_FACING = 0.2
 RELAXED_FACING = 0.05
 CORNER_INSET = 0.25
 HOLD_BLUR_PX = 6.0
-BLUR_POWER = 2
+BLUR_POWER = 4
+EDGE_PENALTY = 8.0
+EDGE_REACH_PX = 2
+EDGE_JUMP_M = 0.1
+EDGE_JUMP_SHARE = 0.03
+DEPTH_FIT_M = 0.02
+DEPTH_FIT_SHARE = 0.01
+DEPTH_FIT_MAX = 64.0
+FUSED_PIECE_MIN_AREA = 0.05
 SOFT_FLOOR = 0.2
 SOFT_POWER = 2
-SCORE_VERSION = "sharp2-stairs"
+SCORE_VERSION = "fit-edge"
 MAX_LABELS = 5
 SEAM_COST = 0.4
 BP_ROUNDS = 12
@@ -62,6 +70,8 @@ SMOOTH_WEIGHT = 1.0
 TARGET_WEIGHT = 0.2
 FREE_SPACE_MIN = 3
 FREE_SPACE_SHARE = 4.0
+FREE_SPACE_SLACK_M = 0.1
+FREE_SPACE_SLACK_SHARE = 0.03
 OUTLIER_DISTANCE = 0.15
 OUTLIER_PENALTY = 6.0
 SEAM_BLEND_SCREEN = 0.05
@@ -314,18 +324,42 @@ def score_faces(corners, normals, frame, relaxed=False):
     known = measured > 0
     agrees = np.abs(measured - calong) <= tolerance(calong, relaxed)
     ok &= np.where(known, agrees, not relaxed)
+    misfit = np.where(known, np.abs(measured - calong), 0.0)
     for k in range(3):
         point = corners[:, k] + (centroid - corners[:, k]) * CORNER_INSET
         u, v, along = project(point, frame)
         m = depth_at(frame, u, v)
         hidden = inside(u, v, along, frame) & (m > 0) & (along - m > tolerance(along, relaxed))
         ok &= ~hidden
+        misfit = np.maximum(misfit, np.where(inside(u, v, along, frame) & (m > 0), np.abs(m - along), 0.0))
     half_w, half_h = frame["width"] / 2, frame["height"] / 2
     off = np.maximum(np.abs(cu - half_w) / half_w, np.abs(cv - half_h) / half_h)
-    penalty = blur_penalty(frame["blur"]) * sharpness.penalty(frame.get("sharp")) * soft_penalty(frame.get("sharp"))
+    penalty = blur_penalty(frame["blur"]) * sharpness.penalty(frame.get("sharp")) * soft_penalty(frame.get("sharp")) * edge_penalty(frame, cu, cv, calong) * depth_fit_penalty(misfit, calong)
     density = frame["fx"] * frame["fy"] * facing * facing / np.maximum(distance * distance, 1e-9)
     score = np.where(ok & (density > 0), 1e6 * (1 + off) * penalty / np.maximum(density, 1e-12), np.inf)
     return score
+
+
+def depth_fit_penalty(misfit, along):
+    if DEPTH_FIT_MAX <= 1:
+        return np.ones_like(misfit)
+    scale = DEPTH_FIT_M + DEPTH_FIT_SHARE * along
+    return np.minimum(DEPTH_FIT_MAX, 1 + (misfit / scale) ** 2)
+
+
+def edge_penalty(frame, u, v, along):
+    depth = frame["depth"]
+    if depth is None or EDGE_PENALTY == 1:
+        return np.ones_like(u)
+    dh, dw = depth.shape
+    sx = EDGE_REACH_PX * frame["width"] / dw
+    sy = EDGE_REACH_PX * frame["height"] / dh
+    samples = np.stack([depth_at(frame, u + du, v + dv) for du, dv in ((0, 0), (sx, 0), (-sx, 0), (0, sy), (0, -sy))])
+    known = samples > 0
+    high = np.where(known, samples, -np.inf).max(axis=0)
+    low = np.where(known, samples, np.inf).min(axis=0)
+    jump = np.where(known.sum(axis=0) >= 2, high - low, 0)
+    return np.where(jump > EDGE_JUMP_M + EDGE_JUMP_SHARE * along, EDGE_PENALTY, 1.0)
 
 
 def blur_penalty(blur):
@@ -378,7 +412,7 @@ def free_space_votes(corners, frames, log):
         seen = inside(u, v, along, frame) & (along >= 0.3) & (along <= 5)
         measured = depth_at(frame, u, v)
         known = seen & (measured > 0)
-        slack = 0.1 + 0.03 * along
+        slack = FREE_SPACE_SLACK_M + FREE_SPACE_SLACK_SHARE * along
         support += (known & (np.abs(measured - along) <= slack)).astype(np.int32)
         through += (known & (measured - along > slack)).astype(np.int32)
         if (index + 1) % 50 == 0:
@@ -1080,9 +1114,10 @@ def write_glb(path, vertices, faces, groups, pages, quality=90, extras=None):
         out.write(bin_data)
 
 
-def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None, colour="views", free_space=False, mesh_folder=None, fill_planes=False, clean=False, structure_planes=False, seam_cost=SEAM_COST, skip_blurry=False, depth_holes=False, drop_unmatched=False):
+def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None, colour="views", free_space=False, mesh_folder=None, fill_planes=False, clean=False, structure_planes=False, seam_cost=SEAM_COST, skip_blurry=False, depth_holes=False, drop_unmatched=False, fused=False):
     started = time.time()
     report = {}
+    piece_minimum = FUSED_PIECE_MIN_AREA if fused else mesh_cleanup.PIECE_MIN_AREA
     capture = load_capture(capture_path, mesh_folder)
     frames = capture.frames
     if not frames:
@@ -1228,8 +1263,8 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         report["ceiling_high_faces_left_out"] = int(high.sum())
         faces, classes, corners, normals, active, slots, costs, behind = faces[~high], classes[~high], corners[~high], normals[~high], active[~high], slots[~high], costs[~high], behind[~high]
         src, dst = edge_neighbours(faces)
-        pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst)
-        spurs = mesh_cleanup.spur_keep(len(faces), src, dst)
+        pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst, piece_minimum)
+        spurs = np.ones(len(faces), dtype=bool) if fused else mesh_cleanup.spur_keep(len(faces), src, dst)
         loose = pieces & spurs
         cut_off = mesh_cleanup.cut_off_pieces(faces, ~loose, src, dst, np.unique(ceiling_faces))
         held_parts.append((faces[cut_off], classes[cut_off], slots[cut_off], costs[cut_off], behind[cut_off]))
@@ -1238,7 +1273,7 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         report["spur_faces_left_out"] = int((pieces & ~spurs & ~cut_off).sum())
         faces, classes, corners, normals, active, slots, costs, behind = faces[loose], classes[loose], corners[loose], normals[loose], active[loose], slots[loose], costs[loose], behind[loose]
         src, dst = edge_neighbours(faces)
-        pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst)
+        pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst, piece_minimum)
         faces, classes, corners, normals, active, slots, costs, behind = faces[pieces], classes[pieces], corners[pieces], normals[pieces], active[pieces], slots[pieces], costs[pieces], behind[pieces]
         src, dst = edge_neighbours(faces)
         level = mesh_cleanup.floor_level(boxes)
@@ -1250,7 +1285,7 @@ def texture_capture(capture_path, out_path, max_frames=0, log=print, cache=None,
         report["cut_ribbon_faces_left_out"] = int(ribbon.sum())
         faces, classes, corners, normals, active, slots, costs, behind = faces[~ribbon], classes[~ribbon], corners[~ribbon], normals[~ribbon], active[~ribbon], slots[~ribbon], costs[~ribbon], behind[~ribbon]
         src, dst = edge_neighbours(faces)
-        pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst)
+        pieces = mesh_cleanup.piece_area_keep(vertices, faces, src, dst, piece_minimum)
         faces, classes, corners, normals, active, slots, costs, behind = faces[pieces], classes[pieces], corners[pieces], normals[pieces], active[pieces], slots[pieces], costs[pieces], behind[pieces]
         src, dst = edge_neighbours(faces)
         vertices, ceiling_report = ceiling_line.trim(vertices, faces, ceiling_faces)

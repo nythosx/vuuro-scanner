@@ -5,7 +5,10 @@ enum MeshHoleFill {
     static let folder = "mesh_fill"
     static let gapM: Float = 0.06
     static let minPieceFaces = 300
-    static let version = "2"
+    static let version = "3"
+    static let primaryMinDepthOnlyFrames = 150
+    static let primaryMaxLeftOutShare = 0.05
+    static let primaryMaxFaces = 1_200_000
     static let versionName = "fill_version.txt"
     static let parallelReachM: Float = 0.15
     static let parallelCellM: Float = 0.05
@@ -29,6 +32,44 @@ enum MeshHoleFill {
 
         var vertexCount: Int { vertices.count / 3 }
         var faceCount: Int { faces.count / 3 }
+    }
+
+    static func primaryReport(captureURL: URL) -> LidarDepthMeshReport? {
+        let manifest: LidarCaptureManifest
+        do {
+            manifest = try LidarCaptureLibrary.manifest(at: captureURL)
+        } catch {
+            DiagnosticsLog.shared.record("Photo model: capture.json could not be read, so the scanned mesh is used: \(error.localizedDescription)", category: .error)
+            return nil
+        }
+        let resets = max(manifest.stats.poseResets ?? 0, manifest.stats.poseResetEvents?.count ?? 0)
+        guard resets == 0 else {
+            DiagnosticsLog.shared.record("Photo model: the phone reset its position during the capture (\(resets) resets), so the depth frames do not all line up and the scanned mesh is used", category: .state)
+            return nil
+        }
+        let fillURL = captureURL.appendingPathComponent(folder, isDirectory: true)
+        guard let built = FileManager.default.contents(atPath: fillURL.appendingPathComponent(versionName).path), String(decoding: built, as: UTF8.self) == version else { return nil }
+        guard let data = FileManager.default.contents(atPath: fillURL.appendingPathComponent(DepthMeshFusion.reportName).path) else { return nil }
+        let report: LidarDepthMeshReport
+        do {
+            report = try JSONDecoder().decode(LidarDepthMeshReport.self, from: data)
+        } catch {
+            DiagnosticsLog.shared.record("Photo model: the depth mesh report could not be read, so the scanned mesh is used: \(error.localizedDescription)", category: .error)
+            return nil
+        }
+        guard report.depthOnlyFramesUsed >= primaryMinDepthOnlyFrames, report.faces > 0 else { return nil }
+        guard report.faces <= primaryMaxFaces else {
+            DiagnosticsLog.shared.record("Photo model: the depth mesh has \(report.faces) triangles, more than \(primaryMaxFaces) the phone can colour safely, so the scanned mesh is used", category: .state)
+            return nil
+        }
+        guard report.resetsUnreadable != true, (report.resetFramesRealigned ?? 0) == 0 else { return nil }
+        let leftOut = report.resetFramesLeftOut ?? 0
+        let total = report.framesUsed + report.depthOnlyFramesUsed + leftOut
+        guard Double(leftOut) <= primaryMaxLeftOutShare * Double(total) else {
+            DiagnosticsLog.shared.record("Photo model: \(leftOut) of \(total) depth frames were left out after the phone reset its position, so the scanned mesh is used", category: .state)
+            return nil
+        }
+        return report
     }
 
     static func needsRun(captureURL: URL, manifest: LidarCaptureManifest) -> Bool {

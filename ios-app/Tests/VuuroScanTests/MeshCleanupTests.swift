@@ -67,6 +67,17 @@ final class MeshCleanupTests: XCTestCase {
         XCTAssertGreaterThan(result.kept.count, floor.count * 9 / 10)
     }
 
+    func testASmallThingStaysInTheDepthMesh() {
+        var sheet = Sheet()
+        _ = sheet.add(x: 0...2, z: 0...2, y: 0, classId: 2)
+        let small = sheet.add(x: 3...3.3, z: 3...3.3, y: 1, classId: 0)
+        let all = Array(0..<(sheet.faces.count / 3))
+        let result = MeshCleanup.keep(sheet.part, kept: all, room: room, fused: true)
+        XCTAssertEqual(result.removed.fragments, 0)
+        XCTAssertEqual(result.removed.spurs, 0)
+        XCTAssertTrue(Set(small).isSubset(of: Set(result.kept)))
+    }
+
     func testPiecesOutsideTheRoomWallsAreLeftOutButNotAtAWindowOrFarAway() {
         XCTAssertFalse(room.isOutside(SIMD3<Float>(2, 1, 2)))
         XCTAssertFalse(room.isOutside(SIMD3<Float>(4.1, 1, 2)))
@@ -141,6 +152,44 @@ final class MeshCleanupTests: XCTestCase {
         let level = world[0].y
         XCTAssertTrue(world.allSatisfy { abs($0.y - level) < 1e-5 })
         XCTAssertLessThan(abs(level), 0.011)
+    }
+
+    private func wallBox() -> LidarRoomBox {
+        LidarRoomBox(kind: "wall", category: "wall", transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 1.25, 0, 1], dimensions: [4, 2.5, 0])
+    }
+
+    private func bumpyWall(offset: Float) -> Sheet {
+        var sheet = Sheet()
+        _ = sheet.add(x: 0.5...3.5, z: 0.2...2.2, y: 0, classId: 1)
+        for start in stride(from: 0, to: sheet.vertices.count, by: 3) {
+            let height = sheet.vertices[start + 2]
+            sheet.vertices[start + 1] = height
+            sheet.vertices[start + 2] = offset + ((start / 3) % 2 == 0 ? 0.015 : -0.015)
+        }
+        return sheet
+    }
+
+    func testBumpyWallPointsAreMadeFlatWhereTheScanPutTheWall() {
+        let sheet = bumpyWall(offset: 0.03)
+        let kept = Array(0..<(sheet.faces.count / 3))
+        let walls = MeshCleanup.snapWalls([sheet.part], kept: [kept], boxes: [wallBox()])
+        XCTAssertEqual(walls.planes, 1)
+        XCTAssertEqual(walls.snapped, sheet.vertices.count / 3)
+        let world = MeshCleanup.worldPoints(walls.parts[0])
+        let level = world[0].z
+        XCTAssertTrue(world.allSatisfy { abs($0.z - level) < 1e-5 })
+        XCTAssertEqual(level, 0.03, accuracy: 0.016)
+    }
+
+    func testFloorAndFarPointsAreNotPulledOntoTheWall() {
+        var sheet = Sheet()
+        _ = sheet.add(x: 0.5...3.5, z: 0.0...0.05, y: 0, classId: 2)
+        let floor = MeshCleanup.snapWalls([sheet.part], kept: [Array(0..<(sheet.faces.count / 3))], boxes: [wallBox()])
+        XCTAssertEqual(floor.snapped, 0)
+        let far = bumpyWall(offset: 0.3)
+        let none = MeshCleanup.snapWalls([far.part], kept: [Array(0..<(far.faces.count / 3))], boxes: [wallBox()])
+        XCTAssertEqual(none.snapped, 0)
+        XCTAssertEqual(none.planes, 0)
     }
 
     func testOnlyCutEdgePointsAreSmoothedAndNotFar() {

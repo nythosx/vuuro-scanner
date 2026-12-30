@@ -53,6 +53,7 @@ struct LidarDepthMeshReport: Codable, Equatable {
 enum DepthMeshFusion {
     static let identifier = "depth_fusion"
     static let baseVoxel: Float = 0.04
+    static let fillVoxel: Float = 0.02
     static let truncationVoxels = 3
     static let maxVoxels = 10_000_000
     static let bytesPerVoxel = 12
@@ -141,7 +142,7 @@ enum DepthMeshFusion {
         }
     }
 
-    static func run(captureURL: URL, folder: String = meshFolder, progress: (@Sendable (Double) -> Void)? = nil) -> Result<LidarDepthMeshReport, Error> {
+    static func run(captureURL: URL, folder: String = meshFolder, voxel startVoxel: Float = baseVoxel, progress: (@Sendable (Double) -> Void)? = nil) -> Result<LidarDepthMeshReport, Error> {
         let started = Date()
         var keyframes: [MeshFrame] = []
         var depthOnly: [MeshFrame] = []
@@ -204,7 +205,7 @@ enum DepthMeshFusion {
         let loadedBoxes = loadOriginalBoxes(captureURL: captureURL)
         let mesh: Mesh
         let voxel: Float
-        switch fuse(usable, lower: lower, upper: upper, boxes: loadedBoxes.boxes, progress: progress) {
+        switch fuse(usable, lower: lower, upper: upper, boxes: loadedBoxes.boxes, startVoxel: startVoxel, progress: progress) {
         case .success(let result):
             mesh = result.0
             voxel = result.1
@@ -299,10 +300,10 @@ enum DepthMeshFusion {
         return Cloud(points: points, weights: weights, origin: origin)
     }
 
-    private static func fuse(_ frames: [MeshFrame], lower rawLower: SIMD3<Float>, upper rawUpper: SIMD3<Float>, boxes: [LidarRoomBox], progress: (@Sendable (Double) -> Void)?) -> Result<(Mesh, Float), Error> {
+    private static func fuse(_ frames: [MeshFrame], lower rawLower: SIMD3<Float>, upper rawUpper: SIMD3<Float>, boxes: [LidarRoomBox], startVoxel: Float, progress: (@Sendable (Double) -> Void)?) -> Result<(Mesh, Float), Error> {
         let lower = rawLower - SIMD3<Float>(repeating: padding)
         let upper = rawUpper + SIMD3<Float>(repeating: padding)
-        var voxel = baseVoxel
+        var voxel = startVoxel
         var dims = dimensions(lower, upper, voxel)
         var limit = maxVoxels
         let available = os_proc_available_memory()

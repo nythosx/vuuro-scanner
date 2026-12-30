@@ -46,6 +46,38 @@ final class MeshPhotoAtlasTests: XCTestCase {
         XCTAssertLessThanOrEqual(plan.pageCount, 2)
     }
 
+    func testFarPhotoPartsKeepMoreDetailThanCloseOnesWhenThePagesAreFull() {
+        let far = (0..<10).map { MeshPhotoAtlas.Rect(slot: $0, x: 0, y: 0, width: 600, height: 600, density: 500) }
+        let close = (10..<20).map { MeshPhotoAtlas.Rect(slot: $0, x: 0, y: 0, width: 600, height: 600, density: 2500) }
+        let rects = far + close
+        guard let uniform = MeshPhotoAtlas.uniformPlan(rects, pages: 1) else { return XCTFail("the parts should shrink to fit") }
+        guard let plan = MeshPhotoAtlas.plan(rects, pages: 1) else { return XCTFail("the parts should fit") }
+        XCTAssertLessThan(uniform.scale, 1)
+        XCTAssertEqual(plan.pageCount, 1)
+        let farUniform = uniform.placements[0].width
+        for index in far.indices {
+            XCTAssertGreaterThan(plan.placements[index].width, farUniform)
+        }
+        for index in close.indices {
+            XCTAssertLessThan(plan.placements[far.count + index].width, plan.placements[0].width)
+            XCTAssertGreaterThan(Float(plan.placements[far.count + index].width) * 2500, Float(plan.placements[0].width) * 500 * 0.9)
+        }
+        for place in plan.placements {
+            XCTAssertLessThanOrEqual(place.x + place.width, MeshPhotoAtlas.pageSize)
+            XCTAssertLessThanOrEqual(place.y + place.height, MeshPhotoAtlas.pageSize)
+        }
+    }
+
+    func testPartsWithoutDetailInfoShrinkTheSameAsBefore() {
+        let rects = (0..<30).map { MeshPhotoAtlas.Rect(slot: $0, x: 0, y: 0, width: 1920, height: 1440) }
+        XCTAssertEqual(MeshPhotoAtlas.plan(rects, pages: 2)?.scale, MeshPhotoAtlas.uniformPlan(rects, pages: 2)?.scale)
+    }
+
+    func testDetailIsPhotoPixelsPerMetre() {
+        let rect = MeshPhotoAtlas.rect(slot: 0, faces: [0], uvs: [0, 0, 0.1, 0, 0, 0.1], width: 1000, height: 1000, worldArea: 0.005)
+        XCTAssertEqual(rect.density, 1000, accuracy: 1)
+    }
+
     func testShrunkPartsGrowBackUntilThePagesAreFull() {
         let rects = (0..<30).map { MeshPhotoAtlas.Rect(slot: $0, x: 0, y: 0, width: 1920, height: 1440) }
         guard let plan = MeshPhotoAtlas.plan(rects, pages: 2) else { return XCTFail("the parts should shrink to fit") }

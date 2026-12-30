@@ -114,6 +114,8 @@ final class CeilingCutTests: XCTestCase {
         XCTAssertTrue(FacingWallHide.isCeilingZone(wallAbove, levels))
         let wallTop = [SIMD3<Float>(1.98, top - 0.03, 2), SIMD3<Float>(2.02, top - 0.03, 2), SIMD3<Float>(2.0, top + 0.045, 2)]
         XCTAssertTrue(FacingWallHide.isCeilingZone(wallTop, levels))
+        let wallBelowTop = [SIMD3<Float>(1.98, top - 0.12, 2), SIMD3<Float>(2.02, top - 0.12, 2), SIMD3<Float>(2.0, top - 0.03, 2)]
+        XCTAssertTrue(FacingWallHide.isCeilingZone(wallBelowTop, levels))
     }
 
     func testWallFaceThatOnlyReachesPastTheCeilingIsKept() throws {

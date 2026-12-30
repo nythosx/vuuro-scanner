@@ -81,6 +81,15 @@ enum MeshPhotoTexturer {
         var nearby: [Int32] = []
     }
 
+    struct PartPick {
+        var valid: [Bool] = []
+        var slots: [Int] = []
+        var uvs: [Float] = []
+        var best: [Float] = []
+        var outliers: [[Int32]] = []
+        var nearby: [Int32] = []
+    }
+
     struct Camera {
         let view: simd_float4x4
         let position: SIMD3<Float>
@@ -222,7 +231,10 @@ enum MeshPhotoTexturer {
     static let unfilledGrey: Float = 0.6
     static let sliverMinLongEdge: Float = 0.35
     static let sliverMaxThinness: Float = 0.05
-    static let smoothRounds = 8
+    static let smoothRounds = 16
+    static let hintCellM: Float = 0.1
+    static let hintWeight = 3
+    static let hintCellLimit: Float = 1e8
     static let photoSwitchCost: Float = 0.6
     static let mainPhotoLimit = 50
     static let mainCoverShare: Float = 0.97
@@ -246,6 +258,13 @@ enum MeshPhotoTexturer {
     static let blownOutLevel: UInt8 = 250
     static let tooDarkLevel: UInt8 = 6
     static let badExposurePenalty: Float = 4
+    static let edgePenalty: Float = 8
+    static let edgeReachPx: Float = 2
+    static let edgeJumpM: Float = 0.1
+    static let edgeJumpShare: Float = 0.03
+    static let depthFitM: Float = 0.02
+    static let depthFitShare: Float = 0.01
+    static let depthFitMax: Float = 64
     static let gainSampleCeiling: Float = 0.96
     static let invalidPoint = SIMD3<Float>(repeating: 1e9)
 
@@ -327,6 +346,8 @@ enum MeshPhotoTexturer {
         var outlierFaces = 0
         let keptCameras = kept.map { cameras[$0] }
         monitor.beginStage()
+        var picks: [PartPick] = []
+        picks.reserveCapacity(parts.count)
         for (part, input) in parts.enumerated() {
             restSeconds += pace()
             if stopped() { return .failure(CancellationError()) }
@@ -381,12 +402,29 @@ enum MeshPhotoTexturer {
                 }
             }
             if stopped() { return .failure(CancellationError()) }
+            picks.append(PartPick(valid: valid, slots: slots, uvs: faceUVs, best: best, outliers: outliers, nearby: nearby))
+            monitor.tick(of: parts.count * 2, from: 0.7, to: 0.85)
+        }
+        let hints = dominantSlots(parts: parts, world: world, valid: picks.map(\.valid), slots: picks.map(\.slots))
+        for (part, input) in parts.enumerated() {
+            restSeconds += pace()
+            if stopped() { return .failure(CancellationError()) }
+            let base = partStart[part]
+            let points = world[part]
+            let valid = picks[part].valid
+            let best = picks[part].best
+            let outliers = picks[part].outliers
+            let nearby = picks[part].nearby
+            var slots = picks[part].slots
+            var faceUVs = picks[part].uvs
+            picks[part] = PartPick()
+            let partHints = hints[part]
             let facesOf = facesByVertex(input, vertexCount: points.count, valid: valid)
             smoothChoices(input, world: points, facesOf: facesOf, valid: valid, best: best, slots: &slots, uvs: &faceUVs, cameras: keptCameras, isVisible: { slot, face in
                 isVisible(visible, camera: kept[slot], face: base + face, words: words)
             }, penalty: { slot, face in
                 (outliers[face].contains(Int32(slot)) ? outlierPenalty : 1) * tier(slot)
-            }, isCancelled: stopped)
+            }, hint: { face in Int(partHints[face]) }, isCancelled: stopped)
             for face in 0..<input.faceCount where valid[face] {
                 if slots[face] >= 0 {
                     inPhoto += 1
@@ -414,7 +452,7 @@ enum MeshPhotoTexturer {
             looseTotal += looseFilled
             mainFaces += slots.filter { $0 >= 0 && $0 < mainSlots.count && mainSlots[$0] }.count
             states.append(PartState(valid: valid, slots: slots, uvs: faceUVs, nearby: nearby))
-            monitor.tick(of: parts.count, from: 0.7, to: 0.85)
+            monitor.tick(of: parts.count * 2, from: 0.7, to: 0.85)
         }
         monitor.endStage("picking photos")
         DiagnosticsLog.shared.record("Photo hole fix \(holeFix.title): \(looseTotal) faces took the photo of a neighbour without a clear view, \(slivers) thin stretched triangles left out", category: .state)
@@ -485,8 +523,13 @@ enum MeshPhotoTexturer {
             for chart in MeshPhotoAtlas.charts(faceCount: input.faceCount, corner: { faceIndex(input, $0, $1) }, slots: usedSlots) {
                 guard let first = chart.first, photoSizes.indices.contains(state.slots[first]) else { continue }
                 let slot = state.slots[first]
-                for face in chart { map[face] = Int32(rects.count) }
-                rects.append(MeshPhotoAtlas.rect(slot: slot, faces: chart, uvs: state.uvs, width: photoSizes[slot].width, height: photoSizes[slot].height))
+                var worldArea: Float = 0
+                for face in chart {
+                    map[face] = Int32(rects.count)
+                    let (a, b, c) = facePoints(input, world: world[part], face: face)
+                    worldArea += simd_length(simd_cross(b - a, c - a)) / 2
+                }
+                rects.append(MeshPhotoAtlas.rect(slot: slot, faces: chart, uvs: state.uvs, width: photoSizes[slot].width, height: photoSizes[slot].height, worldArea: worldArea))
             }
             chartOf.append(map)
         }
@@ -494,7 +537,8 @@ enum MeshPhotoTexturer {
         guard let atlas = MeshPhotoAtlas.plan(rects, pages: pageLimit) else {
             return .failure(PlainError(message: "The photo parts do not fit in the texture pages."))
         }
-        DiagnosticsLog.shared.record("Photo model atlas: \(rects.count) photo parts from \(Set(rects.map(\.slot)).count) photos on \(atlas.pageCount) of up to \(pageLimit) pages at \(Int((atlas.scale * 100).rounded()))% size", category: .state)
+        let fullParts = atlas.placements.indices.filter { atlas.placements[$0].width >= rects[$0].width && atlas.placements[$0].height >= rects[$0].height }.count
+        DiagnosticsLog.shared.record("Photo model atlas: \(rects.count) photo parts from \(Set(rects.map(\.slot)).count) photos on \(atlas.pageCount) of up to \(pageLimit) pages at \(Int((atlas.scale * 100).rounded()))% size, \(fullParts) parts at full size", category: .state)
         var floorTotal = 0
         var boostTriangles = [[MeshPhotoBoost.Triangle]](repeating: [], count: atlas.pageCount)
         for (part, input) in parts.enumerated() {
@@ -543,13 +587,15 @@ enum MeshPhotoTexturer {
                     }
                 }
                 let key = (page + 1) * 256 + Int(faceClass(input, face))
-                for corner in 0..<3 {
+                let slot = state.slots[face]
+                let order = slot >= 0 && slot < keptCameras.count && facesAway(facePoints(input, world: world[part], face: face), from: keptCameras[slot].position) ? [0, 2, 1] : [0, 1, 2]
+                for corner in order {
                     let index = Int(faceIndex(input, face, corner))
                     positionsBy[key, default: []].append(contentsOf: local[(index * 3)..<(index * 3 + 3)])
                     let tint = tints[face * 3 + corner]
                     colorsBy[key, default: []].append(contentsOf: [tint.x, tint.y, tint.z])
+                    uvsBy[key, default: []].append(contentsOf: [faceUVs[corner * 2], faceUVs[corner * 2 + 1]])
                 }
-                uvsBy[key, default: []].append(contentsOf: faceUVs)
             }
             var positions: [Float] = []
             var uvs: [Float] = []
@@ -847,7 +893,54 @@ enum MeshPhotoTexturer {
         let offCenter = max(abs(center.x - halfWidth) / halfWidth, abs(center.y - halfHeight) / halfHeight)
         let pixelsPerSquareMeter = camera.fx * camera.fy * facing * facing / (distance * distance)
         guard pixelsPerSquareMeter > 0 else { return nil }
-        return 1_000_000 * (1 + offCenter) * camera.blurPenalty * exposurePenalty(center, camera) / pixelsPerSquareMeter
+        let along = -(camera.view * SIMD4<Float>(centroid, 1)).z
+        return 1_000_000 * (1 + offCenter) * camera.blurPenalty * exposurePenalty(center, camera) * depthEdgePenalty(center, along: along, camera) * depthFitPenalty(a, b, c, camera) / pixelsPerSquareMeter
+    }
+
+    static func depthEdgePenalty(_ pixel: SIMD2<Float>, along: Float, _ camera: Camera) -> Float {
+        guard camera.depthWidth > 0, camera.depthHeight > 0 else { return 1 }
+        let stepX = edgeReachPx * camera.width / Float(camera.depthWidth)
+        let stepY = edgeReachPx * camera.height / Float(camera.depthHeight)
+        var high = -Float.greatestFiniteMagnitude
+        var low = Float.greatestFiniteMagnitude
+        var count = 0
+        for step in 0..<5 {
+            let offset: SIMD2<Float>
+            switch step {
+            case 1: offset = SIMD2<Float>(stepX, 0)
+            case 2: offset = SIMD2<Float>(-stepX, 0)
+            case 3: offset = SIMD2<Float>(0, stepY)
+            case 4: offset = SIMD2<Float>(0, -stepY)
+            default: offset = .zero
+            }
+            guard let measured = depthAt(pixel + offset, camera, trustedOnly: false), measured > 0 else { continue }
+            high = max(high, measured)
+            low = min(low, measured)
+            count += 1
+        }
+        guard count >= 2 else { return 1 }
+        return high - low > edgeJumpM + edgeJumpShare * along ? edgePenalty : 1
+    }
+
+    static func depthFitPenalty(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ camera: Camera) -> Float {
+        let centroid = (a + b + c) / 3
+        var misfit: Float = 0
+        for step in 0..<4 {
+            let corner: SIMD3<Float>
+            switch step {
+            case 1: corner = a
+            case 2: corner = b
+            case 3: corner = c
+            default: corner = centroid
+            }
+            let point = corner + (centroid - corner) * cornerInset
+            guard let pixel = project(point, camera), let measured = depthAt(pixel, camera, trustedOnly: false) else { continue }
+            misfit = max(misfit, abs(measured + (camera.view * SIMD4<Float>(point, 1)).z))
+        }
+        let along = -(camera.view * SIMD4<Float>(centroid, 1)).z
+        let scale = depthFitM + depthFitShare * max(along, 0)
+        let ratio = misfit / scale
+        return min(depthFitMax, 1 + ratio * ratio)
     }
 
     static func exposurePenalty(_ pixel: SIMD2<Float>, _ camera: Camera) -> Float {
@@ -905,7 +998,8 @@ enum MeshPhotoTexturer {
         guard let blurPx, blurPx.isFinite else { return 1 }
         let ratio = max(0, blurPx) / LidarMotionSpeed.holdBlurPx
         let single = 1 + ratio * ratio
-        return single * single
+        let squared = single * single
+        return squared * squared
     }
 
     static func facesByVertex(_ input: PartInput, vertexCount: Int, valid: [Bool]) -> [[Int32]] {
@@ -948,7 +1042,7 @@ enum MeshPhotoTexturer {
     }
 
     @discardableResult
-    static func smoothChoices(_ input: PartInput, world: [SIMD3<Float>], facesOf: [[Int32]], valid: [Bool], best: [Float], slots: inout [Int], uvs: inout [Float], cameras: [Camera], isVisible: (Int, Int) -> Bool, penalty: (Int, Int) -> Float = { _, _ in 1 }, isCancelled: () -> Bool = { false }) -> Int {
+    static func smoothChoices(_ input: PartInput, world: [SIMD3<Float>], facesOf: [[Int32]], valid: [Bool], best: [Float], slots: inout [Int], uvs: inout [Float], cameras: [Camera], isVisible: (Int, Int) -> Bool, penalty: (Int, Int) -> Float = { _, _ in 1 }, hint: (Int) -> Int = { _ in -1 }, isCancelled: () -> Bool = { false }) -> Int {
         var neighbours = [[Int]](repeating: [], count: input.faceCount)
         for face in 0..<input.faceCount where valid[face] && slots[face] >= 0 {
             neighbours[face] = edgeNeighbours(input, facesOf: facesOf, face: face)
@@ -959,7 +1053,11 @@ enum MeshPhotoTexturer {
             var changed = 0
             for face in 0..<input.faceCount where valid[face] && slots[face] >= 0 && !neighbours[face].isEmpty && best[face] < .greatestFiniteMagnitude {
                 if face % 4096 == 0, isCancelled() { break }
-                let around = neighbours[face].map { slots[$0] }
+                var around = neighbours[face].map { slots[$0] }
+                let suggested = hint(face)
+                if suggested >= 0 {
+                    around.append(contentsOf: repeatElement(suggested, count: hintWeight))
+                }
                 let current = slots[face]
                 guard current < cameras.count else { continue }
                 let (a, b, c) = facePoints(input, world: world, face: face)
@@ -978,6 +1076,58 @@ enum MeshPhotoTexturer {
             if changed == 0 { break }
         }
         return total
+    }
+
+    static func facesAway(_ corners: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>), from camera: SIMD3<Float>) -> Bool {
+        let (a, b, c) = corners
+        let normal = simd_cross(b - a, c - a)
+        return simd_dot(normal, camera - (a + b + c) / 3) < 0
+    }
+
+    static func hintCell(_ point: SIMD3<Float>) -> SIMD3<Int32> {
+        let scaled = simd_clamp((point / hintCellM).rounded(.down), SIMD3(repeating: -hintCellLimit), SIMD3(repeating: hintCellLimit))
+        return SIMD3<Int32>(Int32(scaled.x), Int32(scaled.y), Int32(scaled.z))
+    }
+
+    static func dominantSlots(parts: [PartInput], world: [[SIMD3<Float>]], valid: [[Bool]], slots: [[Int]]) -> [[Int32]] {
+        var votes: [SIMD3<Int32>: [Int32: Int]] = [:]
+        var cells: [[SIMD3<Int32>]] = []
+        cells.reserveCapacity(parts.count)
+        for (part, input) in parts.enumerated() {
+            var own = [SIMD3<Int32>](repeating: .zero, count: input.faceCount)
+            for face in 0..<input.faceCount where face < valid[part].count && valid[part][face] {
+                let (a, b, c) = facePoints(input, world: world[part], face: face)
+                guard a != invalidPoint, b != invalidPoint, c != invalidPoint else { continue }
+                let cell = hintCell((a + b + c) / 3)
+                own[face] = cell
+                let slot = slots[part][face]
+                if slot >= 0 {
+                    votes[cell, default: [:]][Int32(slot), default: 0] += 1
+                }
+            }
+            cells.append(own)
+        }
+        var winner: [SIMD3<Int32>: Int32] = [:]
+        winner.reserveCapacity(votes.count)
+        for cell in votes.keys {
+            var around: [Int32: Int] = [:]
+            for dx in -1...1 {
+                for dy in -1...1 {
+                    for dz in -1...1 {
+                        guard let counts = votes[cell &+ SIMD3<Int32>(Int32(dx), Int32(dy), Int32(dz))] else { continue }
+                        for (slot, count) in counts {
+                            around[slot, default: 0] += count
+                        }
+                    }
+                }
+            }
+            winner[cell] = around.max { $0.value < $1.value || ($0.value == $1.value && $0.key > $1.key) }?.key
+        }
+        return parts.indices.map { part in
+            (0..<parts[part].faceCount).map { face in
+                face < valid[part].count && valid[part][face] ? (winner[cells[part][face]] ?? -1) : -1
+            }
+        }
     }
 
     static func fillFromNeighbours(_ input: PartInput, world: [SIMD3<Float>], valid: [Bool], slots: inout [Int], uvs: inout [Float], cameras: [Camera], facesOf known: [[Int32]]? = nil, requireSight: Bool = true, isCancelled: () -> Bool = { false }) -> Int {

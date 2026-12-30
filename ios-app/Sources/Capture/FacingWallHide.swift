@@ -13,10 +13,11 @@ enum FacingWallHide {
     static let fallbackHeightM: Float = 3
     static let maximumSlabs = 64
     static let ceilingMarginM: Float = 1.0
-    static let ceilingEdgeM: Float = 0.05
+    static let ceilingEdgeM: Float = 0.1
     static let onWallDot: Float = 0.5
     static let uprightNormalY: Float = 0.3
     static let nearWallM: Float = 0.35
+    static let insideNearM: Float = 0.7
     static let endMarginM: Float = 0.25
     static let offWallRank: Float = 100
 
@@ -73,7 +74,7 @@ enum FacingWallHide {
             let n = simd_dot(flat, inward)
             let line = n0 + FacingWallHide.outsideM + FacingWallHide.wallHalfM
             let offWall = abs(n - line)
-            let onWall = offWall <= FacingWallHide.wallHalfM + FacingWallHide.nearWallM
+            let onWall = n - line >= -(FacingWallHide.wallHalfM + FacingWallHide.nearWallM) && n - line <= FacingWallHide.wallHalfM + FacingWallHide.insideNearM
             let alongWall = u > u0 - FacingWallHide.endMarginM && u < u1 + FacingWallHide.endMarginM
             let across = simd_cross(corners[1] - corners[0], corners[2] - corners[0])
             let length = simd_length(across)

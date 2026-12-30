@@ -74,7 +74,7 @@ final class FacingWallHideTests: XCTestCase {
         let wardrobeSide: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.05), SIMD3(1, 0.5, 0.45), SIMD3(1, 1.5, 0.05)]
         let wardrobeBack: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.1), SIMD3(2, 0.5, 0.1), SIMD3(1, 1.5, 0.1)]
         let neighbourFront: [SIMD3<Float>] = [SIMD3(1, 0.5, -0.6), SIMD3(2, 0.5, -0.6), SIMD3(1, 1.5, -0.6)]
-        let cabinetFront: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.6), SIMD3(2, 0.5, 0.6), SIMD3(1, 1.5, 0.6)]
+        let cabinetFront: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.9), SIMD3(2, 0.5, 0.9), SIMD3(1, 1.5, 0.9)]
         let shelfFront: [SIMD3<Float>] = [SIMD3(1, 0.5, 0.35), SIMD3(2, 0.5, 0.35), SIMD3(1, 1.5, 0.35)]
         let wallOutside: [SIMD3<Float>] = [SIMD3(1, 0.5, -0.6), SIMD3(2, 0.5, -0.6), SIMD3(1, 1.5, -0.6)]
         XCTAssertFalse(front.hides(bedTop, classId: 0))
@@ -114,7 +114,9 @@ final class FacingWallHideTests: XCTestCase {
         XCTAssertTrue(front.hides(onFrontWall(x: 2, z: 0.15, turnedDegrees: 30), classId: 0))
         XCTAssertFalse(front.hides(onFrontWall(x: 2, z: 0.1, turnedDegrees: 70), classId: 0))
         XCTAssertTrue(front.hides(onFrontWall(x: 2, z: 0.35, turnedDegrees: 0), classId: 0))
-        XCTAssertFalse(front.hides(onFrontWall(x: 2, z: 0.55, turnedDegrees: 0), classId: 0))
+        XCTAssertTrue(front.hides(onFrontWall(x: 2, z: 0.65, turnedDegrees: 0), classId: 0))
+        XCTAssertFalse(front.hides(onFrontWall(x: 2, z: 0.85, turnedDegrees: 0), classId: 0))
+        XCTAssertFalse(front.hides(onFrontWall(x: 2, z: -0.5, turnedDegrees: 0), classId: 0))
     }
 
     func testWallJustPastTheCornerIsHiddenWithItsWall() throws {

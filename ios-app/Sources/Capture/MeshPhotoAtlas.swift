@@ -7,11 +7,12 @@ enum MeshPhotoAtlas {
     static let pageSize = 2048
     static let paddingPx = 4
     static let packingShare: Float = 0.8
-    static let maxPages = 32
+    static let maxPages = 40
     static let bytesPerPage = pageSize * pageSize * 4 * 4 / 3
     static let minScale: Float = 0.1
     static let shrinkStep: Float = 0.9
     static let growStep: Float = 1.04
+    static let capSearchSteps = 14
     static let greyByte: CGFloat = 128.0 / 255.0
     static let folderName = "PhotoAtlas"
     static let staleAfter: TimeInterval = 24 * 3600
@@ -22,6 +23,7 @@ enum MeshPhotoAtlas {
         let y: Int
         let width: Int
         let height: Int
+        var density: Float = 0
     }
 
     struct Placement: Equatable {
@@ -79,10 +81,17 @@ enum MeshPhotoAtlas {
         return groups.keys.sorted().compactMap { groups[$0] }
     }
 
-    static func rect(slot: Int, faces: [Int], uvs: [Float], width: Int, height: Int) -> Rect {
+    static func rect(slot: Int, faces: [Int], uvs: [Float], width: Int, height: Int, worldArea: Float = 0) -> Rect {
         var minU = Float.greatestFiniteMagnitude, minV = Float.greatestFiniteMagnitude
         var maxU = -Float.greatestFiniteMagnitude, maxV = -Float.greatestFiniteMagnitude
+        var pixelArea: Float = 0
         for face in faces {
+            if face * 6 + 5 < uvs.count {
+                let ax = uvs[face * 6] * Float(width), ay = uvs[face * 6 + 1] * Float(height)
+                let bx = uvs[face * 6 + 2] * Float(width), by = uvs[face * 6 + 3] * Float(height)
+                let cx = uvs[face * 6 + 4] * Float(width), cy = uvs[face * 6 + 5] * Float(height)
+                pixelArea += abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2
+            }
             for corner in 0..<3 where face * 6 + corner * 2 + 1 < uvs.count {
                 let u = uvs[face * 6 + corner * 2]
                 let v = uvs[face * 6 + corner * 2 + 1]
@@ -95,18 +104,24 @@ enum MeshPhotoAtlas {
         let y0 = max(0, Int((minV * Float(height)).rounded(.down)) - paddingPx)
         let x1 = min(width, Int((maxU * Float(width)).rounded(.up)) + paddingPx)
         let y1 = min(height, Int((maxV * Float(height)).rounded(.up)) + paddingPx)
-        return Rect(slot: slot, x: min(x0, max(0, width - 1)), y: min(y0, max(0, height - 1)), width: max(1, x1 - x0), height: max(1, y1 - y0))
+        let density = worldArea > 0 && pixelArea > 0 ? (pixelArea / worldArea).squareRoot() : 0
+        return Rect(slot: slot, x: min(x0, max(0, width - 1)), y: min(y0, max(0, height - 1)), width: max(1, x1 - x0), height: max(1, y1 - y0), density: density)
     }
 
     static func pack(_ rects: [Rect], scale: Float, pages: Int) -> (placements: [Placement], heights: [Int])? {
+        pack(rects, fits: [Float](repeating: scale, count: rects.count), pages: pages)
+    }
+
+    static func pack(_ rects: [Rect], fits: [Float], pages: Int) -> (placements: [Placement], heights: [Int])? {
         guard !rects.isEmpty else { return ([], []) }
+        guard fits.count == rects.count else { return nil }
         let order = rects.indices.sorted { rects[$0].height > rects[$1].height || (rects[$0].height == rects[$1].height && $0 < $1) }
         var placements = [Placement?](repeating: nil, count: rects.count)
         var heights = [0]
         var page = 0, x = 0, y = 0, shelf = 0
         for index in order {
             let rect = rects[index]
-            let fit = min(scale, Float(pageSize) / Float(rect.width), Float(pageSize) / Float(rect.height))
+            let fit = min(fits[index], Float(pageSize) / Float(rect.width), Float(pageSize) / Float(rect.height))
             let width = max(1, Int((Float(rect.width) * fit).rounded(.up)))
             let height = max(1, Int((Float(rect.height) * fit).rounded(.up)))
             if x + width > pageSize {
@@ -131,6 +146,48 @@ enum MeshPhotoAtlas {
     }
 
     static func plan(_ rects: [Rect], pages: Int) -> Plan? {
+        guard let uniform = uniformPlan(rects, pages: pages) else { return nil }
+        guard uniform.scale < 1, let capped = cappedPlan(rects, pages: pages, floor: uniform.scale) else { return uniform }
+        return capped
+    }
+
+    static func cappedFits(_ rects: [Rect], cap: Float, floor: Float) -> [Float] {
+        let known = rects.map(\.density).filter { $0 > 0 }.sorted()
+        let middle = known.isEmpty ? 0 : known[known.count / 2]
+        return rects.map { rect in
+            let density = rect.density > 0 ? rect.density : middle
+            guard density > 0 else { return floor }
+            return max(floor, min(1, cap / density))
+        }
+    }
+
+    static func cappedPlan(_ rects: [Rect], pages: Int, floor: Float) -> Plan? {
+        let densities = rects.map(\.density).filter { $0 > 0 }
+        guard densities.count * 2 >= rects.count, let highest = densities.max(), let lowest = densities.min(), highest > lowest else { return nil }
+        let lowFloor = max(minScale, floor * 0.5)
+        var low = lowest * floor
+        var high = highest
+        var best: (placements: [Placement], heights: [Int], fits: [Float])?
+        for _ in 0..<capSearchSteps {
+            let cap = (low + high) / 2
+            let fits = cappedFits(rects, cap: cap, floor: lowFloor)
+            if let packed = pack(rects, fits: fits, pages: pages) {
+                best = (packed.placements, packed.heights, fits)
+                low = cap
+            } else {
+                high = cap
+            }
+        }
+        guard let best else { return nil }
+        let area = rects.reduce(Float(0)) { $0 + Float($1.width * $1.height) }
+        let placed = best.placements.reduce(Float(0)) { $0 + Float($1.width * $1.height) }
+        let uniformLow = rects.indices.map { index in rects[index].density > 0 ? rects[index].density * floor : 0 }.filter { $0 > 0 }.min() ?? 0
+        let cappedLow = rects.indices.map { index in rects[index].density > 0 ? rects[index].density * best.fits[index] : 0 }.filter { $0 > 0 }.min() ?? 0
+        guard cappedLow > uniformLow else { return nil }
+        return Plan(rects: rects, placements: best.placements, heights: best.heights, scale: area > 0 ? (placed / area).squareRoot() : floor)
+    }
+
+    static func uniformPlan(_ rects: [Rect], pages: Int) -> Plan? {
         let area = rects.reduce(0.0) { $0 + Double($1.width) * Double($1.height) }
         let capacity = Double(pages) * Double(pageSize * pageSize) * Double(packingShare)
         var scale = Float(min(1, (capacity / max(area, 1)).squareRoot()))

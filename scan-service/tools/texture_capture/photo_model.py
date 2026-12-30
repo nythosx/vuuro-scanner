@@ -10,13 +10,18 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import texture_capture
+import tsdf_mesh
 
 MAX_GLB_BYTES = 120 * 1024 * 1024
 MAX_JSON_BYTES = 8 * 1024 * 1024
 WANTED_FILES = ("capture.json", "roomplan_boxes.json")
-WANTED_FOLDERS = ("mesh/", "frames/")
+WANTED_FOLDERS = ("mesh/", "frames/", "depth_frames/")
 MANIFEST = "unpacked.json"
 UNPACK_REPORT_EVERY = 200
+FUSED_FOLDER = "mesh_photo"
+FUSED_VERSION = "1"
+FUSED_MIN_DEPTH_ONLY_FRAMES = 150
+FUSED_MAX_LEFT_OUT_SHARE = 0.05
 
 
 class CaptureZipError(ValueError):
@@ -179,12 +184,83 @@ def peak_memory_mb():
     return round(peak / (1048576 if sys.platform == "darwin" else 1024))
 
 
+def depth_stamp(folder):
+    records = tsdf_mesh.depth_records(folder)
+    sizes = []
+    for record in records:
+        try:
+            sizes.append(f"{os.path.relpath(record['depth'], folder)}:{os.path.getsize(record['depth'])}")
+        except OSError:
+            sizes.append(os.path.relpath(record["depth"], folder))
+    return records, f"{FUSED_VERSION}-{tsdf_mesh.VOXEL}-{zlib.crc32(chr(10).join(sorted(sizes)).encode('utf-8')):08x}"
+
+
+def pose_reset_count(folder):
+    try:
+        with open(os.path.join(folder, "capture.json"), encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    stats = manifest.get("stats") if isinstance(manifest, dict) else None
+    if not isinstance(stats, dict):
+        return 0
+    events = stats.get("pose_reset_events")
+    count = stats.get("pose_resets")
+    return max(count if isinstance(count, int) else 0, len(events) if isinstance(events, list) else 0)
+
+
+def fused_mesh(folder, log):
+    resets = pose_reset_count(folder)
+    if resets is None:
+        log("depth mesh not used: capture.json could not be read")
+        return None, None
+    if resets:
+        log(f"depth mesh not used: the phone reset its position during the capture ({resets} resets), so the depth frames do not all line up")
+        return None, None
+    records, stamp = depth_stamp(folder)
+    depth_only = sum(1 for record in records if not record["keyframe"])
+    if depth_only < FUSED_MIN_DEPTH_ONLY_FRAMES:
+        log(f"depth mesh not used: {depth_only} depth frames between photos, needs {FUSED_MIN_DEPTH_ONLY_FRAMES}")
+        return None, None
+    target = os.path.join(folder, FUSED_FOLDER)
+    index_path = os.path.join(target, "anchors.json")
+    report = None
+    try:
+        with open(index_path, encoding="utf-8") as handle:
+            index = json.load(handle)
+        if isinstance(index, dict) and isinstance(index.get("report"), dict) and index["report"].get("stamp") == stamp:
+            report = index["report"]
+    except (OSError, ValueError):
+        report = None
+    if report is None:
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        log("building the depth mesh from the LiDAR depth frames")
+        try:
+            report = tsdf_mesh.build(folder, target, log=log)
+        except (ValueError, OSError, MemoryError) as error:
+            log(f"depth mesh not used: {error}")
+            return None, None
+        report["stamp"] = stamp
+        with open(index_path, encoding="utf-8") as handle:
+            index = json.load(handle)
+        index["report"] = report
+        with open(index_path, "w", encoding="utf-8") as handle:
+            json.dump(index, handle, indent=2)
+    left_out = int(report.get("depth_frames_left_out", 0))
+    total = int(report.get("depth_frames", 0)) + left_out
+    if left_out > FUSED_MAX_LEFT_OUT_SHARE * total:
+        log(f"depth mesh not used: {left_out} of {total} depth frames were left out after the phone reset its position")
+        return None, report
+    return target, report
+
+
 def default_paths(zip_path):
     base = os.path.splitext(os.path.abspath(zip_path))[0]
     return base + "-photo-model.glb", base + "-pc"
 
 
-def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_planes=True, free_space=True, log=print, clean=True, structure_planes=False, seam_cost=texture_capture.SEAM_COST, depth_holes=True, drop_unmatched=True):
+def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_planes=True, free_space=True, log=print, clean=True, structure_planes=False, seam_cost=texture_capture.SEAM_COST, depth_holes=True, drop_unmatched=True, depth_mesh=True):
     default_out, default_work = default_paths(zip_path)
     out = os.path.abspath(out or default_out)
     work = os.path.abspath(work or default_work)
@@ -193,9 +269,11 @@ def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_plan
     log(f"capture {capture_id}: {written} files unpacked, {skipped} already there")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     part = out + ".part"
-    cache = os.path.join(folder, f"scores-{texture_capture.SCORE_VERSION}{'-fill' if fill_planes else ''}{'-clean-ceil' if clean else ''}{'-struct' if structure_planes else ''}{'-holes' if depth_holes else ''}{'-matched' if drop_unmatched else ''}{'-' + str(max_frames) if max_frames else ''}.npz")
+    mesh_folder, fused_report = fused_mesh(folder, log) if depth_mesh else (None, None)
+    fused_tag = "-fused-" + fused_report["stamp"] if mesh_folder else ""
+    cache = os.path.join(folder, f"scores-{texture_capture.SCORE_VERSION}{fused_tag}{'-fill' if fill_planes else ''}{'-clean-ceil' if clean else ''}{'-struct' if structure_planes else ''}{'-holes' if depth_holes else ''}{'-matched' if drop_unmatched else ''}{'-' + str(max_frames) if max_frames else ''}.npz")
     try:
-        report = texture_capture.texture_capture(folder, part, max_frames, log=log, cache=cache, colour=colour, free_space=free_space, fill_planes=fill_planes, clean=clean, structure_planes=structure_planes, seam_cost=seam_cost, depth_holes=depth_holes, drop_unmatched=drop_unmatched)
+        report = texture_capture.texture_capture(folder, part, max_frames, log=log, cache=cache, colour=colour, free_space=free_space, fill_planes=fill_planes, clean=clean, structure_planes=structure_planes, seam_cost=seam_cost, depth_holes=depth_holes, drop_unmatched=drop_unmatched, mesh_folder=mesh_folder, fused=mesh_folder is not None)
         problem = glb_problem(part)
         if problem is not None:
             raise CaptureZipError("the Photo model came out unusable: " + problem)
@@ -203,6 +281,7 @@ def build(zip_path, out=None, work=None, max_frames=0, colour="views", fill_plan
     finally:
         if os.path.exists(part):
             os.remove(part)
+    report["depth_mesh"] = {"used": mesh_folder is not None, **(fused_report or {})}
     report.update({"capture": capture_id, "glb": out, "glb_bytes": os.path.getsize(out), "peak_memory_mb": peak_memory_mb()})
     with open(os.path.splitext(out)[0] + ".json", "w", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2)
@@ -221,6 +300,7 @@ def main(argv=None):
     parser.add_argument("--structure-planes", action="store_true", help="draw the walls from the clean RoomPlan planes and leave out the scanned wall triangles that lie on them")
     parser.add_argument("--no-free-space", action="store_true", help="keep triangles that the depth sees through in many photos")
     parser.add_argument("--no-depth-holes", action="store_true", help="leave holes open where the depth saw a surface that the phone mesh left out")
+    parser.add_argument("--scanned-mesh", action="store_true", help="texture the phone mesh even when the capture has enough LiDAR depth frames for the depth mesh")
     parser.add_argument("--keep-unmatched", action="store_true", help="keep photos whose depth does not match the mesh from where the phone says it was")
     parser.add_argument("--seam-cost", type=float, default=texture_capture.SEAM_COST, help="higher keeps the photo of a neighbour more often, so there are fewer and larger photo patches")
     args = parser.parse_args(argv)
@@ -228,7 +308,7 @@ def main(argv=None):
         print(f"error: {args.zip} does not exist", file=sys.stderr)
         return 1
     try:
-        report = build(args.zip, args.out, args.work, args.max_frames, args.colour, not args.no_fill_planes, not args.no_free_space, clean=not args.raw, structure_planes=args.structure_planes, seam_cost=args.seam_cost, depth_holes=not args.no_depth_holes, drop_unmatched=not args.keep_unmatched)
+        report = build(args.zip, args.out, args.work, args.max_frames, args.colour, not args.no_fill_planes, not args.no_free_space, clean=not args.raw, structure_planes=args.structure_planes, seam_cost=args.seam_cost, depth_holes=not args.no_depth_holes, drop_unmatched=not args.keep_unmatched, depth_mesh=not args.scanned_mesh)
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

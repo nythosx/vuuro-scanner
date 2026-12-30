@@ -1,9 +1,11 @@
+import functools
 import json
 import os
 import shutil
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 import photo_model
 from test_texture_capture import read_glb, write_capture
@@ -44,9 +46,46 @@ class PhotoModelImportTests(unittest.TestCase):
         self.assertFalse(os.path.exists(out + ".part"))
         unpacked = os.path.join(self.root, "lidar-test-pc", "20261117-TEST")
         self.assertTrue(os.path.isfile(os.path.join(unpacked, "mesh", "anchors.json")))
-        self.assertFalse(os.path.exists(os.path.join(unpacked, "depth_frames")))
+        self.assertTrue(os.path.isfile(os.path.join(unpacked, "depth_frames", "000001.depth")))
+        self.assertFalse(report["depth_mesh"]["used"])
         with open(os.path.join(self.root, "lidar-test-photo-model.json")) as handle:
             self.assertEqual(json.load(handle)["triangles"], report["triangles"])
+
+    def test_the_depth_mesh_is_textured_when_the_capture_has_enough_depth_frames(self):
+        zip_path = os.path.join(self.root, "lidar-test.zip")
+        zip_folder(self.capture, zip_path, "")
+        coarse = functools.partial(photo_model.tsdf_mesh.build, voxel=0.05, stride=1)
+        with mock.patch.object(photo_model, "FUSED_MIN_DEPTH_ONLY_FRAMES", 0), mock.patch.object(photo_model.tsdf_mesh, "build", coarse):
+            report = photo_model.build(zip_path, log=lambda _: None)
+            self.assertTrue(report["depth_mesh"]["used"])
+            self.assertGreater(report["depth_mesh"]["triangles"], 0)
+            self.assertIsNone(photo_model.glb_problem(report["glb"]))
+            again = []
+            photo_model.build(zip_path, log=again.append)
+            self.assertFalse(any("building the depth mesh" in line for line in again))
+
+    def test_the_scanned_mesh_is_kept_when_a_reset_left_out_many_depth_frames(self):
+        folder = os.path.join(self.root, "fused")
+        shutil.copytree(self.capture, folder)
+
+        def fake_build(capture, out, log=None):
+            os.makedirs(out)
+            with open(os.path.join(out, "anchors.json"), "w") as handle:
+                json.dump({"anchors": []}, handle)
+            return {"depth_frames": 90, "depth_frames_left_out": left_out, "triangles": 10}
+
+        with mock.patch.object(photo_model, "FUSED_MIN_DEPTH_ONLY_FRAMES", 0), mock.patch.object(photo_model.tsdf_mesh, "build", fake_build):
+            left_out = 20
+            self.assertIsNone(photo_model.fused_mesh(folder, lambda _: None)[0])
+            shutil.rmtree(os.path.join(folder, photo_model.FUSED_FOLDER))
+            left_out = 2
+            self.assertIsNotNone(photo_model.fused_mesh(folder, lambda _: None)[0])
+
+    def test_the_scanned_mesh_is_kept_when_the_phone_reset_its_position(self):
+        with open(os.path.join(self.capture, "capture.json"), "w") as handle:
+            json.dump({"device": "test", "stats": {"pose_resets": 1}}, handle)
+        with mock.patch.object(photo_model, "FUSED_MIN_DEPTH_ONLY_FRAMES", 0):
+            self.assertEqual(photo_model.fused_mesh(self.capture, lambda _: None), (None, None))
 
     def test_a_second_run_reuses_the_unpacked_files(self):
         zip_path = os.path.join(self.root, "lidar-test.zip")

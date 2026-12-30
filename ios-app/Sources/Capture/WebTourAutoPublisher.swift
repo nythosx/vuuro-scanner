@@ -274,7 +274,7 @@ final class WebTourAutoPublisher: ObservableObject {
                 try await checkPhone(before: "filling holes in the mesh", capture: capture)
                 show("Filling holes in the mesh", capture: capture)
                 let fill = await Task.detached(priority: .utility) {
-                    DepthMeshFusion.run(captureURL: captureURL, folder: MeshHoleFill.folder) { _ in }
+                    DepthMeshFusion.run(captureURL: captureURL, folder: MeshHoleFill.folder, voxel: DepthMeshFusion.fillVoxel) { _ in }
                 }.value
                 switch fill {
                 case .success:

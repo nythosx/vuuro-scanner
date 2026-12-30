@@ -153,9 +153,9 @@ class TextureCaptureTests(unittest.TestCase):
         self.assertEqual(tc.blur_penalty(None), 1.0)
         self.assertEqual(tc.blur_penalty(float("nan")), 1.0)
         self.assertAlmostEqual(tc.blur_penalty(0.0), 1.0)
-        self.assertAlmostEqual(tc.blur_penalty(6.0), 4.0)
-        self.assertAlmostEqual(tc.blur_penalty(12.0), 25.0)
-        self.assertGreater(tc.blur_penalty(13.4), 25.0)
+        self.assertAlmostEqual(tc.blur_penalty(6.0), 16.0)
+        self.assertAlmostEqual(tc.blur_penalty(12.0), 625.0)
+        self.assertGreater(tc.blur_penalty(13.4), 625.0)
 
     def test_blur_is_measured_against_a_1920_wide_photo(self):
         self.assertAlmostEqual(tc.reference_blur(12.0, 3840), 6.0)

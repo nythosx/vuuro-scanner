@@ -42,6 +42,7 @@ var HIDE_OUTSIDE_M = 1.0;
 var HIDE_DEPTH_M = 0.5;
 var HIDE_HEIGHT_M = 0.6;
 var HIDE_NEAR_M = 0.15;
+var HIDE_INSIDE_M = 0.3;
 var HIDE_UPRIGHT_Y = 0.3;
 var HIDE_PARALLEL = 0.9;
 var WINDOW_CLASS = 6;
@@ -222,7 +223,7 @@ var HIDE_TEST = [
   '    if (u > uHideA[i].z && u < uHideA[i].w && n > uHideB[i].z && n < uHideB[i].w && vHideWorld.y > uHideC[i].y && vHideWorld.y < uHideC[i].z) {',
   '      if (uHideWall > 0.5) { discard; }',
   '      float wallLow = uHideB[i].z + ' + (HIDE_OUTSIDE_M - HIDE_NEAR_M).toFixed(3) + ';',
-  '      float wallHigh = uHideB[i].w - ' + (HIDE_DEPTH_M - HIDE_NEAR_M).toFixed(3) + ';',
+  '      float wallHigh = uHideB[i].w - ' + (HIDE_DEPTH_M - HIDE_INSIDE_M).toFixed(3) + ';',
   '      if (n > wallLow && n < wallHigh && abs(hideNormal.y) < ' + HIDE_UPRIGHT_Y.toFixed(3) + ' && abs(dot(hideNormal.xz, uHideB[i].xy)) >= ' + HIDE_PARALLEL.toFixed(3) + ') { discard; }',
   '    }',
   '  }',

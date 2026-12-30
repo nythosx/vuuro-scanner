@@ -1367,7 +1367,7 @@ struct MeshViewer: View {
         defer { CrashWatch.shared.endStep("Fill mesh holes") }
         fillProgress = 0
         let work = Task.detached(priority: .userInitiated) {
-            DepthMeshFusion.run(captureURL: url, folder: MeshHoleFill.folder) { value in
+            DepthMeshFusion.run(captureURL: url, folder: MeshHoleFill.folder, voxel: DepthMeshFusion.fillVoxel) { value in
                 Task { @MainActor in
                     fillProgress = value
                 }
@@ -1786,7 +1786,8 @@ enum MeshSceneBuilder {
     }
 
     static func build(captureURL: URL) -> Result<Built, Error> {
-        let meshURL = captureURL.appendingPathComponent("mesh", isDirectory: true)
+        let fusedReport = MeshHoleFill.primaryReport(captureURL: captureURL)
+        let meshURL = captureURL.appendingPathComponent(fusedReport == nil ? "mesh" : MeshHoleFill.folder, isDirectory: true)
         do {
             let index = try JSONDecoder().decode(AnchorIndex.self, from: Data(contentsOf: meshURL.appendingPathComponent("anchors.json")))
             var raw: [MeshRawPart] = []
@@ -1809,7 +1810,7 @@ enum MeshSceneBuilder {
             }
             var holeFillFaces = 0
             var holeFillError: String?
-            if index.source != DepthMeshFusion.identifier, !raw.isEmpty {
+            if fusedReport == nil, index.source != DepthMeshFusion.identifier, !raw.isEmpty {
                 do {
                     let existing = raw.map { (vertices: $0.vertices, vertexCount: $0.vertexCount, faces: $0.faces, faceCount: $0.faceCount, transform: $0.transform) }
                     if let piece = try MeshHoleFill.load(captureURL: captureURL, existing: existing) {
@@ -1830,7 +1831,10 @@ enum MeshSceneBuilder {
             }
             let fillIndex = holeFillFaces > 0 ? raw.count - 1 : nil
             var planeFillFaces = 0
-            let scanned = index.source != DepthMeshFusion.identifier
+            let scanned = index.source != DepthMeshFusion.identifier || fusedReport != nil
+            if let fusedReport {
+                DiagnosticsLog.shared.record("Photo model: the depth mesh of \(fusedReport.faces) triangles at \(Int((fusedReport.voxelM * 100).rounded())) cm from \(fusedReport.depthOnlyFramesUsed + fusedReport.framesUsed) depth frames is used instead of the scanned mesh, so thin things and object edges follow the LiDAR depth", category: .state)
+            }
             let originalBoxes = DepthMeshFusion.loadOriginalBoxes(captureURL: captureURL).boxes
             var alignment = (boxes: originalBoxes, report: RoomBoxAlignment.Report())
             if !originalBoxes.isEmpty {
@@ -1862,6 +1866,12 @@ enum MeshSceneBuilder {
             let centroids = raw.map(MeshLoosePieces.worldCentroids)
             let loose = MeshLoosePieces.keptFaces(centroids: centroids)
             var cleaned = loose.kept
+            if fusedReport != nil, roomBoxes.contains(where: { $0.kind == "floor" }) {
+                for position in raw.indices where position < cleaned.count {
+                    guard let classes = raw[position].classes.map({ [UInt8]($0) }) else { continue }
+                    cleaned[position] = cleaned[position].filter { $0 >= classes.count || classes[$0] != DepthMeshFusion.filledFloorClass }
+                }
+            }
             var cleanupRemoved = MeshCleanup.Removed()
             var edgePointsTotal = 0
             var flatPointsTotal = 0
@@ -1874,7 +1884,7 @@ enum MeshSceneBuilder {
                 var edgePoints = 0
                 for position in raw.indices where position != fillIndex && position < cleaned.count {
                     let before = cleaned[position]
-                    let result = MeshCleanup.keep(raw[position], kept: before, room: room)
+                    let result = MeshCleanup.keep(raw[position], kept: before, room: room, fused: fusedReport != nil)
                     cleaned[position] = result.kept
                     removed.belowFloor += result.removed.belowFloor
                     removed.outwardWall += result.removed.outwardWall
@@ -1894,11 +1904,13 @@ enum MeshSceneBuilder {
                 }
                 let flat = MeshCleanup.snapFlat(raw, kept: cleaned, boxes: roomBoxes, room: room)
                 raw = flat.parts
+                let walls = MeshCleanup.snapWalls(raw, kept: cleaned, boxes: roomBoxes)
+                raw = walls.parts
                 cleanupRemoved = removed
                 edgePointsTotal = edgePoints
                 flatPointsTotal = flat.snapped
                 cleanupSeconds = Date().timeIntervalSince(started)
-                DiagnosticsLog.shared.record("Mesh cleanup: \(removed.belowFloor) triangles below the floor, \(removed.outwardWall) wall triangles facing out of the room, \(removed.fragments) in pieces under 0.3 m², \(removed.spurs) in thin spurs, \(removed.bridged) in small pieces hanging on a thin strip and \(removed.outsideRoom) outside the room walls left out, \(edgePoints) edge points smoothed, \(flat.snapped) points on \(flat.planes) floors and table tops made flat, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
+                DiagnosticsLog.shared.record("Mesh cleanup: \(removed.belowFloor) triangles below the floor, \(removed.outwardWall) wall triangles facing out of the room, \(removed.fragments) in pieces under \(fusedReport == nil ? MeshCleanup.pieceMinArea : MeshCleanup.fusedPieceMinArea) m², \(removed.spurs) in thin spurs, \(removed.bridged) in small pieces hanging on a thin strip and \(removed.outsideRoom) outside the room walls left out, \(edgePoints) edge points smoothed, \(flat.snapped) points on \(flat.planes) floors and table tops made flat, \(walls.snapped) points on \(walls.planes) walls made flat, took \(String(format: "%.2f", Date().timeIntervalSince(started))) s", category: .state)
             }
             if scanned, !raw.isEmpty {
                 let started = Date()

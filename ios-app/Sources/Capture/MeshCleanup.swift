@@ -8,6 +8,7 @@ enum MeshCleanup {
     static let outwardReachM: Float = 0.35
     static let outwardFacing: Float = 0.5
     static let pieceMinArea: Float = 0.3
+    static let fusedPieceMinArea: Float = 0.05
     static let outsideMarginM: Float = 0.15
     static let outsideReachM: Float = 1.0
     static let openingSideM: Float = 0.3
@@ -20,6 +21,11 @@ enum MeshCleanup {
     static let snapMarginM: Float = 0.05
     static let snapStairsReachM: Float = 0.1
     static let snapMinPoints = 30
+    static let wallSnapReachM: Float = 0.04
+    static let wallSnapSearchM: Float = 0.08
+    static let wallSnapFacing: Float = 0.9
+    static let wallSnapEndM: Float = 0.1
+    static let wallSnapMinPoints = 50
     static let topObjects: Set<String> = ["table", "storage", "refrigerator", "oven", "stove", "dishwasher", "washerDryer"]
     static let edgeRounds = 6
     static let edgeStep: Float = 0.5
@@ -140,7 +146,7 @@ enum MeshCleanup {
         }
     }
 
-    static func keep(_ part: MeshRawPart, kept: [Int], room: Room) -> (kept: [Int], removed: Removed) {
+    static func keep(_ part: MeshRawPart, kept: [Int], room: Room, fused: Bool = false) -> (kept: [Int], removed: Removed) {
         var removed = Removed()
         guard !kept.isEmpty else { return (kept, removed) }
         let local = MeshHoleFill.floats(part.vertices)
@@ -182,10 +188,11 @@ enum MeshCleanup {
             }
             stage.append(face)
         }
-        let pieces = Set(pieceKeep(faces: faces, world: world, kept: stage))
-        let unspurred = spurKeep(faces: faces, kept: stage)
+        let minimum = fused ? fusedPieceMinArea : pieceMinArea
+        let pieces = Set(pieceKeep(faces: faces, world: world, kept: stage, minimum: minimum))
+        let unspurred = fused ? stage : spurKeep(faces: faces, kept: stage)
         let unspurredSet = Set(unspurred)
-        let opened = Set(openKeep(faces: faces, world: world, kept: unspurred.filter { pieces.contains($0) }))
+        let opened = Set(openKeep(faces: faces, world: world, kept: unspurred.filter { pieces.contains($0) }, minimum: minimum))
         let final = stage.filter { opened.contains($0) }
         removed.fragments = stage.count - pieces.count
         removed.spurs = stage.filter { pieces.contains($0) && !unspurredSet.contains($0) }.count
@@ -294,6 +301,98 @@ enum MeshCleanup {
             }
         }
         return (result, snapped, planes.count)
+    }
+
+    struct WallPlane {
+        let centre: SIMD3<Float>
+        let normal: SIMD3<Float>
+        let along: SIMD3<Float>
+        let halfWidth: Float
+        let low: Float
+        let high: Float
+
+        func offset(_ point: SIMD3<Float>) -> Float? {
+            guard point.y >= low, point.y <= high, abs(simd_dot(point - centre, along)) <= halfWidth + MeshCleanup.wallSnapEndM else { return nil }
+            let distance = simd_dot(point - centre, normal)
+            return abs(distance) < MeshCleanup.wallSnapSearchM ? distance : nil
+        }
+    }
+
+    static func wallPlanes(boxes: [LidarRoomBox]) -> [WallPlane] {
+        boxes.compactMap { box -> WallPlane? in
+            guard box.kind == "wall", box.transform.count == 16, box.dimensions.count >= 2, box.transform.allSatisfy({ $0.isFinite }), box.dimensions.allSatisfy({ $0.isFinite }) else { return nil }
+            let t = box.transform
+            let along = SIMD3<Float>(t[0], t[1], t[2])
+            let normal = SIMD3<Float>(t[8], t[9], t[10])
+            guard simd_length(along) > 1e-6, simd_length(normal) > 1e-6, box.dimensions[0] > 0, box.dimensions[1] > 0 else { return nil }
+            let centre = SIMD3<Float>(t[12], t[13], t[14])
+            return WallPlane(centre: centre, normal: simd_normalize(normal), along: simd_normalize(along), halfWidth: box.dimensions[0] / 2, low: centre.y - box.dimensions[1] / 2 - snapMarginM, high: centre.y + box.dimensions[1] / 2 + snapMarginM)
+        }
+    }
+
+    static func snapWalls(_ parts: [MeshRawPart], kept: [[Int]], boxes: [LidarRoomBox]) -> (parts: [MeshRawPart], snapped: Int, planes: Int) {
+        let planes = wallPlanes(boxes: boxes)
+        guard !planes.isEmpty else { return (parts, 0, 0) }
+        var worlds = parts.map(worldPoints)
+        let faceLists = parts.map { MeshHoleFill.uint32s($0.faces) }
+        var moved = worlds.map { [Bool](repeating: false, count: $0.count) }
+        var keptVertices = worlds.map { [Bool](repeating: false, count: $0.count) }
+        for index in worlds.indices where index < kept.count {
+            let faces = faceLists[index]
+            for face in kept[index] where face * 3 + 2 < faces.count {
+                for corner in 0..<3 {
+                    let vertex = Int(faces[face * 3 + corner])
+                    if vertex < keptVertices[index].count { keptVertices[index][vertex] = true }
+                }
+            }
+        }
+        var snapped = 0
+        var used = 0
+        for plane in planes {
+            var goodPerPart: [[Int: Float]] = []
+            var offsets: [Float] = []
+            for (index, world) in worlds.enumerated() {
+                var near: [Int: Float] = [:]
+                if index < keptVertices.count {
+                    for (vertex, point) in world.enumerated() where keptVertices[index][vertex] && !moved[index][vertex] {
+                        if let distance = plane.offset(point) { near[vertex] = distance }
+                    }
+                }
+                if !near.isEmpty, index < kept.count {
+                    let faces = faceLists[index]
+                    for face in kept[index] where face * 3 + 2 < faces.count {
+                        let i0 = Int(faces[face * 3]), i1 = Int(faces[face * 3 + 1]), i2 = Int(faces[face * 3 + 2])
+                        guard i0 < world.count, i1 < world.count, i2 < world.count, near[i0] != nil || near[i1] != nil || near[i2] != nil else { continue }
+                        let cross = simd_cross(world[i1] - world[i0], world[i2] - world[i0])
+                        let length = simd_length(cross)
+                        guard length <= 1e-12 || abs(simd_dot(cross / length, plane.normal)) < wallSnapFacing else { continue }
+                        near[i0] = nil
+                        near[i1] = nil
+                        near[i2] = nil
+                    }
+                } else {
+                    near = [:]
+                }
+                offsets.append(contentsOf: near.values)
+                goodPerPart.append(near)
+            }
+            guard offsets.count >= wallSnapMinPoints else { continue }
+            let level = MeshPlaneFill.median(offsets)
+            used += 1
+            for index in worlds.indices {
+                for (vertex, distance) in goodPerPart[index] where abs(distance - level) < wallSnapReachM {
+                    worlds[index][vertex] -= plane.normal * (distance - level)
+                    moved[index][vertex] = true
+                    snapped += 1
+                }
+            }
+        }
+        guard snapped > 0 else { return (parts, 0, used) }
+        var result = parts
+        for index in parts.indices where moved[index].contains(true) {
+            result[index] = withWorldPoints(parts[index], worlds[index])
+        }
+        return (result, snapped, used)
     }
 
     static func smoothEdges(world: [SIMD3<Float>], faces: [UInt32], kept: [Int], movable: [Bool], rounds: Int = edgeRounds, step: Float = edgeStep, maxMove: Float = edgeMaxMoveM) -> (world: [SIMD3<Float>], moved: Int) {

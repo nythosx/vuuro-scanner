@@ -146,6 +146,52 @@ final class MeshHoleFillTests: XCTestCase {
         XCTAssertEqual(depthOnly.parts.count, 1)
     }
 
+    private func writeFillReport(to root: URL, depthOnlyFrames: Int, faces: Int, leftOut: Int? = nil, realigned: Int? = nil) throws {
+        let folder = root.appendingPathComponent(MeshHoleFill.folder, isDirectory: true)
+        let report = LidarDepthMeshReport(vertices: 0, faces: faces, framesUsed: 100, depthOnlyFramesUsed: depthOnlyFrames, framesFailed: 0, voxelM: 0.02, seconds: 1, floorSeenM2: 0, floorFilledM2: 0, footprintM2: 0, fillClippedToRoomPlan: false, floorSeenInsideRoomPlanPercent: nil, roomBoxes: 0, roomBoxesMatched: 0, roomBoxesUnreadable: false, openingFaces: 0, objectFaces: 0, failedFrameNames: nil, resetFramesLeftOut: leftOut, resetFramesRealigned: realigned)
+        try JSONEncoder().encode(report).write(to: folder.appendingPathComponent(DepthMeshFusion.reportName))
+        try MeshHoleFill.markBuilt(captureURL: root)
+    }
+
+    private func writeManifest(to root: URL, poseResets: Int?) throws {
+        var manifest = LidarCaptureManifest(createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z", device: "test", systemVersion: "17.0", supportsSceneDepth: true, supportsMeshClassification: true)
+        manifest.stats.poseResets = poseResets
+        try JSONEncoder().encode(manifest).write(to: root.appendingPathComponent(LidarCaptureLibrary.manifestName))
+    }
+
+    func testTheDepthMeshReplacesTheScannedMeshWhenTheCaptureHasEnoughDepthFrames() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("fused-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roomPlan = floor(size: 2, step: 0.1, skip: inHole)
+        let depth = floor(size: 2, step: 0.04)
+        try writeMesh(roomPlan, to: root.appendingPathComponent("mesh", isDirectory: true), source: nil)
+        try writeMesh(depth, to: root.appendingPathComponent(MeshHoleFill.folder, isDirectory: true), source: DepthMeshFusion.identifier)
+        try writeFillReport(to: root, depthOnlyFrames: MeshHoleFill.primaryMinDepthOnlyFrames, faces: depth.faces.count / 3)
+        XCTAssertNil(MeshHoleFill.primaryReport(captureURL: root))
+        try writeManifest(to: root, poseResets: 1)
+        XCTAssertNil(MeshHoleFill.primaryReport(captureURL: root))
+        try writeManifest(to: root, poseResets: nil)
+        XCTAssertNotNil(MeshHoleFill.primaryReport(captureURL: root))
+        let fused = try MeshSceneBuilder.build(captureURL: root).get()
+        XCTAssertEqual(fused.parts.count, 1)
+        XCTAssertEqual(fused.holeFillFaces, 0)
+        XCTAssertGreaterThan(fused.triangles, depth.faces.count / 3 * 9 / 10)
+        XCTAssertGreaterThan(fused.triangles, roomPlan.faces.count / 3)
+
+        try writeFillReport(to: root, depthOnlyFrames: 200, faces: 10, leftOut: 3)
+        XCTAssertNotNil(MeshHoleFill.primaryReport(captureURL: root))
+        try writeFillReport(to: root, depthOnlyFrames: 200, faces: 10, leftOut: 120)
+        XCTAssertNil(MeshHoleFill.primaryReport(captureURL: root))
+        try writeFillReport(to: root, depthOnlyFrames: 200, faces: MeshHoleFill.primaryMaxFaces + 1)
+        XCTAssertNil(MeshHoleFill.primaryReport(captureURL: root))
+        try writeFillReport(to: root, depthOnlyFrames: 200, faces: 10, realigned: 4)
+        XCTAssertNil(MeshHoleFill.primaryReport(captureURL: root))
+        try writeFillReport(to: root, depthOnlyFrames: MeshHoleFill.primaryMinDepthOnlyFrames - 1, faces: depth.faces.count / 3)
+        XCTAssertNil(MeshHoleFill.primaryReport(captureURL: root))
+        let scanned = try MeshSceneBuilder.build(captureURL: root).get()
+        XCTAssertEqual(scanned.parts.count, 2)
+    }
+
     private func raw(_ mesh: (vertices: [SIMD3<Float>], faces: [UInt32]), offset: SIMD3<Float> = .zero) -> MeshRawPart {
         let flat = mesh.vertices.flatMap { [$0.x + offset.x, $0.y + offset.y, $0.z + offset.z] }
         return MeshRawPart(vertices: flat.withUnsafeBufferPointer { Data(buffer: $0) }, vertexCount: mesh.vertices.count, normals: nil, faces: mesh.faces.withUnsafeBufferPointer { Data(buffer: $0) }, faceCount: mesh.faces.count / 3, classes: nil, transform: matrix_identity_float4x4)

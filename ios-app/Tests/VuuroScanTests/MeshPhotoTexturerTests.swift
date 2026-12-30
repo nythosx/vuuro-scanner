@@ -120,9 +120,9 @@ final class MeshPhotoTexturerTests: XCTestCase {
         XCTAssertEqual(MeshPhotoTexturer.steadiness(motionDegPerS: 0, blurPx: 6), 0.5, accuracy: 0.001)
         XCTAssertEqual(MeshPhotoTexturer.blurPenalty(nil), 1, accuracy: 0.001)
         XCTAssertEqual(MeshPhotoTexturer.blurPenalty(0), 1, accuracy: 0.001)
-        XCTAssertEqual(MeshPhotoTexturer.blurPenalty(6), 4, accuracy: 0.001)
-        XCTAssertEqual(MeshPhotoTexturer.blurPenalty(12), 25, accuracy: 0.001)
-        XCTAssertGreaterThan(MeshPhotoTexturer.blurPenalty(13.4), 25)
+        XCTAssertEqual(MeshPhotoTexturer.blurPenalty(6), 16, accuracy: 0.001)
+        XCTAssertEqual(MeshPhotoTexturer.blurPenalty(12), 625, accuracy: 0.001)
+        XCTAssertGreaterThan(MeshPhotoTexturer.blurPenalty(13.4), 625)
     }
 
     func testGainsEvenOutABrighterPhoto() {
@@ -459,6 +459,54 @@ final class MeshPhotoTexturerTests: XCTestCase {
         let changed = MeshPhotoTexturer.smoothChoices(part, world: world, facesOf: facesOf, valid: valid, best: best, slots: &slots, uvs: &uvs, cameras: [camera(), near], isVisible: { _, _ in true })
         XCTAssertEqual(changed, 3)
         XCTAssertEqual(slots, [1, 1, 1, 1])
+    }
+
+    func testPatchFollowsThePhotoThatMostTrianglesAroundItUseEvenInAnotherPart() {
+        let (part, world) = fan()
+        let valid = [true, true, true, true]
+        let hints = MeshPhotoTexturer.dominantSlots(parts: [part, part], world: [world, world], valid: [valid, valid], slots: [[0, 0, 0, 0], [1, 1, 1, 0]])
+        XCTAssertEqual(hints, [[0, 0, 0, 0], [0, 0, 0, 0]])
+        var slots = [1, 1, 1, 1]
+        var uvs = [Float](repeating: 0, count: 24)
+        let best = [Float](repeating: MeshPhotoTexturer.score(world[0], world[1], world[2], camera()) ?? 0, count: 4)
+        let facesOf = MeshPhotoTexturer.facesByVertex(part, vertexCount: world.count, valid: valid)
+        XCTAssertEqual(MeshPhotoTexturer.smoothChoices(part, world: world, facesOf: facesOf, valid: valid, best: best, slots: &slots, uvs: &uvs, cameras: [camera(), camera()], isVisible: { _, _ in true }), 0)
+        let changed = MeshPhotoTexturer.smoothChoices(part, world: world, facesOf: facesOf, valid: valid, best: best, slots: &slots, uvs: &uvs, cameras: [camera(), camera()], isVisible: { _, _ in true }, hint: { _ in 0 })
+        XCTAssertEqual(changed, 4)
+        XCTAssertEqual(slots, [0, 0, 0, 0])
+    }
+
+    func testPhotoIsAvoidedWhereTheSpotSitsOnADepthEdgeInThatPhoto() {
+        let flat = camera(depth: [1000, 1000, 1000, 1000])
+        let edge = camera(depth: [1000, 3000, 1000, 1000])
+        let pixel = SIMD2<Float>(480, 360)
+        XCTAssertEqual(MeshPhotoTexturer.depthEdgePenalty(pixel, along: 1, flat), 1)
+        XCTAssertEqual(MeshPhotoTexturer.depthEdgePenalty(pixel, along: 1, edge), MeshPhotoTexturer.edgePenalty)
+        XCTAssertEqual(MeshPhotoTexturer.depthEdgePenalty(pixel, along: 1, camera()), 1)
+    }
+
+    func testPhotoWhoseDepthDoesNotFitTheSurfaceCostsMore() {
+        let flat = camera(depth: [1000, 1000, 1000, 1000])
+        let onSurface = MeshPhotoTexturer.depthFitPenalty(SIMD3<Float>(-0.05, -0.05, -1), SIMD3<Float>(0.05, -0.05, -1), SIMD3<Float>(0, 0.05, -1), flat)
+        let behind = MeshPhotoTexturer.depthFitPenalty(SIMD3<Float>(-0.05, -0.05, -1.1), SIMD3<Float>(0.05, -0.05, -1.1), SIMD3<Float>(0, 0.05, -1.1), flat)
+        XCTAssertEqual(onSurface, 1, accuracy: 0.01)
+        XCTAssertGreaterThan(behind, 8)
+        XCTAssertLessThanOrEqual(behind, MeshPhotoTexturer.depthFitMax)
+        XCTAssertEqual(MeshPhotoTexturer.depthFitPenalty(SIMD3<Float>(-0.05, -0.05, -1.1), SIMD3<Float>(0.05, -0.05, -1.1), SIMD3<Float>(0, 0.05, -1.1), camera()), 1)
+    }
+
+    func testTriangleTurnedAwayFromItsPhotoIsFlippedToFaceTheCamera() {
+        let a = SIMD3<Float>(0, 2.5, 0), b = SIMD3<Float>(1, 2.5, 0), c = SIMD3<Float>(0, 2.5, 1)
+        let below = SIMD3<Float>(0.3, 1.2, 0.3)
+        XCTAssertTrue(MeshPhotoTexturer.facesAway((a, c, b), from: below))
+        XCTAssertFalse(MeshPhotoTexturer.facesAway((a, b, c), from: below))
+    }
+
+    func testFacesWithoutAGoodPointGetNoPhotoHint() {
+        let (part, world) = fan()
+        let hints = MeshPhotoTexturer.dominantSlots(parts: [part], world: [world], valid: [[true, false, true, true]], slots: [[-1, 0, -1, -1]])
+        XCTAssertEqual(hints, [[-1, -1, -1, -1]])
+        XCTAssertEqual(MeshPhotoTexturer.hintCell(SIMD3(0.05, -0.05, 0.25)), SIMD3<Int32>(0, -1, 2))
     }
 
     func testSeamShadeSpreadsAcrossTheWholePatchNotJustTheEdge() {

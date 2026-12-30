@@ -145,6 +145,8 @@ class Volume:
 
 
 def lookup(sorted_keys, wanted):
+    if len(sorted_keys) == 0:
+        return np.full(np.shape(wanted), -1, dtype=np.int64)
     position = np.searchsorted(sorted_keys, wanted)
     position = np.clip(position, 0, len(sorted_keys) - 1)
     found = sorted_keys[position] == wanted
@@ -255,6 +257,7 @@ def write_mesh(folder, positions, normals, faces, classes, report):
 def build(capture, out_folder, voxel=VOXEL, stride=PIXEL_STRIDE, log=print):
     started = time.time()
     records = depth_records(capture)
+    found = len(records)
     resets = pose_resets.from_folder(capture)
     if resets:
         keyframe_times = [(r["index"], r["timestamp"]) for r in records if r["keyframe"] and isinstance(r["index"], int) and isinstance(r["timestamp"], (int, float))]
@@ -272,12 +275,16 @@ def build(capture, out_folder, voxel=VOXEL, stride=PIXEL_STRIDE, log=print):
             volume.merge()
             log(f"  fused {number + 1} of {len(records)} depth frames, {len(volume.keys):,} voxels")
     volume.merge()
+    if len(volume.keys) == 0:
+        raise ValueError("the depth frames did not reach any surface")
     positions, normals, faces = extract(volume)
     if len(faces) == 0:
         raise ValueError("the depth frames did not form any surface")
     classes = classify(positions, faces)
     report = {
         "depth_frames": len(records),
+        "depth_only_frames": int(sum(1 for r in records if not r["keyframe"])),
+        "depth_frames_left_out": found - len(records),
         "voxel_m": voxel,
         "voxels": int(len(volume.keys)),
         "triangles": int(len(faces)),
